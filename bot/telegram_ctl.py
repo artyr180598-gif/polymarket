@@ -196,8 +196,8 @@ class TelegramController:
             f"Старт: ${_money(snap.get('initial')).lstrip('+')}",
             f"Капитал сейчас: ${_money(snap.get('equity')).lstrip('+')}",
             f"Реализовано (сделки): ${_money(snap.get('realized'))}",
-            f"Нереализовано (по лучшему биду): ${_money(snap.get('unrealized'))}",
-            f"Сегодня: ${_money(snap.get('day_pnl'))}",
+            f"Нереализовано (бид/кэш; без цены — по входу): ${_money(snap.get('unrealized'))}",
+            f"Сегодня (UTC): ${_money(snap.get('day_pnl'))}",
             f"7 дней: ${_money(snap.get('pnl_7d'))}",
             f"За всё время: ${_money(snap.get('pnl_all'))}",
             f"Комиссия тейкера: ${_money(snap.get('fees_paid')).lstrip('+')}",
@@ -214,12 +214,22 @@ class TelegramController:
             lines.append(f"· {title}: {('—' if roi is None else str(roi) + '%')} на ${row.get('notional', 0)}")
         lines += [
             "",
-            "У кошелька-образца отдача падала: 4.1% → 1.9% за 14 дней.",
             f"Закрытых окон: {stats.get('markets', 0)}",
             f"Плюс: {stats.get('wins', 0)} · минус: {stats.get('losses', 0)}",
             f"Доля плюсовых: {stats.get('win_rate_pct', 0)}%",
-            f"MERGE: {stats.get('merges', 0)} на ${_money(stats.get('merge_pnl', 0))}",
+            f"MERGE (справочно; часть уже входит в закрытые окна): {stats.get('merges', 0)} на ${_money(stats.get('merge_pnl', 0))}",
         ]
+        coverage = snap.get("mark_coverage") or {}
+        if coverage.get("positions"):
+            lines.append(
+                "Оценка позиций: "
+                f"свежий бид {coverage.get('fresh', 0)} · "
+                f"сохранённый бид {coverage.get('cached', 0)} · "
+                f"по цене входа {coverage.get('entry_fallback', 0)}"
+            )
+            if coverage.get("entry_fallback", 0):
+                lines.append("ВНИМАНИЕ: для части позиций нет бида; капитал по ним оценён по цене входа.")
+        lines.append("Доходность на оборот — PnL закрытых окон / оборот, не доходность всего капитала.")
         return "\n".join(lines)
 
     def _positions(self) -> str:
@@ -227,7 +237,7 @@ class TelegramController:
         rows = snap.get("positions") or []
         if not rows:
             return "Открытых позиций нет."
-        lines = ["Открытые позиции (оценка по лучшему биду)"]
+        lines = [f"Открытые позиции (показаны {min(12, len(rows))} из {len(rows)}; оценка по биду/кэшу)"]
         for row in rows[:12]:
             lines.append(
                 f"{row['asset']} {row['timeframe']} {row['outcome']}: "
