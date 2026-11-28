@@ -3463,7 +3463,7 @@ class TradingEngine:
                     "mark_source": mark_source,
                     "mark_age_s": round(mark_age_s, 1) if mark_age_s is not None else None,
                     "value": str(value),
-                    "unrealized": str(usdc(value - lot.cost - lot.fees)),
+                    "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source != "entry_fallback" else None,
                 })
         mark_coverage = self._mark_coverage()
         valuation_complete = mark_coverage["entry_fallback"] == 0
