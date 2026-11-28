@@ -377,6 +377,25 @@ class TradingEngine:
         self.live = LiveBroker(cfg)
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
+        self.mark_updated_at: dict[tuple[str, str], float] = {}
+        # Best bids are volatile process memory unless explicitly checkpointed.
+        # Restore the last known bid so a deploy does not silently revalue every
+        # open lot at its average entry price.
+        if isinstance(saved, dict):
+            for item in saved.get("marks") or []:
+                if not isinstance(item, dict):
+                    continue
+                slug = str(item.get("slug") or "")
+                outcome = str(item.get("outcome") or "")
+                try:
+                    price = D(item.get("best_bid"))
+                    updated_at = float(item.get("updated_at") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if slug and outcome and price.is_finite() and 0 <= price <= 1 and math.isfinite(updated_at) and updated_at > 0:
+                    key = (slug, outcome)
+                    self.marks[key] = price
+                    self.mark_updated_at[key] = updated_at
         self.running = False
         # A pause from the dashboard is saved. auto_start only applies when
         # nobody has paused by hand. The daily-loss halt is separate and does
@@ -465,6 +484,15 @@ class TradingEngine:
         self._note_last[key] = now
         self._note(level, msg)
 
+    def _set_mark(self, slug: str, outcome: str, best_bid: Decimal) -> None:
+        """Remember a best bid and when it was observed."""
+        price = D(best_bid)
+        if not price.is_finite() or price < 0 or price > 1:
+            return
+        key = (str(slug), str(outcome))
+        self.marks[key] = price
+        self.mark_updated_at[key] = self._clock()
+
     def _persist(self, *, copy: bool = True) -> None:
         """Save the portfolio. Copy history is saved on its own slower cadence.
 
@@ -484,6 +512,15 @@ class TradingEngine:
                     "manual_pause": self.manual_pause,
                     "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
                     "copy_snapshot_at": self._copy_snapshot_at,
+                    "marks": [
+                        {
+                            "slug": slug,
+                            "outcome": outcome,
+                            "best_bid": str(price),
+                            "updated_at": self.mark_updated_at.get((slug, outcome), 0.0),
+                        }
+                        for (slug, outcome), price in self.marks.items()
+                    ],
                 },
             )
         except Exception as exc:  # noqa: BLE001
@@ -1807,7 +1844,7 @@ class TradingEngine:
             notes.append("book shorter than the scaled size")
         best_bid = max((px for px, _sz in parse_levels(bids)), default=None)
         if best_bid is not None:
-            self.marks[(job.slug, job.outcome)] = best_bid
+            self._set_mark(job.slug, job.outcome, best_bid)
         if job.wallet_size > 0 and got < desired - Decimal("0.000001"):
             self.copy.bump("partial")
         else:
@@ -2702,7 +2739,7 @@ class TradingEngine:
                     continue
                 best_bid, _, _ = touch(bids, asks)
                 if best_bid is not None:
-                    self.marks[(window.slug, outcome)] = best_bid
+                    self._set_mark(window.slug, outcome, best_bid)
         # In copy mode settlement is driven by the wallet's REDEEM events.
         # Automatic settlement on oracle resolution would release cash and
         # burn positions before the target wallet actually redeems them.
@@ -2718,7 +2755,7 @@ class TradingEngine:
             books[outcome] = (bids, asks)
             best_bid, _, _ = touch(bids, asks)
             if best_bid is not None:
-                self.marks[(window.slug, outcome)] = best_bid
+                self._set_mark(window.slug, outcome, best_bid)
         if self.mode == "paper":
             for fill in await self._paper_prints(window):
                 self._apply_fill(window, fill)
@@ -3331,6 +3368,7 @@ class TradingEngine:
             self.windows.pop(slug, None)
             for key in [key for key in self.marks if key[0] == slug]:
                 self.marks.pop(key, None)
+                self.mark_updated_at.pop(key, None)
         # Bound everything that otherwise grows for the life of the process.
         self.copy.prune()
         if len(self._meta_retry_at) > 2000:
@@ -3372,7 +3410,14 @@ class TradingEngine:
             for name, lot in book.outcomes.items():
                 if lot.shares <= 0:
                     continue
-                mark = self.marks.get((slug, name), lot.avg_price())
+                key = (slug, name)
+                mark = self.marks.get(key, lot.avg_price())
+                updated_at = self.mark_updated_at.get(key)
+                mark_age_s = max(0.0, self._clock() - updated_at) if updated_at is not None else None
+                mark_source = (
+                    "best_bid" if mark_age_s is not None and mark_age_s <= 30
+                    else ("cached_bid" if mark_age_s is not None else "entry_fallback")
+                )
                 value = usdc(lot.shares * mark)
                 positions.append({
                     "slug": slug,
@@ -3384,9 +3429,17 @@ class TradingEngine:
                     "cost": str(lot.cost),
                     "fees": str(lot.fees),
                     "mark": str(mark),
+                    "mark_source": mark_source,
+                    "mark_age_s": round(mark_age_s, 1) if mark_age_s is not None else None,
                     "value": str(value),
                     "unrealized": str(usdc(value - lot.cost - lot.fees)),
                 })
+        mark_coverage = {
+            "positions": len(positions),
+            "fresh": sum(1 for row in positions if row["mark_source"] == "best_bid"),
+            "cached": sum(1 for row in positions if row["mark_source"] == "cached_bid"),
+            "entry_fallback": sum(1 for row in positions if row["mark_source"] == "entry_fallback"),
+        }
         now = time.time()
         floor = float(self.cfg.paper_stats_since_ts or 0)
         # A timestamp in the future would make every window start after "now"
@@ -3408,15 +3461,13 @@ class TradingEngine:
             series = self.ledger.equity_series(self.mode)
         except Exception:  # noqa: BLE001
             series = []
-        pnl_7d = str(usdc(equity - self.portfolio.initial_cash))
-        if series:
-            cutoff = time.time() - 7 * 86400
-            anchor = series[0]
-            for point in series:
-                if float(point["ts"]) >= cutoff:
-                    anchor = point
-                    break
-            pnl_7d = str(usdc(equity - D(anchor["equity"])))
+        cutoff_7d = time.time() - 7 * 86400
+        anchor_7d = self.ledger.equity_anchor(self.mode, cutoff_7d)
+        pnl_7d = (
+            str(usdc(equity - D(anchor_7d["equity"])))
+            if anchor_7d is not None
+            else str(usdc(equity - self.portfolio.initial_cash))
+        )
         slug_by_order: dict[str, str] = {}
         for window in self.windows.values():
             for order_id in window.orders.values():
@@ -3503,6 +3554,7 @@ class TradingEngine:
             "stats": stats,
             "breakdown": self.ledger.breakdown(self.mode) if self.ledger else [],
             "positions": positions,
+            "mark_coverage": mark_coverage,
             "orders": open_orders,
             "windows": [
                 {
