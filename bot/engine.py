@@ -1730,6 +1730,14 @@ class TradingEngine:
             want = min(desired, held)
         else:
             want = desired
+        if self.cfg.copy_size_mode == "exact" and want < desired:
+            await self._record_copy(
+                job, now, scale, status="SKIPPED",
+                reason="insufficient inventory for exact copy",
+                scaled=desired, carry=carry,
+            )
+            job.done = True
+            return
         try:
             latency_ms = int(getattr(self.cfg, "copy_exec_latency_ms", 0) or 0)
             if latency_ms > 0:
@@ -1785,6 +1793,15 @@ class TradingEngine:
         if not taken:
             await self._record_copy(
                 job, now, scale, status="SKIPPED", reason=why or "book worse than wallet",
+                scaled=desired, carry=carry,
+            )
+            job.done = True
+            return
+        available = sum((sz for _px, sz in taken), _ZERO)
+        if self.cfg.copy_size_mode == "exact" and available < desired:
+            await self._record_copy(
+                job, now, scale, status="SKIPPED",
+                reason="insufficient book liquidity for exact copy",
                 scaled=desired, carry=carry,
             )
             job.done = True

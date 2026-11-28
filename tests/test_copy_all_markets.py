@@ -221,6 +221,28 @@ class ExactSizingTests(unittest.TestCase):
         self.assertEqual(lot.shares, Decimal("7.5"))
         self.assertEqual(engine.copy.carry_of("tok-Up|BUY"), Decimal("0"))
 
+    def test_exact_mode_skips_instead_of_partially_filling_thin_book(self) -> None:
+        cfg = _cfg(bankroll_usd=1000)
+        engine = TradingEngine(cfg)
+        window = _window(engine, slug="eth-updown-1h-1000000", asset="ETH", timeframe="1h")
+        job = engine.copy.observe(
+            _row("0xexact-thin", slug=window.slug, size="7.5", outcome="Up"),
+            now=1_000_050, cfg=cfg,
+        )
+
+        async def book(_token: str):
+            return [], [{"price": "0.70", "size": "2.5"}]
+
+        engine._book = book  # type: ignore[method-assign]
+        cash_before = engine.portfolio.cash
+        asyncio.run(engine._execute_copy(job, 1_000_051))
+        rows = engine.ledger.copies("paper")
+        self.assertTrue(job.done)
+        self.assertEqual(rows[0]["status"], "SKIPPED")
+        self.assertIn("insufficient book liquidity", rows[0]["reason"])
+        self.assertEqual(engine.portfolio.cash, cash_before)
+        self.assertNotIn(window.slug, engine.portfolio.markets)
+
     def test_exact_fill_below_market_minimum_is_not_carried(self) -> None:
         cfg = _cfg(bankroll_usd=1000)
         engine = TradingEngine(cfg)
