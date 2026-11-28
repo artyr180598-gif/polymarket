@@ -237,6 +237,7 @@ let pin = sessionStorage.getItem(pinKey) || "";
 let tab = "home";
 let state = null;
 function money(v){
+  if (v === null || v === undefined || v === "") return "—";
   const n = Number(v);
   if (!Number.isFinite(n)) return "—";
   const sign = n > 0 ? "+" : "";
@@ -334,9 +335,13 @@ function render(){
   const s = state;
   const el = document.getElementById("view");
   if (tab === "home") {
+    const coverage = s.mark_coverage || {};
+    const markWarning = s.valuation_complete === false
+      ? card("Оценка неполная", "<p>Нет бида для "+Number(coverage.entry_fallback || 0)+" из "+Number(coverage.positions || 0)+" открытых позиций. По ним вместо рыночной цены используется цена входа; итоговый капитал и PnL недостоверны.</p>")
+      : "";
     el.innerHTML =
-      '<div class="grid">' +
-      metric("Капитал", "$"+Number(s.equity).toFixed(2), "") +
+      markWarning + '<div class="grid">' +
+      metric(s.valuation_complete === false ? "Капитал (неполная оценка)" : "Капитал", "$"+Number(s.equity).toFixed(2), "") +
       metric("Свободно", "$"+Number(s.cash).toFixed(2), "") +
       metric("Сегодня", money(s.day_pnl), cls(s.day_pnl)) +
       metric("7 дней", money(s.pnl_7d), cls(s.pnl_7d)) +
@@ -348,7 +353,7 @@ function render(){
   } else if (tab === "positions") {
     const rows = s.positions || [];
     el.innerHTML = rows.length ? '<p><small>Открыто позиций: '+rows.length+'</small></p>' + rows.map(p => card(p.asset+" "+p.timeframe+" · "+outcomeName(p.outcome),
-      '<div class="row"><span>Штук</span><span>'+p.shares+'</span></div><div class="row"><span>Вход</span><span>'+p.avg_price+'</span></div><div class="row"><span>Сейчас</span><span>'+p.mark+'</span></div><div class="row"><span>Результат</span><b class="'+cls(p.unrealized)+'">'+money(p.unrealized)+'</b></div>')).join("")
+      '<div class="row"><span>Штук</span><span>'+p.shares+'</span></div><div class="row"><span>Вход</span><span>'+p.avg_price+'</span></div><div class="row"><span>Сейчас</span><span>'+p.mark+'</span></div><div class="row"><span>Источник цены</span><span>'+(p.mark_source === "best_bid" ? "Лучший бид" : p.mark_source === "cached_bid" ? "Сохранённый бид" : "Нет бида — цена входа")+'</span></div><div class="row"><span>Результат</span><b class="'+cls(p.unrealized)+'">'+money(p.unrealized)+'</b></div>')).join("")
       : card("Позиции", "<p>Открытых позиций нет.</p>");
   } else if (tab === "trades") {
     const fills = s.fills || [];
