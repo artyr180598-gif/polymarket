@@ -662,6 +662,32 @@ class Ledger:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def equity_anchor(self, mode: str, cutoff_ts: float) -> dict | None:
+        """Return the equity point at/before a cutoff, or the first point if history is shorter.
+
+        This query is deliberately independent of equity_series(limit=180), which is
+        a chart window and must never be used as a seven-day accounting baseline.
+        """
+        with self._lock:
+            row = self.conn.execute(
+                """
+                SELECT ts, equity FROM equity_points
+                WHERE mode = ? AND ts <= ?
+                ORDER BY ts DESC LIMIT 1
+                """,
+                (mode, cutoff_ts),
+            ).fetchone()
+            if row is None:
+                row = self.conn.execute(
+                    """
+                    SELECT ts, equity FROM equity_points
+                    WHERE mode = ?
+                    ORDER BY ts ASC LIMIT 1
+                    """,
+                    (mode,),
+                ).fetchone()
+        return dict(row) if row is not None else None
+
     def equity_series(self, mode: str, limit: int = 180) -> list[dict]:
         with self._lock:
             rows = self.conn.execute(
