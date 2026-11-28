@@ -19,6 +19,21 @@ class AuditExportTests(unittest.TestCase):
                 asset="BTC", timeframe="5m", outcome="Up", role="TAKER",
                 shares="2", price="0.4", notional="0.8", fee="0.01",
             )
+            # Another mode must never leak into a PAPER export.
+            ledger.record_fill(
+                mode="live", slug="eth-updown-5m-2", condition_id="live-c",
+                asset="ETH", timeframe="5m", outcome="Down", role="TAKER",
+                shares="3", price="0.5", notional="1.5", fee="0.02",
+            )
+            ledger.conn.execute(
+                "INSERT INTO kv(k, v) VALUES(?, ?)",
+                ("dashboard_pin", "must-not-be-exported"),
+            )
+            ledger.conn.execute(
+                "INSERT INTO kv(k, v) VALUES(?, ?)",
+                ("unrelated_secret", "must-not-be-exported"),
+            )
+
             ledger.record_copy(
                 mode="paper", slug="btc-updown-5m-1", tx="0xabc",
                 wallet_ts=100, detected_at=101, lag_s=1, side="BUY",
@@ -61,8 +76,11 @@ class AuditExportTests(unittest.TestCase):
                 "resolutions": 1, "equity_points": 1,
             })
             self.assertEqual(before, after)
+            self.assertEqual(len(exported["tables"]["fills"]), 1)
             self.assertEqual(exported["tables"]["fills"][0]["slug"], "btc-updown-5m-1")
             self.assertEqual(exported["tables"]["copies"][0]["status"], "FILLED")
+            self.assertNotIn("dashboard_pin", exported["metadata"])
+            self.assertNotIn("unrelated_secret", exported["metadata"])
             persisted = __import__("json").loads(exported["metadata"]["portfolio:paper"])
             lot = persisted["markets"]["btc-updown-5m-1"]["outcomes"]["Up"]
             self.assertEqual(lot, {"shares": "2", "cost": "0.8", "fees": "0.01"})
