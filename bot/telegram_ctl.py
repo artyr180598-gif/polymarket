@@ -191,10 +191,12 @@ class TelegramController:
         snap = self.engine.snapshot() or {}
         stats = snap.get("stats") or {}
         edge = snap.get("edge") or {}
+        coverage = snap.get("mark_coverage") or {}
+        capital_title = "Капитал сейчас" if not coverage.get("entry_fallback") else "Капитал (неполная оценка)"
         lines = [
             "Прибыль и убыток",
             f"Старт: ${_money(snap.get('initial')).lstrip('+')}",
-            f"Капитал сейчас: ${_money(snap.get('equity')).lstrip('+')}",
+            f"{capital_title}: ${_money(snap.get('equity')).lstrip('+')}",
             f"Реализовано (сделки): ${_money(snap.get('realized'))}",
             f"Нереализовано (бид/кэш; без цены — по входу): ${_money(snap.get('unrealized'))}",
             f"Сегодня (UTC): ${_money(snap.get('day_pnl'))}",
@@ -219,7 +221,6 @@ class TelegramController:
             f"Доля плюсовых: {stats.get('win_rate_pct', 0)}%",
             f"MERGE (справочно; часть уже входит в закрытые окна): {stats.get('merges', 0)} на ${_money(stats.get('merge_pnl', 0))}",
         ]
-        coverage = snap.get("mark_coverage") or {}
         if coverage.get("positions"):
             lines.append(
                 "Оценка позиций: "
