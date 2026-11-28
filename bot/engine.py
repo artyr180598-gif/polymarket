@@ -493,6 +493,32 @@ class TradingEngine:
         self.marks[key] = price
         self.mark_updated_at[key] = self._clock()
 
+    def _mark_coverage(self) -> dict[str, int]:
+        """Count open lots with fresh, cached, or missing best-bid marks."""
+        now = self._clock()
+        positions = fresh = cached = fallback = 0
+        for slug, book in self.portfolio.markets.items():
+            if book.closed:
+                continue
+            for outcome, lot in book.outcomes.items():
+                if lot.shares <= 0:
+                    continue
+                positions += 1
+                key = (slug, outcome)
+                updated_at = self.mark_updated_at.get(key)
+                if key not in self.marks or updated_at is None:
+                    fallback += 1
+                elif max(0.0, now - updated_at) <= 30:
+                    fresh += 1
+                else:
+                    cached += 1
+        return {
+            "positions": positions,
+            "fresh": fresh,
+            "cached": cached,
+            "entry_fallback": fallback,
+        }
+
     def _persist(self, *, copy: bool = True) -> None:
         """Save the portfolio. Copy history is saved on its own slower cadence.
 
@@ -1209,11 +1235,13 @@ class TradingEngine:
             # A 1:1 copier must not stop because the demo account had a bad
             # day; cash on hand is still enforced per event. The day baseline
             # is still rolled so the panel resets at midnight UTC.
-            self.portfolio.roll_day(self.portfolio.equity(self.marks))
+            if self._mark_coverage()["entry_fallback"] == 0:
+                self.portfolio.roll_day(self.portfolio.equity(self.marks))
             self.halt_reason = ""
             return
         equity = self.portfolio.equity(self.marks)
-        self.portfolio.roll_day(equity)
+        if self._mark_coverage()["entry_fallback"] == 0:
+            self.portfolio.roll_day(equity)
         reason = ""
         if self.portfolio.day_pnl(equity) <= -D(str(self.cfg.max_daily_loss_usd)):
             reason = f"дневной лимит −${self.cfg.max_daily_loss_usd:.0f}"
@@ -3339,11 +3367,15 @@ class TradingEngine:
         now = time.time()
         if now - self._last_equity_ts > 30:
             try:
-                equity = self.portfolio.equity(self.marks)
-                self.ledger.record_equity(
-                    mode=self.mode, equity=str(equity), cash=str(self.portfolio.cash),
-                    realized=str(self.portfolio.realized),
-                )
+                # An entry-price fallback is not a market valuation. Do not
+                # write it into the equity history or it will corrupt future
+                # daily/weekly baselines and performance charts.
+                if self._mark_coverage()["entry_fallback"] == 0:
+                    equity = self.portfolio.equity(self.marks)
+                    self.ledger.record_equity(
+                        mode=self.mode, equity=str(equity), cash=str(self.portfolio.cash),
+                        realized=str(self.portfolio.realized),
+                    )
                 self._last_equity_ts = now
                 self._persist(copy=False)
                 if self._copy_dirty:
@@ -3397,7 +3429,6 @@ class TradingEngine:
 
     def snapshot(self) -> dict[str, Any]:
         equity = self.portfolio.equity(self.marks)
-        self.portfolio.roll_day(equity)
         stats = {}
         try:
             stats = self.ledger.stats(self.mode)
@@ -3434,12 +3465,10 @@ class TradingEngine:
                     "value": str(value),
                     "unrealized": str(usdc(value - lot.cost - lot.fees)),
                 })
-        mark_coverage = {
-            "positions": len(positions),
-            "fresh": sum(1 for row in positions if row["mark_source"] == "best_bid"),
-            "cached": sum(1 for row in positions if row["mark_source"] == "cached_bid"),
-            "entry_fallback": sum(1 for row in positions if row["mark_source"] == "entry_fallback"),
-        }
+        mark_coverage = self._mark_coverage()
+        valuation_complete = mark_coverage["entry_fallback"] == 0
+        if valuation_complete:
+            self.portfolio.roll_day(equity)
         now = time.time()
         floor = float(self.cfg.paper_stats_since_ts or 0)
         # A timestamp in the future would make every window start after "now"
@@ -3467,7 +3496,7 @@ class TradingEngine:
             str(usdc(equity - D(anchor_7d["equity"])))
             if anchor_7d is not None
             else str(usdc(equity - self.portfolio.initial_cash))
-        )
+        ) if valuation_complete else None
         slug_by_order: dict[str, str] = {}
         for window in self.windows.values():
             for order_id in window.orders.values():
@@ -3532,14 +3561,15 @@ class TradingEngine:
             ),
             "copies": self.ledger.copies(self.mode, limit=40) if self.cfg.strategy == "copy_wallet" else [],
             "equity": str(equity),
+            "valuation_complete": valuation_complete,
             "cash": str(self.portfolio.cash),
             "reserved": str(self.portfolio.reserved),
             "initial": str(self.portfolio.initial_cash),
             "realized": str(self.portfolio.realized),
-            "unrealized": str(self.portfolio.unrealized(self.marks)),
-            "day_pnl": str(self.portfolio.day_pnl(equity)),
+            "unrealized": str(self.portfolio.unrealized(self.marks)) if valuation_complete else None,
+            "day_pnl": str(self.portfolio.day_pnl(equity)) if valuation_complete else None,
             "pnl_7d": pnl_7d,
-            "pnl_all": str(usdc(equity - self.portfolio.initial_cash)),
+            "pnl_all": str(usdc(equity - self.portfolio.initial_cash)) if valuation_complete else None,
             "fees_paid": str(self.portfolio.fees_paid),
             "gas_paid": str(self.portfolio.gas_paid),
             "maker_rebates": str(self.portfolio.maker_rebates),
