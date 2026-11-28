@@ -239,6 +239,30 @@ async function api(path, opts){
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
+async function downloadAudit(){
+  try {
+    const headers = pin ? {"X-Bot-Pin": pin} : {};
+    const res = await fetch("/api/audit/export", {headers});
+    if (res.status === 401) {
+      pin = "";
+      sessionStorage.removeItem(pinKey);
+      showGate("Сессия истекла. Введите PIN панели снова.");
+      return;
+    }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const blob = await res.blob();
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = "polybot-financial-audit.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(href);
+  } catch (e) {
+    alert("Не удалось скачать аудит: " + e.message);
+  }
+}
 function showGate(msg){
   document.getElementById("gate").classList.remove("hidden");
   document.getElementById("app").classList.add("hidden");
@@ -287,9 +311,11 @@ function render(){
       : card("Позиции", "<p>Открытых позиций нет.</p>");
   } else if (tab === "trades") {
     const fills = s.fills || [];
-    el.innerHTML = fills.length ? card("Последние сделки", fills.slice(0,20).map(f =>
+    el.innerHTML = card("Полный финансовый аудит",
+      '<p><small>Скачать журнал сделок, копий, MERGE, REDEEM, историю капитала и остатки лотов. PIN уже используется из текущей сессии.</small></p><div class="actions"><button id="audit-export">Скачать JSON аудита</button></div>')
+      + (fills.length ? card("Последние сделки", fills.slice(0,20).map(f =>
       '<div class="row"><span>'+outcomeName(f.outcome)+' '+f.asset+' '+Number(f.shares).toFixed(2)+' @ '+f.price+'</span><span>комиссия '+f.fee+'</span></div>').join(""))
-      : card("Сделки", "<p>Пока пусто.</p>");
+      : card("Сделки", "<p>Пока пусто.</p>"));
     const merges = s.merges || [];
     if (merges.length) el.innerHTML += card("MERGE", merges.slice(0,10).map(m => '<div class="row"><span>'+m.slug+'</span><b class="'+cls(m.pnl)+'">'+money(m.pnl)+'</b></div>').join(""));
     const ress = s.resolutions || [];
@@ -306,6 +332,7 @@ function render(){
       const tx = (c.wallet_tx || c.tx || "").slice(0, 10);
       return '<div class="row"><span>'+tx+' '+who+' '+Number(c.wallet_size).toFixed(2)+' @ '+c.wallet_price+'</span><span>'+tail+'</span></div>';
     }).join(""));
+    document.getElementById("audit-export").onclick = downloadAudit;
   } else if (tab === "markets") {
     const rows = s.breakdown || [];
     el.innerHTML = rows.length ? card("Закрытые окна", rows.map(r => '<div class="row"><span>'+r.bucket+' · '+r.markets+' окон</span><b class="'+cls(r.pnl)+'">$'+Number(r.pnl).toFixed(2)+'</b></div>').join(""))
