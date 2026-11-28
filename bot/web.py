@@ -40,6 +40,88 @@ def create_app(engine: TradingEngine, lifespan=None) -> FastAPI:
             "pin_required": bool(engine.cfg.dashboard_pin),
         }
 
+    @app.get("/api/audit/export", dependencies=[Depends(verify_pin)])
+    async def audit_export() -> JSONResponse:
+        """Download a PIN-protected, read-only financial audit snapshot."""
+        from datetime import datetime, timezone
+
+        captured = datetime.now(timezone.utc)
+        stamp = captured.isoformat()
+        journal = engine.ledger.audit_export(engine.mode)
+        marks = [
+            {"slug": slug, "outcome": outcome, "best_bid": str(price)}
+            for (slug, outcome), price in sorted(engine.marks.items())
+        ]
+        # Do not call engine.snapshot() here: it rolls the daily baseline and
+        # therefore has a bookkeeping side effect. Capture the in-memory
+        # portfolio directly, and decode the last durable portfolio checkpoint
+        # from the same SQLite read snapshot as the journal.
+        import json
+
+        persisted_raw = journal["metadata"].get(f"portfolio:{engine.mode}")
+        try:
+            persisted_portfolio = json.loads(persisted_raw) if persisted_raw else None
+        except (TypeError, ValueError):
+            persisted_portfolio = None
+        payload = {
+            "format": "polybot-financial-audit-v1",
+            "captured_at": stamp,
+            "mode": engine.mode,
+            "strategy": engine.cfg.strategy,
+            "paper_only": engine.mode == "paper",
+            # Export only non-secret execution settings needed to interpret fills.
+            # API keys, dashboard PIN, Telegram credentials and private keys are
+            # deliberately never included.
+            "config": {
+                "bankroll_usd": engine.cfg.bankroll_usd,
+                "copy_wallet": engine.cfg.copy_wallet,
+                "copy_size_mode": engine.cfg.copy_size_mode,
+                "copy_scale": engine.cfg.copy_scale,
+                "copy_scale_auto": engine.cfg.copy_scale_auto,
+                "copy_shares": engine.cfg.copy_shares,
+                "copy_min_price": engine.cfg.copy_min_price,
+                "copy_max_price": engine.cfg.copy_max_price,
+                "copy_min_t": engine.cfg.copy_min_t,
+                "copy_max_t": engine.cfg.copy_max_t,
+                "copy_max_slip": engine.cfg.copy_max_slip,
+                "copy_exec_latency_ms": engine.cfg.copy_exec_latency_ms,
+                "copy_poll_s": engine.cfg.copy_poll_s,
+                "copy_activity_poll_s": engine.cfg.copy_activity_poll_s,
+                "copy_feed_stale_s": engine.cfg.copy_feed_stale_s,
+                "copy_pending_timeout_s": engine.cfg.copy_pending_timeout_s,
+                "copy_seed_on_start": engine.cfg.copy_seed_on_start,
+                "copy_import_positions": engine.cfg.copy_import_positions,
+                "copy_slug_prefixes": list(engine.cfg.copy_slug_prefixes),
+                "copy_window_cap_usd": engine.cfg.copy_window_cap_usd,
+                "copy_exposure_cap_usd": engine.cfg.copy_exposure_cap_usd,
+                "copy_use_risk_limits": engine.cfg.copy_use_risk_limits,
+                "copy_max_per_window": engine.cfg.copy_max_per_window,
+                "copy_late_grace_s": engine.cfg.copy_late_grace_s,
+                "max_total_exposure_usd": engine.cfg.max_total_exposure_usd,
+                "max_window_risk_usd": engine.cfg.max_window_risk_usd,
+                "max_daily_loss_usd": engine.cfg.max_daily_loss_usd,
+                "max_consecutive_losses": engine.cfg.max_consecutive_losses,
+                "order_clip_usd": engine.cfg.order_clip_usd,
+                "enabled_assets": list(engine.cfg.enabled_assets),
+                "enabled_timeframes": list(engine.cfg.enabled_timeframes),
+            },
+            "portfolio_runtime": engine.portfolio.to_dict(),
+            "portfolio_persisted": persisted_portfolio,
+            "portfolio_persisted_available": persisted_portfolio is not None,
+            "marks": marks,
+            "journal": journal,
+            "consistency_note": (
+                "Journal tables and persisted portfolio checkpoint share one SQLite "
+                "read snapshot. Runtime portfolio and marks are captured separately "
+                "and may be slightly newer or older."
+            ),
+        }
+        filename = "polybot-audit-" + captured.strftime("%Y%m%dT%H%M%SZ") + ".json"
+        return JSONResponse(
+            payload,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
     @app.get("/api/state", dependencies=[Depends(verify_pin)])
     async def state() -> JSONResponse:
         return JSONResponse(engine.snapshot())
@@ -193,6 +275,30 @@ async function api(path, opts){
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
+async function downloadAudit(){
+  try {
+    const headers = pin ? {"X-Bot-Pin": pin} : {};
+    const res = await fetch("/api/audit/export", {headers});
+    if (res.status === 401) {
+      pin = "";
+      sessionStorage.removeItem(pinKey);
+      showGate("Сессия истекла. Введите PIN панели снова.");
+      return;
+    }
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const blob = await res.blob();
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = "polybot-financial-audit.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(href);
+  } catch (e) {
+    alert("Не удалось скачать аудит: " + e.message);
+  }
+}
 function showGate(msg){
   document.getElementById("gate").classList.remove("hidden");
   document.getElementById("app").classList.add("hidden");
@@ -241,9 +347,11 @@ function render(){
       : card("Позиции", "<p>Открытых позиций нет.</p>");
   } else if (tab === "trades") {
     const fills = s.fills || [];
-    el.innerHTML = fills.length ? card("Последние сделки", fills.slice(0,20).map(f =>
+    el.innerHTML = card("Полный финансовый аудит",
+      '<p><small>Скачать журнал сделок, копий, MERGE, REDEEM, историю капитала и остатки лотов. PIN уже используется из текущей сессии.</small></p><div class="actions"><button id="audit-export">Скачать JSON аудита</button></div>')
+      + (fills.length ? card("Последние сделки", fills.slice(0,20).map(f =>
       '<div class="row"><span>'+outcomeName(f.outcome)+' '+f.asset+' '+Number(f.shares).toFixed(2)+' @ '+f.price+'</span><span>комиссия '+f.fee+'</span></div>').join(""))
-      : card("Сделки", "<p>Пока пусто.</p>");
+      : card("Сделки", "<p>Пока пусто.</p>"));
     const merges = s.merges || [];
     if (merges.length) el.innerHTML += card("MERGE", merges.slice(0,10).map(m => '<div class="row"><span>'+m.slug+'</span><b class="'+cls(m.pnl)+'">'+money(m.pnl)+'</b></div>').join(""));
     const ress = s.resolutions || [];
@@ -260,6 +368,7 @@ function render(){
       const tx = (c.wallet_tx || c.tx || "").slice(0, 10);
       return '<div class="row"><span>'+tx+' '+who+' '+Number(c.wallet_size).toFixed(2)+' @ '+c.wallet_price+'</span><span>'+tail+'</span></div>';
     }).join(""));
+    document.getElementById("audit-export").onclick = downloadAudit;
   } else if (tab === "markets") {
     const rows = s.breakdown || [];
     el.innerHTML = rows.length ? card("Закрытые окна", rows.map(r => '<div class="row"><span>'+r.bucket+' · '+r.markets+' окон</span><b class="'+cls(r.pnl)+'">$'+Number(r.pnl).toFixed(2)+'</b></div>').join(""))
