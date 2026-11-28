@@ -640,3 +640,51 @@ def test_best_bid_marks_survive_portfolio_checkpoint_and_restart(tmp_path):
         assert snapshot["positions"][0]["mark_source"] == "best_bid"
     finally:
         second.ledger.close()
+
+
+
+def test_incomplete_marks_disable_aggregate_mark_to_market_values(tmp_path):
+    from bot.config import BotConfig
+    from bot.engine import TradingEngine
+
+    engine = TradingEngine(BotConfig(
+        db_path=str(tmp_path / "incomplete.db"),
+        strategy="copy_wallet",
+        copy_import_positions=False,
+    ))
+    try:
+        engine.portfolio.buy_fill(
+            slug="btc-updown-5m-2", condition_id="c", asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("5"), price=Decimal("0.4"), fee=Decimal("0.01"),
+        )
+        snapshot = engine.snapshot()
+        assert snapshot["valuation_complete"] is False
+        assert snapshot["mark_coverage"]["entry_fallback"] == 1
+        assert snapshot["unrealized"] is None
+        assert snapshot["day_pnl"] is None
+        assert snapshot["pnl_7d"] is None
+        assert snapshot["pnl_all"] is None
+    finally:
+        engine.ledger.close()
+
+
+def test_housekeeping_does_not_record_equity_with_entry_price_fallback(tmp_path):
+    from bot.config import BotConfig
+    from bot.engine import TradingEngine
+
+    engine = TradingEngine(BotConfig(
+        db_path=str(tmp_path / "incomplete-equity.db"),
+        strategy="copy_wallet",
+        copy_import_positions=False,
+    ))
+    try:
+        engine.portfolio.buy_fill(
+            slug="btc-updown-5m-3", condition_id="c", asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("5"), price=Decimal("0.4"), fee=Decimal("0.01"),
+        )
+        engine._last_equity_ts = 0
+        engine._housekeep_once()
+        assert engine.ledger.equity_series("paper") == []
+        assert engine._last_equity_ts > 0
+    finally:
+        engine.ledger.close()
