@@ -612,3 +612,31 @@ def test_mixed_redeemable_flags_for_one_market_fail_closed(tmp_path):
         assert engine.ledger.load_portfolio("paper") is None
     finally:
         engine.ledger.close()
+
+
+
+def test_best_bid_marks_survive_portfolio_checkpoint_and_restart(tmp_path):
+    from bot.config import BotConfig
+    from bot.engine import TradingEngine
+
+    db_path = str(tmp_path / "marks.db")
+    cfg = BotConfig(db_path=db_path, strategy="copy_wallet", copy_import_positions=False)
+    first = TradingEngine(cfg)
+    first.portfolio.buy_fill(
+        slug="btc-updown-5m-1", condition_id="c", asset="BTC", timeframe="5m",
+        outcome="Up", shares=Decimal("5"), price=Decimal("0.4"), fee=Decimal("0.01"),
+    )
+    first._set_mark("btc-updown-5m-1", "Up", Decimal("0.31"))
+    first._persist(copy=False)
+    first.ledger.close()
+
+    second = TradingEngine(cfg)
+    try:
+        assert second.marks[("btc-updown-5m-1", "Up")] == Decimal("0.31")
+        snapshot = second.snapshot()
+        assert snapshot["mark_coverage"] == {
+            "positions": 1, "fresh": 1, "cached": 0, "entry_fallback": 0,
+        }
+        assert snapshot["positions"][0]["mark_source"] == "best_bid"
+    finally:
+        second.ledger.close()

@@ -49,7 +49,12 @@ def create_app(engine: TradingEngine, lifespan=None) -> FastAPI:
         stamp = captured.isoformat()
         journal = engine.ledger.audit_export(engine.mode)
         marks = [
-            {"slug": slug, "outcome": outcome, "best_bid": str(price)}
+            {
+                "slug": slug,
+                "outcome": outcome,
+                "best_bid": str(price),
+                "updated_at": engine.mark_updated_at.get((slug, outcome)),
+            }
             for (slug, outcome), price in sorted(engine.marks.items())
         ]
         # Do not call engine.snapshot() here: it rolls the daily baseline and

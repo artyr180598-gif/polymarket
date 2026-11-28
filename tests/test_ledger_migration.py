@@ -179,6 +179,27 @@ class OldLedgerMigrationTests(unittest.TestCase):
         self.assertEqual(again.stats("paper")["fills"], 2)
 
 
+class EquityAnchorTests(unittest.TestCase):
+    def test_equity_anchor_uses_cutoff_not_chart_limit(self) -> None:
+        path = os.path.join(tempfile.mkdtemp(), "anchor.db")
+        ledger = Ledger(path)
+        try:
+            for ts in range(1, 241):
+                ledger.conn.execute(
+                    "INSERT INTO equity_points (ts, mode, equity, cash, realized) VALUES (?, ?, ?, ?, ?)",
+                    (ts, "paper", str(2700 + ts), "0", "0"),
+                )
+            ledger.conn.commit()
+            anchor = ledger.equity_anchor("paper", 120.5)
+            self.assertIsNotNone(anchor)
+            self.assertEqual(anchor["ts"], 120)
+            earliest = ledger.equity_anchor("paper", 0)
+            self.assertIsNotNone(earliest)
+            self.assertEqual(earliest["ts"], 1)
+        finally:
+            ledger.close()
+
+
 class HousekeepContinuesTests(unittest.TestCase):
     def test_equity_write_failure_does_not_raise_or_drop_windows(self) -> None:
         folder = tempfile.mkdtemp()
