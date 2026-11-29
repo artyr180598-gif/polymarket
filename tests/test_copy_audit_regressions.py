@@ -571,9 +571,9 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
     async def positions():
         return rows
     engine._fetch_wallet_positions = positions
-    async def official_winner(_window):
-        return "Up"
-    engine._official_winner = official_winner
+    async def official_payouts(_window):
+        return {"Up": Decimal("1"), "Down": Decimal("0")}
+    engine._official_payouts = official_payouts
     try:
         assert asyncio.run(engine._import_wallet_positions()) is True
         assert engine.portfolio.cash == Decimal("2745")
@@ -611,10 +611,10 @@ def test_redeemable_import_requires_official_winner_and_is_atomic(tmp_path):
             "redeemable": True,
             "status": "REDEEMABLE",
         }]
-    async def no_winner(_window):
+    async def no_payouts(_window):
         return None
     engine._fetch_wallet_positions = positions
-    engine._official_winner = no_winner
+    engine._official_payouts = no_payouts
     try:
         assert asyncio.run(engine._import_wallet_positions()) is False
         assert engine.portfolio.cash == Decimal("1500")
