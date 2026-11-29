@@ -384,7 +384,7 @@ class TelegramController:
                         + " · общий PnL " + _money(history.get("total_pnl"))
                     )
                 lines.append(
-                    marker + address[:10] + "…" + address[-6:]
+                    marker + address
                     + " · " + str(profile.get("size_mode", "adaptive")).upper()
                     + " · реализ. PnL " + realized_text
                     + pnl_detail
