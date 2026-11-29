@@ -403,15 +403,16 @@ class ExecuteTests(unittest.TestCase):
         lot = engine.portfolio.markets[window.slug].lot("Up")
         self.assertEqual(lot.fees, taker_fee_usdc(Decimal("10"), Decimal("0.70"), Decimal("0.01"), 1))
 
-    def test_partial_merge_is_not_reported_as_fully_filled(self) -> None:
-        cfg = _cfg(copy_scale=0.1, min_merge_shares=0.1)
+    def test_exact_merge_skips_without_mutating_when_any_outcome_is_short(self) -> None:
+        cfg = _cfg(copy_size_mode="exact", min_merge_shares=0.1)
         engine = TradingEngine(cfg)
         window = self._window(engine)
-        for outcome, shares in (("Up", "1"), ("Down", "0.5")):
+        for outcome, shares in (("Up", "10"), ("Down", "9.99")):
             engine.portfolio.buy_fill(
                 slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
                 outcome=outcome, shares=Decimal(shares), price=Decimal("0.40"), fee=Decimal("0"),
             )
+        before_cash = engine.portfolio.cash
         row = {
             "transaction_hash": "0xpartialmerge", "proxy_wallet": DEFAULT_WALLET,
             "type": "MERGE", "slug": window.slug, "size": "10",
@@ -420,9 +421,74 @@ class ExecuteTests(unittest.TestCase):
         job = engine.copy.observe(row, now=1_000_110, cfg=cfg)
         asyncio.run(engine._execute_copy(job, 1_000_111))
         recorded = engine.ledger.copies("paper")[0]
-        self.assertEqual(recorded["status"], "PARTIAL")
-        self.assertEqual(Decimal(recorded["our_size"]), Decimal("0.5"))
-        self.assertEqual(recorded["event_id"], job.event_id)
+        self.assertEqual(recorded["status"], "SKIPPED")
+        self.assertEqual(recorded["reason"], "insufficient inventory in every outcome for exact merge")
+        self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("10"))
+        self.assertEqual(engine._held_shares(window.slug, "Down"), Decimal("9.99"))
+        self.assertEqual(engine.portfolio.cash, before_cash)
+        self.assertFalse(engine.copy.was_applied(job.event_id))
+
+    def test_exact_merge_uses_the_full_wallet_quantity(self) -> None:
+        cfg = _cfg(copy_size_mode="exact", min_merge_shares=0.1)
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        for outcome in ("Up", "Down"):
+            engine.portfolio.buy_fill(
+                slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+                outcome=outcome, shares=Decimal("10"), price=Decimal("0.40"), fee=Decimal("0"),
+            )
+        row = {
+            "transaction_hash": "0xexactmerge", "proxy_wallet": DEFAULT_WALLET,
+            "type": "MERGE", "slug": window.slug, "size": "10",
+            "timestamp": 1_000_100, "condition_id": window.condition_id,
+        }
+        job = engine.copy.observe(row, now=1_000_110, cfg=cfg)
+        asyncio.run(engine._execute_copy(job, 1_000_111))
+        recorded = engine.ledger.copies("paper")[0]
+        self.assertEqual(recorded["status"], "FILLED")
+        self.assertEqual(Decimal(recorded["our_size"]), Decimal("10"))
+        self.assertEqual(engine.portfolio.cash, Decimal("1002.00"))
+        self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
+        self.assertTrue(engine.copy.was_applied(job.event_id))
+
+    def test_exact_redeem_skips_without_mutating_when_inventory_is_short(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("9.99"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        before_cash = engine.portfolio.cash
+        row = _buy("0xshort-redeem", outcome="Up", size="10")
+        row.update({"type": "REDEEM", "usdc_size": "10", "condition_id": window.condition_id})
+        job = engine.copy.observe(row, now=1_000_050, cfg=cfg)
+        asyncio.run(engine._execute_copy(job, 1_000_051))
+        recorded = engine.ledger.copies("paper")[0]
+        self.assertEqual(recorded["status"], "SKIPPED")
+        self.assertEqual(recorded["reason"], "insufficient inventory for exact redeem")
+        self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("9.99"))
+        self.assertEqual(engine.portfolio.cash, before_cash)
+        self.assertFalse(engine.copy.was_applied(job.event_id))
+
+    def test_exact_redeem_burns_the_full_wallet_quantity(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("10"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        row = _buy("0xexact-redeem", outcome="Up", size="10")
+        row.update({"type": "REDEEM", "usdc_size": "10", "condition_id": window.condition_id})
+        job = engine.copy.observe(row, now=1_000_050, cfg=cfg)
+        asyncio.run(engine._execute_copy(job, 1_000_051))
+        recorded = engine.ledger.copies("paper")[0]
+        self.assertEqual(recorded["status"], "FILLED")
+        self.assertEqual(Decimal(recorded["our_size"]), Decimal("10"))
+        self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
+        self.assertEqual(engine.portfolio.cash, Decimal("1006.00"))
+        self.assertTrue(engine.copy.was_applied(job.event_id))
 
     def test_sell_rechecks_inventory_after_book_fetch_races_with_merge(self) -> None:
         cfg = _cfg(copy_scale=0.1, min_merge_shares=0.1)
@@ -449,6 +515,30 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(row["status"], "SKIPPED")
         self.assertEqual(row["reason"], "no inventory")
         self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
+
+    def test_exact_sell_skips_if_inventory_shrinks_during_book_fetch(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        for outcome in ("Up", "Down"):
+            engine.portfolio.buy_fill(
+                slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+                outcome=outcome, shares=Decimal("10"), price=Decimal("0.40"), fee=Decimal("0"),
+            )
+        job = engine.copy.observe(
+            _buy("0xexact-sell-race", side="SELL", size="10"), now=1_000_051, cfg=cfg,
+        )
+
+        async def book(_token: str):
+            engine.portfolio.merge(window.slug, Decimal("0.01"))
+            return [{"price": "0.70", "size": "10"}], []
+
+        engine._book = book  # type: ignore[method-assign]
+        asyncio.run(engine._execute_copy(job, 1_000_052))
+        row = engine.ledger.copies("paper")[0]
+        self.assertEqual(row["status"], "SKIPPED")
+        self.assertEqual(row["reason"], "insufficient inventory for exact copy after book refresh")
+        self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("9.99"))
 
     def test_auto_scale_value_lookup_uses_backoff_after_failure(self) -> None:
         from unittest.mock import AsyncMock

@@ -1779,7 +1779,15 @@ class TradingEngine:
         # may have settled this window meanwhile.
         if job.side == "SELL":
             held = self._held_shares(job.slug, job.outcome)
-            want = min(want, held)
+            if self.cfg.copy_size_mode == "exact" and held < desired:
+                await self._record_copy(
+                    job, now, scale, status="SKIPPED",
+                    reason="insufficient inventory for exact copy after book refresh",
+                    scaled=desired, carry=carry,
+                )
+                job.done = True
+                return
+            want = desired if self.cfg.copy_size_mode == "exact" else min(want, held)
             if want <= 0:
                 await self._record_copy(
                     job, now, scale, status="SKIPPED", reason="no inventory",
@@ -1928,15 +1936,36 @@ class TradingEngine:
             self.copy.sized[job.event_id] = [str(desired), str(carry)]
         if job.kind == "MERGE":
             book = self.portfolio.markets.get(job.slug)
-            lots = [lot.shares for lot in (book.outcomes.values() if book else []) if lot.shares > 0]
-            pairs = min([desired, *lots]) if lots else _ZERO
-            if pairs < D(str(self.cfg.min_merge_shares)):
-                await self._record_copy(
-                    job, now, scale, status="SKIPPED", reason="not enough to merge",
-                    scaled=desired, carry=carry,
+            # A complete-set merge consumes one share from every outcome.
+            # Never infer the pair count from whichever non-zero lot happens
+            # to exist: exact mode must have the full requested amount in all
+            # outcomes before changing cash or inventory.
+            lots = [lot for lot in (book.outcomes.values() if book else []) if lot.shares > 0]
+            if self.cfg.copy_size_mode == "exact":
+                enough = (
+                    len(lots) == 2
+                    and desired >= D(str(self.cfg.min_merge_shares))
+                    and all(lot.shares >= desired for lot in lots)
                 )
-                job.done = True
-                return
+                if not enough:
+                    await self._record_copy(
+                        job, now, scale, status="SKIPPED",
+                        reason="insufficient inventory in every outcome for exact merge",
+                        scaled=desired, carry=carry,
+                    )
+                    job.done = True
+                    return
+                pairs = desired
+            else:
+                available = [lot.shares for lot in lots if lot.shares > 0]
+                pairs = min([desired, *available]) if available else _ZERO
+                if pairs < D(str(self.cfg.min_merge_shares)):
+                    await self._record_copy(
+                        job, now, scale, status="SKIPPED", reason="not enough to merge",
+                        scaled=desired, carry=carry,
+                    )
+                    job.done = True
+                    return
             try:
                 pnl = self.portfolio.merge(job.slug, pairs)
             except ValueError as exc:
@@ -2002,12 +2031,25 @@ class TradingEngine:
             await self._skip_copy(job, "invalid redeem payout", now, scale=scale)
             return
         desired = job.wallet_size * scale
-        if self.cfg.copy_size_mode == "fixed":
-            desired = D(str(self.cfg.copy_shares))
+        if self.cfg.copy_size_mode == "exact":
+            desired = floor_to_step(job.wallet_size, D("0.01"))
+        elif self.cfg.copy_size_mode == "fixed":
+            desired = floor_to_step(D(str(self.cfg.copy_shares)), D("0.01"))
         book = self.portfolio.markets.get(job.slug)
         held = self._held_shares(job.slug, job.outcome)
-        qty = min(desired, held)
-        if book is None or qty <= 0:
+        if book is None or desired <= 0:
+            await self._skip_copy(job, "no inventory to redeem", now, scale=scale)
+            return
+        if self.cfg.copy_size_mode == "exact" and held < desired:
+            await self._record_copy(
+                job, now, scale, status="SKIPPED",
+                reason="insufficient inventory for exact redeem",
+                scaled=desired, carry=_ZERO,
+            )
+            job.done = True
+            return
+        qty = desired if self.cfg.copy_size_mode == "exact" else min(desired, held)
+        if qty <= 0:
             await self._skip_copy(job, "no inventory to redeem", now, scale=scale)
             return
         try:
