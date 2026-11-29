@@ -482,7 +482,7 @@ class Ledger:
         dropped by the unique constraint.
         """
         winner = str(row.get("winner") or "").strip()
-        if winner not in ("Up", "Down", "MERGE"):
+        if not winner or winner.lower() in ("none", "null", "unknown"):
             raise ValueError(f"refusing resolution without a verified winner: {winner!r}")
         suffix = (
             """
@@ -567,7 +567,7 @@ class Ledger:
                 self._insert("merges", row["detail_merge"])
             if row.get("detail_resolution"):
                 winner = str(row["detail_resolution"].get("winner") or "").strip()
-                if winner not in ("Up", "Down", "MERGE"):
+                if not winner or winner.lower() in ("none", "null", "unknown"):
                     raise ValueError(f"refusing copy resolution without a verified winner: {winner!r}")
                 self._insert("resolutions", row["detail_resolution"], """
                     ON CONFLICT(mode, slug) DO UPDATE SET ts=excluded.ts,
