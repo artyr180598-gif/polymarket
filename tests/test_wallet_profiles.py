@@ -10,6 +10,7 @@ from decimal import Decimal
 from bot.wallet_profiles import WalletProfileStore
 from bot.config import BotConfig
 from bot.engine import TradingEngine
+from bot.ledger import Ledger
 
 
 WALLET_A = "0x" + "1" * 40
@@ -142,6 +143,24 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertEqual(engine.portfolio.cash, Decimal("4494.00"))
             asyncio.run(engine.stop())
 
+    def test_copy_state_and_event_history_are_scoped_inside_shared_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "shared.db")
+            a = Ledger(db, scope_wallet=WALLET_A)
+            b = Ledger(db, scope_wallet=WALLET_B)
+            a.save_copy_checkpoint("paper", {"portfolio": {"cash": "4500"}}, {"source": "a"}, [])
+            b.save_copy_checkpoint("paper", {"portfolio": {"cash": "4499"}}, {"source": "b"}, [])
+            self.assertEqual(a.load_copy("paper"), {"source": "a"})
+            self.assertEqual(b.load_copy("paper"), {"source": "b"})
+            self.assertEqual(a.load_portfolio("paper"), {"portfolio": {"cash": "4499"}})
+            a.record_copy(mode="paper", slug="market-a", tx="tx-a", event_id="event-a", status="FILLED")
+            b.record_copy(mode="paper", slug="market-b", tx="tx-b", event_id="event-b", status="FILLED")
+            self.assertEqual(a.applied_events("paper"), ["event-a"])
+            self.assertEqual(b.applied_events("paper"), ["event-b"])
+            self.assertEqual([row["slug"] for row in a.copies("paper")], ["market-a"])
+            self.assertEqual([row["slug"] for row in b.copies("paper")], ["market-b"])
+            a.close()
+            b.close()
     def test_invalid_wallet_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = WalletProfileStore(str(Path(tmp) / "polybot.db"), WALLET_A)
