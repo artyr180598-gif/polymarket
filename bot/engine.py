@@ -485,7 +485,7 @@ class TradingEngine:
         if not is_valid_wallet_address(address):
             raise ValueError("Неверный адрес. Вставь публичный адрес 0x и 40 шестнадцатеричных символов.")
         return self.profile_store.ensure(
-            address, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+            address, "adaptive", 4500.0
         )
 
     def set_copy_size_mode(self, mode: str) -> int:
@@ -509,7 +509,7 @@ class TradingEngine:
         return open_positions
 
     async def switch_copy_wallet(self, address: str) -> dict[str, Any]:
-        """Switch wallet by reopening its isolated PAPER ledger."""
+        """Switch source attribution while retaining the shared PAPER account."""
         address = str(address or "").strip().lower()
         if not is_valid_wallet_address(address):
             raise ValueError("Неверный адрес кошелька.")
@@ -517,7 +517,7 @@ class TradingEngine:
             raise RuntimeError("Переключение доступно только в PAPER copy-wallet.")
         current = self.cfg.copy_wallet.lower()
         profile = self.profile_store.ensure(
-            address, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+            address, "adaptive", 4500.0
         )
         if address == current:
             return {"changed": False, "profile": profile}
