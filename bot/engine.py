@@ -2635,6 +2635,20 @@ class TradingEngine:
         rows = await self._fetch_wallet_positions()
         if rows is None:
             return False
+        position_scale = D("1")
+        if self.cfg.copy_size_mode in ("scale", "adaptive"):
+            # Seed holdings at the same ratio used for subsequent wallet events.
+            # Otherwise an adaptive copier would import a full-size wallet book
+            # and later attempt to close only a fraction of those positions.
+            scale = await self._copy_scale(time.time())
+            if scale is None or scale <= 0:
+                self._note_once(
+                    "positions-import-scale", "ERROR",
+                    "Импорт позиций остановлен: не удалось определить безопасный коэффициент размера.",
+                    60,
+                )
+                return False
+            position_scale = scale
         imported = 0
         redeemable_count = 0
         total_value = _ZERO
@@ -2657,6 +2671,10 @@ class TradingEngine:
                     raise ValueError("position quantity/value is invalid")
                 if not slug or not condition_id or not outcome:
                     raise ValueError("position identity is incomplete")
+                shares = shares_q(shares * position_scale)
+                value = usdc(value * position_scale)
+                if shares <= 0:
+                    raise ValueError("position quantity is below six-decimal precision after scaling")
                 try:
                     last_event_at = float(row.get("last_event_at") or 0.0)
                 except (TypeError, ValueError):
@@ -2730,6 +2748,8 @@ class TradingEngine:
             "redeemed_value_usdc": str(usdc(redeemed_value)),
             "imported_at": time.time(),
             "basis": "current_value_at_snapshot; pre-snapshot PnL excluded",
+            "size_mode": self.cfg.copy_size_mode,
+            "size_scale": str(position_scale),
             "watermark_basis": "per_position_last_event_at; snapshot_time_fallback",
             "watermark_fallback_positions": watermark_fallback_positions,
         }
