@@ -528,6 +528,13 @@ class TradingEngine:
         old_bankroll = self.cfg.bankroll_usd
         old_scale_auto = self.cfg.copy_scale_auto
         await self.stop()
+        # The profile registry is separate from the per-wallet trading ledger.
+        # Close its SQLite handle before the replacement engine opens the same
+        # registry; this avoids accumulating one connection per wallet switch.
+        try:
+            self.profile_store.close()
+        except Exception:  # noqa: BLE001
+            log.debug("profile registry was already closed", exc_info=True)
 
         registry = WalletProfileStore(
             old_db_path, current, old_mode, old_bankroll
