@@ -631,6 +631,45 @@ class ExecuteTests(unittest.TestCase):
         engine._clock = lambda: 1_000_051.0
         return window
 
+    def test_adaptive_redeem_scale_drift_is_fully_settled_on_official_result(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        window.end_ts = 1_000_000
+        window.marks_at = 1_000_051
+        engine._clock = lambda: 1_000_051.0
+        engine._session = object()  # type: ignore[assignment]
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("5"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+
+        # The copier bought 5 shares at the original 10% scale. The wallet
+        # later redeems 50 shares after the adaptive ratio has fallen to 5%.
+        row = _buy("0xadaptive-redeem-drift", outcome="Up", size="50")
+        row.update({"type": "REDEEM", "usdc_size": "50", "condition_id": window.condition_id})
+        job = engine.copy.observe(row, now=1_000_050, cfg=cfg)
+        asyncio.run(engine._mirror_redeem(job, 1_000_051, Decimal("0.05"), window))
+
+        self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("2.5"))
+        self.assertEqual(engine.portfolio.cash, Decimal("1000.5"))
+
+        async def official_winner(_window):
+            return "Up"
+
+        engine._official_winner = official_winner  # type: ignore[method-assign]
+        asyncio.run(engine._copy_window_maintenance(window))
+
+        # Official settlement redeems the remaining copied shares exactly once.
+        self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("0"))
+        self.assertEqual(engine.portfolio.cash, Decimal("1003.00"))
+        self.assertEqual(engine.portfolio.realized, Decimal("3.00"))
+        self.assertTrue(window.resolved)
+        self.assertTrue(window.reported)
+        cash_after_settlement = engine.portfolio.cash
+        asyncio.run(engine._copy_window_maintenance(window))
+        self.assertEqual(engine.portfolio.cash, cash_after_settlement)
+
     def test_a_due_copy_lifts_only_asks_at_or_below_the_wallet(self) -> None:
         cfg = _cfg(copy_scale=0.1, bankroll_usd=100)
         engine = TradingEngine(cfg)
