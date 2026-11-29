@@ -519,6 +519,11 @@ class TradingEngine:
             "entry_fallback": fallback,
         }
 
+    def _valuation_complete(self) -> bool:
+        """Only fresh best-bid marks are valid for aggregate equity/PnL."""
+        coverage = self._mark_coverage()
+        return coverage["fresh"] == coverage["positions"]
+
     def _persist(self, *, copy: bool = True) -> None:
         """Save the portfolio. Copy history is saved on its own slower cadence.
 
@@ -1235,12 +1240,12 @@ class TradingEngine:
             # A 1:1 copier must not stop because the demo account had a bad
             # day; cash on hand is still enforced per event. The day baseline
             # is still rolled so the panel resets at midnight UTC.
-            if self._mark_coverage()["entry_fallback"] == 0:
+            if self._valuation_complete():
                 self.portfolio.roll_day(self.portfolio.equity(self.marks))
             self.halt_reason = ""
             return
         equity = self.portfolio.equity(self.marks)
-        if self._mark_coverage()["entry_fallback"] == 0:
+        if self._valuation_complete():
             self.portfolio.roll_day(equity)
         reason = ""
         if self.portfolio.day_pnl(equity) <= -D(str(self.cfg.max_daily_loss_usd)):
@@ -2055,7 +2060,7 @@ class TradingEngine:
             return
         if rate == 1:
             book.winner = job.outcome
-        if book.closed:
+        if book.closed and book.winner in ("Up", "Down"):
             if window is not None:
                 window.resolved = True
                 window.reported = True
@@ -2069,6 +2074,8 @@ class TradingEngine:
                 "winner": book.winner, "pnl": str(book.realized), "payout": str(usdc(previous_payout + qty * rate)),
             }
         else:
+            # Burning the last losing token does not reveal the market winner.
+            # Leave the window unresolved until an official CLOB/Gamma result arrives.
             detail_resolution = None
         partial = qty + Decimal("0.000001") < desired
         self.copy.bump("redeemed")
@@ -3302,7 +3309,19 @@ class TradingEngine:
         if book is None or book.open_shares() <= 0:
             window.resolved = True
             self.portfolio.close_if_finished(window.slug, ended=True)
-            self._report_if_closed(window)
+            if book is not None:
+                redeemed_payout = sum(
+                    (D(size) * D(price) for size, price in
+                     self.ledger.copied_redemptions(self.mode, window.slug)),
+                    _ZERO,
+                )
+                # Replace a provisional MERGE row with the verified market winner.
+                self.ledger.record_resolution(
+                    mode=self.mode, slug=window.slug, condition_id=window.condition_id,
+                    asset=window.asset, timeframe=window.timeframe, winner=winner,
+                    pnl=book.realized, payout=str(usdc(redeemed_payout)), overwrite=True,
+                )
+                window.reported = True
             return
         gas = self._gas()
         if self.mode == "live" and self.live.ready:
@@ -3426,7 +3445,7 @@ class TradingEngine:
                 # An entry-price fallback is not a market valuation. Do not
                 # write it into the equity history or it will corrupt future
                 # daily/weekly baselines and performance charts.
-                if self._mark_coverage()["entry_fallback"] == 0:
+                if self._valuation_complete():
                     equity = self.portfolio.equity(self.marks)
                     self.ledger.record_equity(
                         mode=self.mode, equity=str(equity), cash=str(self.portfolio.cash),
@@ -3519,10 +3538,10 @@ class TradingEngine:
                     "mark_source": mark_source,
                     "mark_age_s": round(mark_age_s, 1) if mark_age_s is not None else None,
                     "value": str(value),
-                    "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source != "entry_fallback" else None,
+                    "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source == "best_bid" else None,
                 })
         mark_coverage = self._mark_coverage()
-        valuation_complete = mark_coverage["entry_fallback"] == 0
+        valuation_complete = self._valuation_complete()
         if valuation_complete:
             self.portfolio.roll_day(equity)
         now = time.time()
@@ -3616,7 +3635,7 @@ class TradingEngine:
                 else None
             ),
             "copies": self.ledger.copies(self.mode, limit=40) if self.cfg.strategy == "copy_wallet" else [],
-            "equity": str(equity),
+            "equity": str(equity) if valuation_complete else None,
             "valuation_complete": valuation_complete,
             "cash": str(self.portfolio.cash),
             "reserved": str(self.portfolio.reserved),
