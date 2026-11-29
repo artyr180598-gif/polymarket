@@ -414,7 +414,7 @@ class TradingEngine:
         self._last_pending_persist = 0.0
         self._copy_scale_retry_at = 0.0
         self._copy_scale_updated_at = 0.0
-        self._feed_endpoint: dict[str, str] = {};
+        self._feed_endpoint: dict[str, str] = {}
         self._live_prices: dict[str, Decimal] = {}
         self._live_left: dict[str, Decimal] = {}
         self._live_original: dict[str, Decimal] = {}
