@@ -541,9 +541,9 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
             "outcome": "Up",
             "current_size": 10,
             # Deliberately stale aggregate value: explicit current_price is
-            # authoritative for the resolved winner's $1/share payout.
+            # authoritative for a verified 50/50 settlement payout.
             "current_value": 11,
-            "current_price": 1,
+            "current_price": 0.5,
             "last_event_at": 1795266601,
             "redeemable": True,
             "status": "REDEEMABLE",
@@ -555,7 +555,7 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
             "outcome": "Down",
             "current_size": 5,
             "current_value": 0,
-            "current_price": 0,
+            "current_price": 0.5,
             "last_event_at": 1795266602,
             "redeemable": True,
             "status": "REDEEMABLE",
@@ -585,6 +585,41 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
         assert eth.resolved is True and eth.closed is True
         btc = engine.portfolio.markets["btc-updown-5m-1795266600"]
         assert btc.resolved is False and btc.open_shares() == Decimal("10")
+    finally:
+        engine.ledger.close()
+
+
+def test_redeemable_position_without_explicit_current_price_fails_closed(tmp_path):
+    import asyncio
+    from bot.config import BotConfig
+    from bot.copy_wallet import DEFAULT_WALLET
+    from bot.engine import TradingEngine
+
+    engine = TradingEngine(BotConfig(
+        db_path=str(tmp_path / "missing-redeemable-price.db"),
+        copy_import_positions=True,
+        copy_size_mode="exact",
+        bankroll_usd=100,
+    ))
+    async def positions():
+        return [{
+            "proxy_wallet": DEFAULT_WALLET,
+            "slug": "eth-updown-5m-1795266600",
+            "condition_id": "0xeth",
+            "outcome": "Up",
+            "current_size": 10,
+            "current_value": 10,
+            "last_event_at": 1795266601,
+            "redeemable": True,
+            "status": "REDEEMABLE",
+        }]
+    engine._fetch_wallet_positions = positions
+    try:
+        assert asyncio.run(engine._import_wallet_positions()) is False
+        assert engine.portfolio.cash == Decimal("100")
+        assert engine.portfolio.markets == {}
+        assert engine._copy_position_seed_at_by_slug == {}
+        assert engine.ledger.load_portfolio("paper") is None
     finally:
         engine.ledger.close()
 
