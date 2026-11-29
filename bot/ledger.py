@@ -614,15 +614,20 @@ class Ledger:
         New copy results commit their portfolio checkpoint with the copy row.
         """
         with self._lock:
+            wallet_filter = " AND wallet = ?" if self.scope_wallet else ""
+            args: list[Any] = [mode]
+            if self.scope_wallet:
+                args.append(self.scope_wallet)
+            args.append(int(limit))
             rows = self.conn.execute(
-                """
+                f"""
                 SELECT event_id FROM (
                     SELECT event_id, id FROM copies
-                    WHERE mode = ? AND event_id != '' AND status IN ('FILLED', 'PARTIAL')
+                    WHERE mode = ? AND event_id != '' AND status IN ('FILLED', 'PARTIAL'){wallet_filter}
                     ORDER BY id DESC LIMIT ?
                 ) ORDER BY id ASC
                 """,
-                (mode, int(limit)),
+                args,
             ).fetchall()
         return [str(row["event_id"]) for row in rows if row["event_id"]]
 
@@ -630,6 +635,9 @@ class Ledger:
         """Copy rows, oldest first. ``limit`` takes the newest N, not the first N."""
         where = " WHERE mode = ?"
         args: list[Any] = [mode]
+        if self.scope_wallet:
+            where += " AND wallet = ?"
+            args.append(self.scope_wallet)
         if since is not None:
             where += " AND wallet_ts >= ?"
             args.append(since)
@@ -653,6 +661,9 @@ class Ledger:
         """Every fill, oldest first. ``limit`` None means the whole table."""
         sql = "SELECT * FROM fills WHERE mode = ?"
         args: list[Any] = [mode]
+        if self.scope_wallet:
+            sql += " AND wallet = ?"
+            args.append(self.scope_wallet)
         if since is not None:
             sql += " AND ts >= ?"
             args.append(since)
@@ -666,16 +677,26 @@ class Ledger:
 
     def recent_fills(self, mode: str, limit: int = 40) -> list[dict]:
         with self._lock:
-            rows = self.conn.execute(
-                "SELECT * FROM fills WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit)
-            ).fetchall()
+            sql = "SELECT * FROM fills WHERE mode = ?"
+            args: list[Any] = [mode]
+            if self.scope_wallet:
+                sql += " AND wallet = ?"
+                args.append(self.scope_wallet)
+            sql += " ORDER BY id DESC LIMIT ?"
+            args.append(limit)
+            rows = self.conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
     def recent_merges(self, mode: str, limit: int = 20) -> list[dict]:
         with self._lock:
-            rows = self.conn.execute(
-                "SELECT * FROM merges WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit)
-            ).fetchall()
+            sql = "SELECT * FROM merges WHERE mode = ?"
+            args: list[Any] = [mode]
+            if self.scope_wallet:
+                sql += " AND wallet = ?"
+                args.append(self.scope_wallet)
+            sql += " ORDER BY id DESC LIMIT ?"
+            args.append(limit)
+            rows = self.conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
     def recent_resolutions(self, mode: str, limit: int = 30) -> list[dict]:
