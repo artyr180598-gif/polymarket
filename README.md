@@ -42,7 +42,7 @@
 
 ### Банк
 
-`BANKROLL_USD` по умолчанию 2750. Новая база стартует ровно с этой суммой, а
+`BANKROLL_USD` по умолчанию 1500. Новая база стартует ровно с этой суммой, а
 уже созданная база хранит свою стартовую сумму — менять переменную на лету она
 не будет. Кошелёк держит несколько окон одновременно, поэтому при 1:1 банк
 должен покрывать все; если строки получают `SKIPPED / not enough cash`,
@@ -81,7 +81,7 @@
 
 ```
 TRADING_MODE=paper          # paper | live, copy_wallet всегда paper
-BANKROLL_USD=2750           # стартовый бумажный банк
+BANKROLL_USD=1500           # стартовый бумажный банк
 STRATEGY=copy_wallet        # copy_wallet | maker_ladder
 COPY_WALLET=0x32ed2e546b187ca15e2841edc82b22c713cf8ec3
 COPY_SIZE_MODE=adaptive    # adaptive (30% reserve) | exact (1:1)
