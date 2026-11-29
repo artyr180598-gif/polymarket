@@ -369,7 +369,15 @@ class TelegramController:
             for profile in profiles:
                 address = str(profile.get("address") or "")
                 marker = "● " if address.lower() == active else "○ "
-                lines.append(marker + address[:10] + "…" + address[-6:] + " · " + str(profile.get("size_mode", "adaptive")).upper())
+                history = profile.get("history") or {}
+                pnl = float(history.get("realized") or 0)
+                sign = "+" if pnl > 0 else ""
+                lines.append(
+                    marker + address[:10] + "…" + address[-6:]
+                    + " · " + str(profile.get("size_mode", "adaptive")).upper()
+                    + " · PnL " + sign + f"${pnl:.2f}"
+                    + " · исполнений " + str(history.get("fills", 0))
+                )
             lines.append("\nВыбери кошелёк ниже или добавь новый адрес.")
             return "\n".join(lines), _kb_wallets(profiles, active)
         if key == "wallet_add":
