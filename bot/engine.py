@@ -1103,6 +1103,11 @@ class TradingEngine:
                     "timeframe": book.timeframe or timeframe,
                     "fee_rate": 0,
                 }
+            meta_tokens = dict(meta.get("tokens") or {})
+            for outcome, lot in book.outcomes.items():
+                if lot.shares > 0 and not meta_tokens.get(outcome):
+                    meta_tokens[outcome] = self.position_token_ids.get(f"{slug}|{outcome}", "")
+            meta = {**meta, "tokens": meta_tokens}
             window = self._window_from_meta(slug, meta, start, end)
             self.windows[slug] = window
             for outcome, token_id in window.tokens.items():
