@@ -71,7 +71,7 @@ class WalletProfileStore:
         if prefer_default:
             return self.default_db_path
         parent = Path(self.default_db_path).parent
-        return str(parent / f"polybot-wallet-{address.lower()[2:]}.sqlite3")
+        return self.default_db_path
 
     def ensure(self, address: str, size_mode: str = "adaptive",
                bankroll_usd: float = 1500.0, *, prefer_default: bool = False) -> dict[str, Any]:
