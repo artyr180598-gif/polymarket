@@ -495,7 +495,7 @@ class TradingEngine:
         self._note(
             "INFO",
             "Режим размера сделок: " + ("ADAPTIVE (с резервом 30%)" if mode == "adaptive" else "EXACT (строго 1:1)"),
-            notify=True,
+            notify=False,
         )
 
     async def switch_copy_wallet(self, address: str) -> dict[str, Any]:
