@@ -1896,11 +1896,11 @@ class TradingEngine:
         if not job.token_id:
             await self._skip_copy(job, "missing token", now, scale=scale)
             return
-        key = f"{job.token_id}|{job.side}"
+        key = self._copy_size_key(job)
         desired, carry = self._size_once(job, scale, key, min_shares)
         if desired <= 0:
             await self._record_copy(
-                job, now, scale, status="SKIPPED", reason="below minimum; source event skipped without carry",
+                job, now, scale, status="SKIPPED", reason="below minimum; carry isolated to this source transaction",
                 scaled=job.wallet_size * scale, carry=carry,
             )
             job.done = True
@@ -2268,6 +2268,21 @@ class TradingEngine:
             scaled=desired, carry=_ZERO, our_size=qty, our_price=rate, detail_resolution=detail_resolution,
         )
         job.done = True
+
+    def _copy_size_key(self, job) -> str:
+        """Scope fractional carry to one source transaction and identical execution terms.
+
+        Independent wallet transactions must never subsidize one another. Keep
+        token, side and source price in the key so a remainder cannot be applied
+        to a different outcome, direction or price. Rows without a transaction
+        hash are isolated by their stable event id.
+        """
+        base = f"{job.token_id}|{job.side}"
+        mode = getattr(self.cfg, "copy_size_mode", "scale")
+        if mode in ("adaptive", "scale"):
+            source = job.tx or job.event_id
+            return f"{base}|tx:{source}|price:{job.wallet_price}"
+        return base
 
     def _size_once(self, job, scale: Decimal, key: str, min_shares: Decimal) -> tuple[Decimal, Decimal]:
         event_id = job.event_id or job.tx
