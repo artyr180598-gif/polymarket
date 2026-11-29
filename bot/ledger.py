@@ -254,6 +254,8 @@ class Ledger:
                     self.conn.execute(f"DELETE FROM {table} WHERE mode = ?", ("paper",))
                 self.conn.execute(
                     "DELETE FROM kv WHERE k IN (?, ?, ?) "
+                    "OR k LIKE 'copy:paper:%' "
+                    "OR k LIKE 'copy_pending:paper:%' "
                     "OR k LIKE 'wallet_positions_imported:paper:%'",
                     ("portfolio:paper", "copy:paper", "copy_pending:paper"),
                 )
@@ -774,6 +776,8 @@ class Ledger:
                     SELECT k, v FROM kv
                     WHERE k IN (?, ?, ?, ?, ?)
                        OR k LIKE ?
+                       OR k LIKE ?
+                       OR k LIKE ?
                     ORDER BY k
                     """,
                     (
@@ -781,6 +785,8 @@ class Ledger:
                         self._copy_key("copy_pending", mode),
                         "paper_history_reset_id", "paper_history_reset_at",
                         f"wallet_positions_imported:{mode}:%",
+                        f"copy:{mode}:%",
+                        f"copy_pending:{mode}:%",
                     ),
                 ).fetchall()
                 metadata = {str(row["k"]): row["v"] for row in kv_rows}
