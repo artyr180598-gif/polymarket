@@ -283,12 +283,12 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(carry, Decimal("0"))
         self.assertEqual(engine.copy.carry_of("tok-Up|BUY"), Decimal("0"))
 
-    def test_exact_mode_floors_only_to_centish_share_step(self) -> None:
+    def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
         engine = TradingEngine(cfg)
-        job = engine.copy.observe(_buy("0xfractional", size="3.579"), now=1_000_050, cfg=cfg)
-        desired, carry = engine._size_once(job, Decimal("1"), "tok-Up|BUY", Decimal("1"))
-        self.assertEqual(desired, Decimal("3.57"))
+        job = engine.copy.observe(_buy("0xfractional", size="5.084746"), now=1_000_050, cfg=cfg)
+        desired, carry = engine._size_once(job, Decimal("1"), "tok-Up|BUY", Decimal("5"))
+        self.assertEqual(desired, Decimal("5.084746"))
         self.assertEqual(carry, Decimal("0"))
 
     def _window(self, engine: TradingEngine) -> Window:
@@ -428,6 +428,29 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(engine.portfolio.cash, before_cash)
         self.assertFalse(engine.copy.was_applied(job.event_id))
 
+    def test_exact_merge_preserves_all_six_wallet_decimals(self) -> None:
+        cfg = _cfg(copy_size_mode="exact", min_merge_shares=1.0)
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        qty = Decimal("5.084746")
+        for outcome in ("Up", "Down"):
+            engine.portfolio.buy_fill(
+                slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+                outcome=outcome, shares=qty, price=Decimal("0.40"), fee=Decimal("0"),
+            )
+        row = {
+            "transaction_hash": "0xexact-precise-merge", "proxy_wallet": DEFAULT_WALLET,
+            "type": "MERGE", "slug": window.slug, "size": str(qty),
+            "timestamp": 1_000_100, "condition_id": window.condition_id,
+        }
+        job = engine.copy.observe(row, now=1_000_110, cfg=cfg)
+        asyncio.run(engine._execute_copy(job, 1_000_111))
+        recorded = engine.ledger.copies("paper")[0]
+        self.assertEqual(recorded["status"], "FILLED")
+        self.assertEqual(Decimal(recorded["our_size"]), qty)
+        self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
+        self.assertTrue(engine.copy.was_applied(job.event_id))
+
     def test_exact_merge_uses_the_full_wallet_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact", min_merge_shares=0.1)
         engine = TradingEngine(cfg)
@@ -470,6 +493,25 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("9.99"))
         self.assertEqual(engine.portfolio.cash, before_cash)
         self.assertFalse(engine.copy.was_applied(job.event_id))
+
+    def test_exact_redeem_preserves_all_six_wallet_decimals(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        qty = Decimal("5.084746")
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=qty, price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        row = _buy("0xexact-precise-redeem", outcome="Up", size=str(qty))
+        row.update({"type": "REDEEM", "usdc_size": str(qty), "condition_id": window.condition_id})
+        job = engine.copy.observe(row, now=1_000_050, cfg=cfg)
+        asyncio.run(engine._execute_copy(job, 1_000_051))
+        recorded = engine.ledger.copies("paper")[0]
+        self.assertEqual(recorded["status"], "FILLED")
+        self.assertEqual(Decimal(recorded["our_size"]), qty)
+        self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
+        self.assertTrue(engine.copy.was_applied(job.event_id))
 
     def test_exact_redeem_burns_the_full_wallet_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
