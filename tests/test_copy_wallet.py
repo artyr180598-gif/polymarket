@@ -338,6 +338,26 @@ class ExecuteTests(unittest.TestCase):
 
         self.assertIsNone(scale)
 
+    def test_adaptive_scale_refreshes_after_five_minutes_within_same_day(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        now = 1_800_000_000.0
+        engine._copy_scale_value = Decimal("0.25")
+        engine._copy_scale_day = time.strftime("%Y-%m-%d", time.gmtime(now))
+        engine._copy_scale_updated_at = now - 301.0
+        calls = []
+
+        async def wallet_value():
+            calls.append(True)
+            return Decimal("500")
+
+        engine._wallet_portfolio_value = wallet_value  # type: ignore[method-assign]
+        scale = asyncio.run(engine._copy_scale(now))
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(scale, engine.portfolio.equity(engine.marks) / Decimal("500"))
+        self.assertEqual(engine._copy_scale_updated_at, now)
+
     def _window(self, engine: TradingEngine) -> Window:
         window = Window(
             slug="btc-updown-5m-1000000", asset="BTC", timeframe="5m", condition_id="cond",
