@@ -79,6 +79,59 @@ class AdaptiveConfigTests(unittest.TestCase):
         self.assertIsNone(TradingEngine._decode_erc20_balance({"error": "rpc unavailable"}))
         self.assertIsNone(TradingEngine._decode_erc20_balance({"result": "not-hex"}))
 
+    def test_adaptive_wallet_value_includes_positions_and_free_pusd(self) -> None:
+        class Response:
+            def __init__(self, payload):
+                self.status = 200
+                self.payload = payload
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def json(self, content_type=None):
+                return self.payload
+
+        class Session:
+            def get(self, *_args, **_kwargs):
+                return Response({"data": {"value": "123.45"}})
+
+            def post(self, *_args, **_kwargs):
+                return Response({"result": hex(456_000_000)})
+
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        engine._session = Session()  # type: ignore[assignment]
+        value = asyncio.run(engine._wallet_portfolio_value())
+        self.assertEqual(value, Decimal("579.45"))
+
+    def test_adaptive_wallet_value_fails_closed_when_rpc_balance_is_missing(self) -> None:
+        class Response:
+            def __init__(self, payload):
+                self.status = 200
+                self.payload = payload
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def json(self, content_type=None):
+                return self.payload
+
+        class Session:
+            def get(self, *_args, **_kwargs):
+                return Response({"data": {"value": "123.45"}})
+
+            def post(self, *_args, **_kwargs):
+                return Response({"error": {"message": "RPC unavailable"}})
+
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        engine._session = Session()  # type: ignore[assignment]
+        self.assertIsNone(asyncio.run(engine._wallet_portfolio_value()))
+
     def test_adaptive_mode_forces_live_equity_ratio_even_with_numeric_copy_scale(self) -> None:
         with patch.dict(os.environ, {"COPY_SIZE_MODE": "adaptive", "COPY_SCALE": "0.02"}):
             cfg = BotConfig.from_env(env_file="/dev/null")
