@@ -4161,6 +4161,67 @@ def winner_from_gamma_market(market: Any, known: set[str] | None) -> str | None:
     return winner
 
 
+def payouts_from_gamma_market(market: Any, known: set[str] | None) -> dict[str, Decimal] | None:
+    """Gamma payout fractions are authoritative only after UMA resolution."""
+    if not isinstance(market, dict) or not _closed_flag(market.get("closed")):
+        return None
+    if str(market.get("umaResolutionStatus") or "").strip().lower() != "resolved":
+        return None
+    outcomes = _json_list(market.get("outcomes"))
+    prices = _json_list(market.get("outcomePrices"))
+    if not outcomes or len(outcomes) != len(prices) or len(set(map(str, outcomes))) != len(outcomes):
+        return None
+    if known is not None and not set(map(str, outcomes)).issubset(known):
+        return None
+    result: dict[str, Decimal] = {}
+    total = _ZERO
+    for name, raw in zip(outcomes, prices):
+        try:
+            payout = Decimal(str(raw))
+        except (ArithmeticError, ValueError):
+            return None
+        if not payout.is_finite() or payout < 0 or payout > 1:
+            return None
+        result[str(name)] = payout
+        total += payout
+    if abs(total - D("1")) > D("0.000001"):
+        return None
+    return result
+
+
+def payouts_from_clob_market(payload: Any, known: set[str] | None) -> dict[str, Decimal] | None:
+    """CLOB payout numerators/winner flags for a closed market, including splits."""
+    if not isinstance(payload, dict) or not _closed_flag(payload.get("closed")):
+        return None
+    tokens = [token for token in (payload.get("tokens") or []) if isinstance(token, dict)]
+    if not tokens:
+        return None
+    names = [str(token.get("outcome") or "") for token in tokens]
+    if any(not name for name in names) or len(set(names)) != len(names):
+        return None
+    if known is not None and not set(names).issubset(known):
+        return None
+    nums = payload.get("payout_numerators")
+    if nums is None:
+        nums = payload.get("payoutNumerators")
+    if isinstance(nums, list) and len(nums) == len(tokens):
+        try:
+            amounts = [int(value) for value in nums]
+        except (TypeError, ValueError):
+            return None
+        if any(value < 0 for value in amounts):
+            return None
+        denominator = sum(amounts)
+        if denominator <= 0:
+            return None
+        return {name: Decimal(value) / Decimal(denominator) for name, value in zip(names, amounts)}
+    flagged = [name for name, token in zip(names, tokens) if token.get("winner") is True]
+    if len(flagged) == 1:
+        winner = flagged[0]
+        return {name: D("1") if name == winner else D("0") for name in names}
+    return None
+
+
 def winner_from_payouts(payouts: list, outcomes: list[str]) -> str | None:
     """Oracle payouts are base units (1_000_000 = $1 per share), not 0/1 flags.
 
