@@ -291,6 +291,25 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(desired, Decimal("5.084746"))
         self.assertEqual(carry, Decimal("0"))
 
+    def test_stale_marks_make_aggregate_valuation_unavailable(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("2"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        engine._set_mark(window.slug, "Up", Decimal("0.50"))
+        engine._clock = lambda: 1_000_082.0  # mark is now 31 seconds old
+
+        snapshot = engine.snapshot()
+
+        self.assertFalse(snapshot["valuation_complete"])
+        self.assertIsNone(snapshot["equity"])
+        self.assertIsNone(snapshot["unrealized"])
+        self.assertIsNone(snapshot["positions"][0]["unrealized"])
+        self.assertEqual(snapshot["mark_coverage"]["cached"], 1)
+
     def _window(self, engine: TradingEngine) -> Window:
         window = Window(
             slug="btc-updown-5m-1000000", asset="BTC", timeframe="5m", condition_id="cond",
@@ -493,6 +512,24 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("9.99"))
         self.assertEqual(engine.portfolio.cash, before_cash)
         self.assertFalse(engine.copy.was_applied(job.event_id))
+
+    def test_losing_redeem_does_not_record_an_unknown_winner(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Down", shares=Decimal("10"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        row = _buy("0xlosing-redeem-no-winner", outcome="Down", size="10")
+        row.update({"type": "REDEEM", "usdc_size": "0", "condition_id": window.condition_id})
+        job = engine.copy.observe(row, now=1_000_050, cfg=cfg)
+
+        asyncio.run(engine._execute_copy(job, 1_000_051))
+
+        self.assertTrue(job.done)
+        self.assertEqual(engine.ledger.recent_resolutions("paper"), [])
+        self.assertFalse(window.resolved)
 
     def test_exact_redeem_preserves_all_six_wallet_decimals(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
