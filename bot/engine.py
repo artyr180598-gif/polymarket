@@ -3211,6 +3211,7 @@ class TradingEngine:
         # resolution endpoints should be queried.
         if (
             not window.resolved
+            and held > 0
             and window.end_ts > 0
             and now >= window.end_ts + 8.0
             and now - window.resolve_at >= 30.0
