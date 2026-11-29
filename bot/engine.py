@@ -2293,7 +2293,8 @@ class TradingEngine:
         updated_at = float(getattr(self, "_copy_scale_updated_at", 0.0) or 0.0)
         # Revalue at most every five minutes: this tracks changing capital
         # without adding a wallet-value HTTP request to every copied event.
-        # Keep a previously valid ratio if the API temporarily fails.
+        # Once the ratio expires, a failed refresh pauses sizing instead of
+        # reusing a stale capital ratio.
         if (
             cached is not None
             and getattr(self, "_copy_scale_day", "") == day
