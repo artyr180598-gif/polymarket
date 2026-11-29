@@ -2917,6 +2917,7 @@ class TradingEngine:
         candidate_marks = dict(self.marks)
         candidate_mark_updated_at = dict(self.mark_updated_at)
         candidate_windows = dict(self.windows)
+        candidate_position_token_ids = dict(self.position_token_ids)
         try:
             # Validate the entire snapshot before mutating the in-memory ledger.
             for row in rows:
@@ -2972,6 +2973,8 @@ class TradingEngine:
                 token_id = str(row.get("asset") or row.get("token_id") or row.get("tokenId") or "").strip()
                 if not redeemable and not token_id:
                     raise ValueError(f"open position {slug}/{outcome} is missing token id")
+                if not redeemable:
+                    candidate_position_token_ids[f"{slug}|{outcome}"] = token_id
                 mark_price = D(current_price_raw) if current_price_raw is not None else (value / shares)
                 if not redeemable and (
                     not mark_price.is_finite() or mark_price < 0 or mark_price > 1
@@ -3051,6 +3054,7 @@ class TradingEngine:
             self.marks = candidate_marks
             self.mark_updated_at = candidate_mark_updated_at
             self.windows = candidate_windows
+            self.position_token_ids = candidate_position_token_ids
         except Exception as exc:
             self._note_once(
                 "positions-import-invalid", "ERROR",
