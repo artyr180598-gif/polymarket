@@ -4189,8 +4189,9 @@ def winner_from_gamma_market(market: Any, known: set[str] | None) -> str | None:
     """
     if not isinstance(market, dict) or not _closed_flag(market.get("closed")):
         return None
-    status = str(market.get("umaResolutionStatus") or "").strip().lower()
-    if status != "resolved":
+    uma_status = str(market.get("umaResolutionStatus") or "").strip().lower()
+    v2_status = str(market.get("resolutionStatus") or "").strip().lower()
+    if uma_status not in {"resolved", "settled"} and v2_status != "resolved":
         return None
     outcomes = _json_list(market.get("outcomes"))
     prices = _json_list(market.get("outcomePrices"))
@@ -4217,7 +4218,9 @@ def payouts_from_gamma_market(market: Any, known: set[str] | None) -> dict[str, 
     """Gamma payout fractions are authoritative only after UMA resolution."""
     if not isinstance(market, dict) or not _closed_flag(market.get("closed")):
         return None
-    if str(market.get("umaResolutionStatus") or "").strip().lower() != "resolved":
+    uma_status = str(market.get("umaResolutionStatus") or "").strip().lower()
+    v2_status = str(market.get("resolutionStatus") or "").strip().lower()
+    if uma_status not in {"resolved", "settled"} and v2_status != "resolved":
         return None
     outcomes = _json_list(market.get("outcomes"))
     prices = _json_list(market.get("outcomePrices"))
