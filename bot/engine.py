@@ -2968,9 +2968,11 @@ class TradingEngine:
         redeemed_value = _ZERO
         snapshot_at = time.time()
         watermark_fallback_positions = 0
-        parsed: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+        parsed: list[tuple[str, str, str, str, str, str, Decimal, Decimal, float, bool]] = []
         portfolio_before = self.portfolio.to_dict()
         seed_before = dict(self._copy_position_seed_at_by_slug)
+        candidate_windows = dict(self.windows)
+        candidate_position_token_ids = dict(self.position_token_ids)
         try:
             # Validate the complete snapshot before changing the portfolio.
             for row in rows:
@@ -3005,12 +3007,17 @@ class TradingEngine:
                     or str(redeemable_raw).strip().lower() in ("true", "1", "yes")
                     or str(row.get("status") or "").upper() in ("REDEEMABLE", "REDEEMABLE_LOST")
                 )
+                token_id = str(row.get("asset") or row.get("token_id") or row.get("tokenId") or "").strip()
+                if not redeemable and not token_id:
+                    raise ValueError(f"open position {slug}/{outcome} is missing token id")
+                if not redeemable:
+                    candidate_position_token_ids[f"{slug}|{outcome}"] = token_id
                 asset, timeframe = _asset_timeframe(slug)
-                parsed.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
+                parsed.append((slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable))
 
             settlement_by_slug: dict[str, set[bool]] = {}
             redeemable_windows: dict[str, Window] = {}
-            for slug, condition_id, asset, timeframe, _, _, _, _, redeemable in parsed:
+            for slug, condition_id, asset, timeframe, _, _, _, _, _, redeemable in parsed:
                 settlement_by_slug.setdefault(slug, set()).add(redeemable)
                 if redeemable:
                     existing = redeemable_windows.get(slug)
@@ -3038,18 +3045,18 @@ class TradingEngine:
 
             # Seed settled holdings at their verified payout value (including
             # split resolutions such as 50/50), not at a potentially stale mark.
-            normalized: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
-            for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
+            normalized: list[tuple[str, str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+            for slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable in parsed:
                 if redeemable:
                     payouts = settlement_payouts[slug]
                     payout = payouts.get(outcome.strip())
                     if payout is None:
                         raise ValueError(f"official payout missing outcome {outcome!r} for {slug}")
                     value = usdc(shares * payout)
-                normalized.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
+                normalized.append((slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable))
             parsed = normalized
 
-            requested_opening_value = sum((item[6] for item in parsed), _ZERO)
+            requested_opening_value = sum((item[7] for item in parsed), _ZERO)
             if requested_opening_value > self.portfolio.cash:
                 raise ValueError(
                     f"open positions value {requested_opening_value} exceeds "
@@ -3057,7 +3064,7 @@ class TradingEngine:
                 )
 
             # Only mutate after every row, settlement winner and bankroll check passed.
-            for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
+            for slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable in parsed:
                 self.portfolio.import_open_position(
                     slug=slug, condition_id=condition_id, asset=asset,
                     timeframe=timeframe, outcome=outcome, shares=shares,
@@ -3069,8 +3076,32 @@ class TradingEngine:
                 )
                 imported += 1
                 total_value += value
+                if not redeemable:
+                    existing_window = candidate_windows.get(slug)
+                    tokens = dict(existing_window.tokens) if existing_window else {}
+                    tokens[outcome] = token_id
+                    if existing_window:
+                        candidate_windows[slug] = Window(
+                            slug=slug, asset=existing_window.asset, timeframe=existing_window.timeframe,
+                            condition_id=existing_window.condition_id or condition_id, tokens=tokens,
+                            start_ts=existing_window.start_ts, end_ts=existing_window.end_ts,
+                            tick=existing_window.tick, min_shares=existing_window.min_shares,
+                            fee_rate=existing_window.fee_rate, fee_exponent=existing_window.fee_exponent,
+                        )
+                    else:
+                        bounds = _slug_bounds(slug)
+                        win_asset, win_timeframe, win_start, win_end = (
+                            bounds if bounds else (asset, timeframe, 0.0, 0.0)
+                        )
+                        candidate_windows[slug] = Window(
+                            slug=slug, asset=win_asset, timeframe=win_timeframe,
+                            condition_id=condition_id, tokens=tokens,
+                            start_ts=win_start, end_ts=win_end,
+                            tick=D("0.01"), min_shares=D("5"),
+                            fee_rate=D("0"), fee_exponent=D("1"),
+                        )
 
-            for slug, _, _, _, outcome, shares, value, _, redeemable in parsed:
+            for slug, _, _, _, outcome, _, shares, value, _, redeemable in parsed:
                 if not redeemable:
                     continue
                 payout = settlement_payouts[slug].get(outcome.strip())
@@ -3079,6 +3110,8 @@ class TradingEngine:
                 self.portfolio.redeem_outcome(slug, outcome, shares, payout)
                 redeemable_count += 1
                 redeemed_value += value
+            self.windows = candidate_windows
+            self.position_token_ids = candidate_position_token_ids
         except Exception as exc:
             # Keep the in-memory PAPER ledger atomic even if a model invariant
             # rejects a row during import or settlement.
@@ -3115,6 +3148,7 @@ class TradingEngine:
                 "copy": self._copy_state_blob(),
                 "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
                 "copy_snapshot_at": self._copy_snapshot_at,
+                "copy_position_token_ids": self.position_token_ids,
             },
             summary,
         )
