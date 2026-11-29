@@ -391,11 +391,17 @@ class TelegramController:
             except Exception as exc:
                 return f"Не удалось переключить кошелёк: {exc}", _kb_main()
         if key in ("mode_adaptive", "/mode_adaptive"):
-            self.engine.set_copy_size_mode("adaptive")
-            return "Включён ADAPTIVE: размер рассчитывается пропорционально капиталу; 30% капитала исключается из базы масштабирования.", _kb_main()
+            open_positions = self.engine.set_copy_size_mode("adaptive")
+            reply = "Включён ADAPTIVE: размер рассчитывается пропорционально капиталу; 30% капитала защищены резервом."
+            if open_positions:
+                reply += "\nВнимание: уже открытые позиции сохраняют прежний размер; при переключении режима последующие SELL могут не совпасть с объёмом старого входа."
+            return reply, _kb_main()
         if key in ("mode_exact", "/mode_exact"):
-            self.engine.set_copy_size_mode("exact")
-            return "Включён EXACT: копируется исходное количество акций 1:1. Если не хватает денег, ликвидности или инвентаря — сделка пропускается.", _kb_main()
+            open_positions = self.engine.set_copy_size_mode("exact")
+            reply = "Включён EXACT: копируется исходное количество акций 1:1. Если не хватает денег, ликвидности или инвентаря — сделка пропускается."
+            if open_positions:
+                reply += "\nВнимание: уже открытые позиции сохраняют прежний размер; SELL может быть пропущен, если точное количество акций не совпадает с имеющимся PAPER-инвентарём."
+            return reply, _kb_main()
         if key in ("resume", "/resume"):
             self.engine.resume()
             return "Торговля включена.", _kb_main()
