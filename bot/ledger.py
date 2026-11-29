@@ -601,10 +601,12 @@ class Ledger:
 
     def copied_redemptions(self, mode: str, slug: str) -> list[tuple[str, str]]:
         with self._lock:
-            rows = self.conn.execute(
-                "SELECT our_size, our_price FROM copies WHERE mode=? AND slug=? AND side='REDEEM' AND status IN ('FILLED','PARTIAL')",
-                (mode, slug),
-            ).fetchall()
+            sql = "SELECT our_size, our_price FROM copies WHERE mode=? AND slug=? AND side='REDEEM' AND status IN ('FILLED','PARTIAL')"
+            args: list[Any] = [mode, slug]
+            if self.scope_wallet:
+                sql += " AND wallet=?"
+                args.append(self.scope_wallet)
+            rows = self.conn.execute(sql, args).fetchall()
         return [(row[0], row[1]) for row in rows]
 
     def applied_events(self, mode: str, limit: int = 4000) -> list[str]:
@@ -775,7 +777,8 @@ class Ledger:
                     ORDER BY k
                     """,
                     (
-                        f"portfolio:{mode}", f"copy:{mode}", f"copy_pending:{mode}",
+                        f"portfolio:{mode}", self._copy_key("copy", mode),
+                        self._copy_key("copy_pending", mode),
                         "paper_history_reset_id", "paper_history_reset_at",
                         f"wallet_positions_imported:{mode}:%",
                     ),
