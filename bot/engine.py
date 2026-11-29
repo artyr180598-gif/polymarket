@@ -4243,11 +4243,14 @@ def winner_from_gamma_market(market: Any, known: set[str] | None) -> str | None:
 
 def payouts_from_gamma_market(market: Any, known: set[str] | None) -> dict[str, Decimal] | None:
     """Gamma payout fractions are authoritative only after official resolution."""
-    if not isinstance(market, dict) or not _closed_flag(market.get("closed")):
+    if not isinstance(market, dict):
         return None
+    closed = _closed_flag(market.get("closed"))
     uma_status = str(market.get("umaResolutionStatus") or "").strip().lower()
     v2_status = str(market.get("resolutionStatus") or "").strip().lower()
-    if uma_status not in {"resolved", "settled"} and v2_status != "resolved":
+    v2_resolved = v2_status == "resolved"
+    uma_resolved = closed and uma_status in {"resolved", "settled"}
+    if not (v2_resolved or uma_resolved):
         return None
     outcomes = _json_list(market.get("outcomes"))
     prices = _json_list(market.get("outcomePrices"))
