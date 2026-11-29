@@ -336,12 +336,13 @@ function render(){
   const el = document.getElementById("view");
   if (tab === "home") {
     const coverage = s.mark_coverage || {};
+    const missingFresh = Number(coverage.cached || 0) + Number(coverage.entry_fallback || 0);
     const markWarning = s.valuation_complete === false
-      ? card("Оценка неполная", "<p>Нет бида для "+Number(coverage.entry_fallback || 0)+" из "+Number(coverage.positions || 0)+" открытых позиций. По ним вместо рыночной цены используется цена входа; итоговый капитал и PnL недостоверны.</p>")
+      ? card("Оценка неполная", "<p>Нет свежего бида для "+missingFresh+" из "+Number(coverage.positions || 0)+" открытых позиций. Итоговый капитал и PnL временно скрыты, чтобы не показывать устаревшую оценку.</p>")
       : "";
     el.innerHTML =
       markWarning + '<div class="grid">' +
-      metric(s.valuation_complete === false ? "Капитал (неполная оценка)" : "Капитал", "$"+Number(s.equity).toFixed(2), "") +
+      metric(s.valuation_complete === false ? "Капитал (неполная оценка)" : "Капитал", s.equity == null ? "—" : "$"+Number(s.equity).toFixed(2), "") +
       metric("Свободно", "$"+Number(s.cash).toFixed(2), "") +
       metric("Сегодня", money(s.day_pnl), cls(s.day_pnl)) +
       metric("7 дней", money(s.pnl_7d), cls(s.pnl_7d)) +
