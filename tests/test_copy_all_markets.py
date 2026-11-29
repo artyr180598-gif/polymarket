@@ -500,7 +500,7 @@ class ConfigTests(unittest.TestCase):
         self.assertGreater(cfg.bankroll_usd, 0)
         self.assertEqual(cfg.copy_poll_s, 0.5)
         self.assertEqual(cfg.dashboard_port, 8080)
-        self.assertEqual(cfg.copy_size_mode, "exact")
+        self.assertEqual(cfg.copy_size_mode, "adaptive")
         self.assertEqual(cfg.strategy, "copy_wallet")
         self.assertEqual(cfg.copy_max_attempts, 5)
 
