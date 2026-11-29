@@ -99,9 +99,10 @@ def _size_mode_text(cfg) -> str:
     if mode == "fixed":
         return f"фиксированный размер {cfg.copy_shares:g} шар"
     if mode == "adaptive":
+        utilization = float(getattr(cfg, "copy_adaptive_utilization", 0.70)) * 100
         return (
             "адаптивный размер = размер кошелька × "
-            "(70% нашего капитала / оценочная стоимость позиций кошелька), максимум 1:1"
+            f"({utilization:g}% нашего капитала / оценочная стоимость позиций кошелька), максимум 1:1"
         )
     if mode == "scale":
         if getattr(cfg, "copy_scale_auto", False):
