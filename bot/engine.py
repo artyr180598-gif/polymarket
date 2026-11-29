@@ -102,7 +102,7 @@ def _size_mode_text(cfg) -> str:
         utilization = float(getattr(cfg, "copy_adaptive_utilization", 0.70)) * 100
         return (
             "адаптивный размер = размер кошелька × "
-            f"({utilization:g}% нашего капитала / оценочная стоимость позиций кошелька), максимум 1:1"
+            f"({utilization:g}% нашего капитала / позиции + свободный pUSD кошелька), максимум 1:1"
         )
     if mode == "scale":
         if getattr(cfg, "copy_scale_auto", False):
