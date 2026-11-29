@@ -94,6 +94,17 @@ def test_official_winner_falls_back_to_gamma_market_slug_lookup():
 
     assert winner == "Up"
     assert any(
-        url.endswith("/markets") and params == {"slug": window.slug}
+        url.endswith("/markets")
+        and params == {"slug": window.slug, "closed": "true"}
+        for url, params in calls
+    )
+
+    calls.clear()
+    payouts = asyncio.run(TradingEngine._official_payouts(engine, window))
+
+    assert payouts == {"Up": Decimal("1"), "Down": Decimal("0")}
+    assert any(
+        url.endswith("/markets")
+        and params == {"slug": window.slug, "closed": "true"}
         for url, params in calls
     )
