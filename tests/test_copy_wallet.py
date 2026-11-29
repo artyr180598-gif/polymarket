@@ -479,7 +479,7 @@ class ExecuteTests(unittest.TestCase):
         scale = asyncio.run(engine._copy_scale(now))
 
         self.assertEqual(len(calls), 1)
-        self.assertEqual(scale, engine.portfolio.equity(engine.marks) * Decimal("0.70") / Decimal("500"))
+        self.assertEqual(scale, min(Decimal("1"), engine.portfolio.equity(engine.marks) * Decimal("0.70") / Decimal("500")))
         self.assertEqual(engine._copy_scale_updated_at, now)
 
     def test_adaptive_ratio_tracks_small_medium_and_large_bankrolls(self) -> None:
