@@ -6,6 +6,7 @@ credentials are stored here.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -134,8 +135,47 @@ class WalletProfileStore:
         )
         self.conn.commit()
 
+    @staticmethod
+    def _history_summary(db_path: str) -> dict[str, Any]:
+        summary = {"realized": 0.0, "initial": 0.0, "cash": 0.0, "fills": 0, "open_positions": 0}
+        if not Path(db_path).exists():
+            return summary
+        try:
+            uri = "file:" + db_path.replace("?", "%3F") + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+            try:
+                row = conn.execute(
+                    "SELECT v FROM kv WHERE k='portfolio:paper'"
+                ).fetchone()
+                if row:
+                    raw = json.loads(row[0])
+                    portfolio = raw.get("portfolio", raw) if isinstance(raw, dict) else {}
+                    summary["realized"] = float(portfolio.get("realized") or 0)
+                    summary["initial"] = float(portfolio.get("initial_cash") or 0)
+                    summary["cash"] = float(portfolio.get("cash") or 0)
+                    markets = portfolio.get("markets") or {}
+                    summary["open_positions"] = sum(
+                        1 for market in markets.values()
+                        for lot in (market.get("outcomes") or {}).values()
+                        if float(lot.get("shares") or 0) > 0
+                    )
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM copies WHERE mode='paper' AND status IN ('FILLED','PARTIAL')"
+                ).fetchone()
+                summary["fills"] = int(row[0] or 0) if row else 0
+            finally:
+                conn.close()
+        except (sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
+            pass
+        return summary
+
     def list_profiles(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             "SELECT * FROM wallet_profiles ORDER BY last_used_at DESC, created_at ASC"
         ).fetchall()
-        return [dict(row) for row in rows]
+        profiles = []
+        for row in rows:
+            profile = dict(row)
+            profile["history"] = self._history_summary(profile["db_path"])
+            profiles.append(profile)
+        return profiles
