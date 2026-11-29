@@ -516,6 +516,30 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(row["reason"], "no inventory")
         self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
 
+    def test_exact_sell_skips_if_inventory_shrinks_during_book_fetch(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        for outcome in ("Up", "Down"):
+            engine.portfolio.buy_fill(
+                slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+                outcome=outcome, shares=Decimal("10"), price=Decimal("0.40"), fee=Decimal("0"),
+            )
+        job = engine.copy.observe(
+            _buy("0xexact-sell-race", side="SELL", size="10"), now=1_000_051, cfg=cfg,
+        )
+
+        async def book(_token: str):
+            engine.portfolio.merge(window.slug, Decimal("0.01"))
+            return [{"price": "0.70", "size": "10"}], []
+
+        engine._book = book  # type: ignore[method-assign]
+        asyncio.run(engine._execute_copy(job, 1_000_052))
+        row = engine.ledger.copies("paper")[0]
+        self.assertEqual(row["status"], "SKIPPED")
+        self.assertEqual(row["reason"], "insufficient inventory for exact copy after book refresh")
+        self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("9.99"))
+
     def test_auto_scale_value_lookup_uses_backoff_after_failure(self) -> None:
         from unittest.mock import AsyncMock
 
