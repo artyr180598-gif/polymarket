@@ -2898,7 +2898,7 @@ class TradingEngine:
         redeemed_value = _ZERO
         snapshot_at = time.time()
         watermark_fallback_positions = 0
-        parsed: list[tuple[str, str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+        parsed: list[tuple[str, str, str, str, str, str, Decimal, Decimal, Decimal, float, bool]] = []
         candidate_seed = dict(self._copy_position_seed_at_by_slug)
         candidate_marks = dict(self.marks)
         candidate_mark_updated_at = dict(self.mark_updated_at)
@@ -2958,10 +2958,15 @@ class TradingEngine:
                 token_id = str(row.get("asset") or row.get("token_id") or row.get("tokenId") or "").strip()
                 if not redeemable and not token_id:
                     raise ValueError(f"open position {slug}/{outcome} is missing token id")
+                mark_price = D(current_price_raw) if current_price_raw is not None else (value / shares)
+                if not redeemable and (
+                    not mark_price.is_finite() or mark_price < 0 or mark_price > 1
+                ):
+                    raise ValueError(f"open position {slug}/{outcome} has invalid mark")
                 asset, timeframe = _asset_timeframe(slug)
-                parsed.append((slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable))
+                parsed.append((slug, condition_id, asset, timeframe, outcome, token_id, shares, value, mark_price, last_event_at, redeemable))
             settlement_by_slug: dict[str, set[bool]] = {}
-            for slug, _, _, _, _, _, _, _, _, redeemable in parsed:
+            for slug, _, _, _, _, _, _, _, _, _, redeemable in parsed:
                 settlement_by_slug.setdefault(slug, set()).add(redeemable)
             if any(len(states) > 1 for states in settlement_by_slug.values()):
                 raise ValueError("market has inconsistent redeemable flags across outcomes")
@@ -2972,7 +2977,7 @@ class TradingEngine:
                     f"open positions value {requested_opening_value} exceeds "
                     f"available PAPER bankroll {candidate_portfolio.cash}"
                 )
-            for slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable in parsed:
+            for slug, condition_id, asset, timeframe, outcome, token_id, shares, value, mark_price, last_event_at, redeemable in parsed:
                 candidate_portfolio.import_open_position(
                     slug=slug,
                     condition_id=condition_id,
@@ -2989,11 +2994,8 @@ class TradingEngine:
                 imported += 1
                 total_value += value
                 if not redeemable:
-                    raw_mark = current_price if current_price_raw is not None else (value / shares)
-                    if not raw_mark.is_finite() or raw_mark < 0 or raw_mark > 1:
-                        raise ValueError(f"open position {slug}/{outcome} has invalid mark")
                     mark_key = (slug, outcome)
-                    candidate_marks[mark_key] = raw_mark
+                    candidate_marks[mark_key] = mark_price
                     candidate_mark_updated_at[mark_key] = snapshot_at
                     existing_window = candidate_windows.get(slug)
                     tokens = dict(existing_window.tokens) if existing_window else {}
@@ -3020,7 +3022,7 @@ class TradingEngine:
                         )
             # OPEN includes settled-but-unredeemed winner and losing positions.
             # Settle them at the API's current payout mark into PAPER cash.
-            for slug, _, _, _, outcome, _, shares, value, _, redeemable in parsed:
+            for slug, _, _, _, outcome, _, shares, value, _, _, redeemable in parsed:
                 if not redeemable:
                     continue
                 payout_per_share = value / shares
