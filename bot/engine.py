@@ -511,12 +511,17 @@ class TradingEngine:
         )
         if address == current:
             return {"changed": False, "profile": profile}
+
         was_running = self.running
         notifier = self._notify
+        old_db_path = self.cfg.db_path
+        old_mode = self.cfg.copy_size_mode
+        old_bankroll = self.cfg.bankroll_usd
+        old_scale_auto = self.cfg.copy_scale_auto
         await self.stop()
-        # Flush and close the old ledger before changing the active profile.
+
         registry = WalletProfileStore(
-            self.cfg.db_path, current, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+            old_db_path, current, old_mode, old_bankroll
         )
         registry.set_active(address)
         registry.close()
@@ -525,16 +530,43 @@ class TradingEngine:
         self.cfg.copy_size_mode = str(profile["size_mode"])
         self.cfg.bankroll_usd = float(profile["bankroll_usd"])
         self.cfg.copy_scale_auto = self.cfg.copy_size_mode == "adaptive"
+
         replacement = TradingEngine(self.cfg)
         self.__dict__.clear()
         self.__dict__.update(replacement.__dict__)
         if notifier is not None:
             self.set_notifier(notifier)
-        if was_running:
-            await self.start()
-            # Resume only when this profile itself is not manually paused.
-            if not self.manual_pause:
-                self.resume()
+        try:
+            if was_running:
+                await self.start()
+                # Resume only when this profile itself is not manually paused.
+                if not self.manual_pause:
+                    self.resume()
+        except Exception:
+            # Do not leave Telegram pointing at a half-started profile. Restore
+            # the previous profile and reopen its ledger before returning error.
+            try:
+                await self.stop()
+            except Exception:
+                pass
+            self.cfg.copy_wallet = current
+            self.cfg.db_path = old_db_path
+            self.cfg.copy_size_mode = old_mode
+            self.cfg.bankroll_usd = old_bankroll
+            self.cfg.copy_scale_auto = old_scale_auto
+            registry = WalletProfileStore(old_db_path, current, old_mode, old_bankroll)
+            registry.set_active(current)
+            registry.close()
+            fallback = TradingEngine(self.cfg)
+            self.__dict__.clear()
+            self.__dict__.update(fallback.__dict__)
+            if notifier is not None:
+                self.set_notifier(notifier)
+            if was_running:
+                await self.start()
+                if not self.manual_pause:
+                    self.resume()
+            raise
         return {"changed": True, "profile": profile}
 
     def _note(self, level: str, msg: str, notify: bool = False) -> None:
