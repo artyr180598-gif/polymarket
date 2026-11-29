@@ -70,6 +70,15 @@ def _buy(
 
 
 class AdaptiveConfigTests(unittest.TestCase):
+    def test_polygon_collateral_balance_decodes_six_decimal_pusd(self) -> None:
+        raw = hex(123_456_789)
+        self.assertEqual(
+            TradingEngine._decode_erc20_balance({"result": raw}),
+            Decimal("123.456789"),
+        )
+        self.assertIsNone(TradingEngine._decode_erc20_balance({"error": "rpc unavailable"}))
+        self.assertIsNone(TradingEngine._decode_erc20_balance({"result": "not-hex"}))
+
     def test_adaptive_mode_forces_live_equity_ratio_even_with_numeric_copy_scale(self) -> None:
         with patch.dict(os.environ, {"COPY_SIZE_MODE": "adaptive", "COPY_SCALE": "0.02"}):
             cfg = BotConfig.from_env(env_file="/dev/null")
