@@ -2292,6 +2292,15 @@ class TradingEngine:
             return self.halt_reason
         if cash_spend > self.portfolio.cash + Decimal("0.0000005"):
             return "not enough cash"
+        if (
+            self.cfg.strategy == "copy_wallet"
+            and self.cfg.copy_size_mode == "adaptive"
+            and added_cost > 0
+        ):
+            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
+            reserve = self.portfolio.equity(self.marks) * (D("1") - utilization)
+            if self.portfolio.cash - cash_spend < reserve - Decimal("0.0000005"):
+                return "adaptive cash reserve"
         book = self.portfolio.markets.get(slug)
         spent = book.cost_basis() if book else _ZERO
         if self.cfg.strategy == "copy_wallet":
