@@ -1,6 +1,11 @@
 from decimal import Decimal
 
-from bot.engine import TradingEngine, payouts_from_clob_market, payouts_from_gamma_market, winner_from_gamma_market
+from bot.engine import (
+    TradingEngine,
+    payouts_from_clob_market,
+    payouts_from_gamma_market,
+    winner_from_gamma_market,
+)
 
 
 def test_gamma_accepts_verified_fifty_fifty_resolution():
