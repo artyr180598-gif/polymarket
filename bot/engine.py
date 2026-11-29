@@ -319,6 +319,7 @@ class TradingEngine:
             cfg.copy_wallet = str(active_profile["address"])
             cfg.db_path = str(active_profile["db_path"])
             cfg.copy_size_mode = str(active_profile["size_mode"])
+            cfg.bankroll_usd = float(active_profile["bankroll_usd"])
             cfg.copy_scale_auto = cfg.copy_size_mode == "adaptive"
         # Only a requested destructive reset locks during construction;
         # ordinary test/replay engines acquire the lifetime lock in start().
@@ -522,6 +523,7 @@ class TradingEngine:
         self.cfg.copy_wallet = address
         self.cfg.db_path = str(profile["db_path"])
         self.cfg.copy_size_mode = str(profile["size_mode"])
+        self.cfg.bankroll_usd = float(profile["bankroll_usd"])
         self.cfg.copy_scale_auto = self.cfg.copy_size_mode == "adaptive"
         replacement = TradingEngine(self.cfg)
         self.__dict__.clear()
