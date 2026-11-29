@@ -117,7 +117,9 @@ def test_official_winner_falls_back_to_gamma_market_slug_lookup():
 
 def test_gamma_accepts_verified_v2_resolution_status():
     market = {
-        "closed": True,
+        # V2's explicit resolved state is authoritative even if the legacy
+        # closed flag has not been populated by the API yet.
+        "closed": False,
         "resolutionStatus": "resolved",
         "outcomes": '["Up", "Down"]',
         "outcomePrices": '["1", "0"]',
