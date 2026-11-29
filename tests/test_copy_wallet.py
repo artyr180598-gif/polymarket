@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from unittest.mock import patch
 from decimal import Decimal
 
 from bot.accounting import Portfolio
@@ -66,6 +67,14 @@ def _buy(
         "condition_id": "cond",
         "type": "TRADE",
     }
+
+
+class AdaptiveConfigTests(unittest.TestCase):
+    def test_adaptive_mode_forces_live_equity_ratio_even_with_numeric_copy_scale(self) -> None:
+        with patch.dict(os.environ, {"COPY_SIZE_MODE": "adaptive", "COPY_SCALE": "0.02"}):
+            cfg = BotConfig.from_env(env_file="/dev/null")
+        self.assertEqual(cfg.copy_size_mode, "adaptive")
+        self.assertTrue(cfg.copy_scale_auto)
 
 
 class WalletFilterTests(unittest.TestCase):
