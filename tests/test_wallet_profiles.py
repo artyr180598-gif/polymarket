@@ -1,8 +1,11 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 
 from bot.wallet_profiles import WalletProfileStore
+from bot.config import BotConfig
+from bot.engine import TradingEngine
 
 
 WALLET_A = "0x" + "1" * 40
@@ -31,6 +34,25 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertEqual(active["size_mode"], "exact")
             self.assertEqual(len(reopened.list_profiles()), 2)
             reopened.close()
+
+    def test_engine_switches_to_separate_wallet_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            default_db = str(Path(tmp) / "polybot.db")
+            cfg = BotConfig(
+                db_path=default_db,
+                copy_wallet=WALLET_A,
+                copy_size_mode="adaptive",
+                copy_import_positions=False,
+                bankroll_usd=1500,
+            )
+            engine = TradingEngine(cfg)
+            original_path = engine.cfg.db_path
+            result = asyncio.run(engine.switch_copy_wallet(WALLET_B))
+            self.assertTrue(result["changed"])
+            self.assertEqual(engine.cfg.copy_wallet, WALLET_B)
+            self.assertNotEqual(engine.cfg.db_path, original_path)
+            self.assertEqual(len(engine.list_copy_wallets()), 2)
+            asyncio.run(engine.stop())
 
     def test_invalid_wallet_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
