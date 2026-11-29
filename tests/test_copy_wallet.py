@@ -526,6 +526,35 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(blocked, "adaptive cash reserve")
         self.assertEqual(allowed, "")
 
+    def test_adaptive_ratio_uses_cash_floor_when_open_marks_are_missing(self) -> None:
+        cfg = _cfg(
+            bankroll_usd=1000,
+            copy_size_mode="adaptive",
+            copy_scale_auto=True,
+            copy_adaptive_utilization=0.70,
+        )
+        engine = TradingEngine(cfg)
+        engine.portfolio.import_open_position(
+            slug="btc-updown-5m-1000000",
+            condition_id="condition-1",
+            asset="BTC",
+            timeframe="5m",
+            outcome="Up",
+            shares=Decimal("10"),
+            current_value=Decimal("100"),
+        )
+        self.assertEqual(engine.portfolio.cash, Decimal("900"))
+        # No mark is available for the imported lot. Sizing must use only
+        # known cash (not an entry-price fallback and not a hard stop).
+        async def target_value():
+            return Decimal("2000")
+
+        engine._wallet_portfolio_value = target_value  # type: ignore[method-assign]
+        now = 1_800_000_000.0
+        scale = asyncio.run(engine._copy_scale(now))
+        self.assertEqual(scale, Decimal("0.315"))
+        self.assertEqual(engine._conservative_sizing_equity(now), Decimal("900"))
+
     def test_adaptive_ratio_fails_closed_and_rate_limits_failed_refresh(self) -> None:
         cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
         engine = TradingEngine(cfg)
