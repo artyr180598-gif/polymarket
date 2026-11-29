@@ -676,6 +676,32 @@ class TradingEngine:
         coverage = self._mark_coverage()
         return coverage["fresh"] == coverage["positions"]
 
+    def _conservative_sizing_equity(self, now: float | None = None) -> Decimal:
+        """Lower-bound PAPER equity for adaptive sizing without stale mark fallbacks.
+
+        Cash and reserved collateral are always known. Open lots contribute only
+        when their best-bid mark is fresh; missing/stale marks are valued at zero
+        for sizing. This is deliberately conservative, but it lets a new PAPER
+        account begin copying while its imported positions are still acquiring
+        live marks instead of deadlocking on complete mark coverage.
+        """
+        stamp = self._clock() if now is None else float(now)
+        equity = self.portfolio.cash + self.portfolio.reserved
+        for slug, book in self.portfolio.markets.items():
+            if book.closed:
+                continue
+            for outcome, lot in book.outcomes.items():
+                if lot.shares <= 0:
+                    continue
+                key = (slug, outcome)
+                price = self.marks.get(key)
+                updated_at = self.mark_updated_at.get(key)
+                if price is None or updated_at is None:
+                    continue
+                if max(0.0, stamp - updated_at) <= 30.0:
+                    equity += lot.shares * price
+        return usdc(max(_ZERO, equity))
+
     def _persist(self, *, copy: bool = True) -> None:
         """Save the portfolio. Copy history is saved on its own slower cadence.
 
@@ -2315,7 +2341,7 @@ class TradingEngine:
             and added_cost > 0
         ):
             utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
-            reserve = self.portfolio.equity(self.marks) * (D("1") - utilization)
+            reserve = self._conservative_sizing_equity() * (D("1") - utilization)
             if self.portfolio.cash - cash_spend < reserve - Decimal("0.0000005"):
                 return "adaptive cash reserve"
         book = self.portfolio.markets.get(slug)
@@ -2442,15 +2468,9 @@ class TradingEngine:
         if not self.cfg.copy_scale_auto:
             raw = self.cfg.copy_scale if self.cfg.copy_scale is not None else 0.07
             return D(str(raw))
-        # Never derive an automatic copy ratio from entry-price fallbacks or
-        # stale bids: that can oversize every subsequent copied event.
-        if not self._valuation_complete():
-            self._note_once(
-                "copy-scale-valuation", "ERROR",
-                "Автомасштабирование приостановлено: нет свежей оценки всех открытых позиций.",
-                30,
-            )
-            return None
+        # Use a conservative lower bound: cash plus only fresh marked lots.
+        # Missing/stale marks contribute zero instead of entry-price fallbacks,
+        # so the ratio cannot be inflated by an unpriced open position.
         day = time.strftime("%Y-%m-%d", time.gmtime(now))
         cached = getattr(self, "_copy_scale_value", None)
         updated_at = float(getattr(self, "_copy_scale_updated_at", 0.0) or 0.0)
@@ -2474,7 +2494,10 @@ class TradingEngine:
             # wallet value rather than silently sizing with stale capital data.
             return None
         self._copy_scale_retry_at = 0.0
-        equity = self.portfolio.equity(self.marks)
+        equity = self._conservative_sizing_equity(now)
+        if equity <= 0:
+            self._copy_scale_retry_at = time.monotonic() + 30.0
+            return None
         if self.cfg.copy_size_mode == "adaptive":
             utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
             # Reserve 30% of equity and cap the mirror at the target share size.
