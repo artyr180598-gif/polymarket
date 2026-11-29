@@ -485,7 +485,7 @@ class TradingEngine:
         if not is_valid_wallet_address(address):
             raise ValueError("Неверный адрес. Вставь публичный адрес 0x и 40 шестнадцатеричных символов.")
         return self.profile_store.ensure(
-            address, "adaptive", 4500.0
+            address, "adaptive", self.cfg.bankroll_usd
         )
 
     def set_copy_size_mode(self, mode: str) -> int:
