@@ -448,6 +448,7 @@ class Ledger:
                 {
                     "ts": row.get("ts", time.time()),
                     "mode": row["mode"],
+                    "wallet": self.scope_wallet,
                     "slug": row["slug"],
                     "condition_id": row["condition_id"],
                     "asset": row["asset"],
@@ -473,6 +474,7 @@ class Ledger:
                 {
                     "ts": time.time(),
                     "mode": row["mode"],
+                    "wallet": self.scope_wallet,
                     "slug": row["slug"],
                     "pairs": str(row["pairs"]),
                     "pnl": str(row["pnl"]),
@@ -545,6 +547,7 @@ class Ledger:
                 {
                     "ts": row.get("ts", time.time()),
                     "mode": row["mode"],
+                    "wallet": self.scope_wallet,
                     "slug": row["slug"],
                     "tx": row.get("tx", ""),
                     "event_id": row.get("event_id", ""),
@@ -571,9 +574,13 @@ class Ledger:
                 },
             )
             for fill in row.get("detail_fills") or []:
-                self._insert("fills", fill)
+                detail = dict(fill)
+                detail.setdefault("wallet", self.scope_wallet)
+                self._insert("fills", detail)
             if row.get("detail_merge"):
-                self._insert("merges", row["detail_merge"])
+                detail_merge = dict(row["detail_merge"])
+                detail_merge.setdefault("wallet", self.scope_wallet)
+                self._insert("merges", detail_merge)
             if row.get("detail_resolution"):
                 winner = str(row["detail_resolution"].get("winner") or "").strip()
                 if not winner or winner.lower() in ("none", "null", "unknown"):
