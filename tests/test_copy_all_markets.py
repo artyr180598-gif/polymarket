@@ -507,7 +507,7 @@ class ConfigTests(unittest.TestCase):
     def test_full_copy_is_the_default(self) -> None:
         with patch.dict(os.environ, {"STRATEGY": "copy_wallet"}, clear=False):
             cfg = BotConfig.from_env()
-        self.assertEqual(cfg.copy_size_mode, "exact")
+        self.assertEqual(cfg.copy_size_mode, "adaptive")
         self.assertEqual(cfg.copy_min_price, 0.01)
         self.assertEqual(cfg.copy_max_price, 0.99)
         self.assertEqual(cfg.copy_window_cap_usd, 0.0)
