@@ -3017,7 +3017,7 @@ class TradingEngine:
                 asset, timeframe = _asset_timeframe(slug)
                 parsed.append((slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable))
             settlement_by_slug: dict[str, set[bool]] = {}
-            for slug, _, _, _, _, _, _, _, _, _, redeemable in parsed:
+            for slug, _, _, _, _, _, _, _, _, redeemable in parsed:
                 settlement_by_slug.setdefault(slug, set()).add(redeemable)
             if any(len(states) > 1 for states in settlement_by_slug.values()):
                 raise ValueError("market has inconsistent redeemable flags across outcomes")
