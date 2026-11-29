@@ -97,9 +97,10 @@ def _size_mode_text(cfg) -> str:
     mode = getattr(cfg, "copy_size_mode", "exact")
     if mode == "fixed":
         return f"фиксированный размер {cfg.copy_shares:g} шар"
-    if mode == "scale":
+    if mode in ("scale", "adaptive"):
         if getattr(cfg, "copy_scale_auto", False):
-            return "размер = размер кошелька × (наш капитал / стоимость кошелька)"
+            prefix = "адаптивный размер" if mode == "adaptive" else "размер"
+            return f"{prefix} = размер кошелька × (наш капитал / стоимость кошелька)"
         return f"размер = размер кошелька × {cfg.copy_scale:g}"
     return "размер 1:1 по каждой сделке отдельно (точность до 0.000001 акции, без переноса остатка)"
 
@@ -412,7 +413,8 @@ class TradingEngine:
         self._last_copy_persist = 0.0
         self._last_pending_persist = 0.0
         self._copy_scale_retry_at = 0.0
-        self._feed_endpoint: dict[str, str] = {}
+        self._copy_scale_updated_at = 0.0
+        self._feed_endpoint: dict[str, str] = {};
         self._live_prices: dict[str, Decimal] = {}
         self._live_left: dict[str, Decimal] = {}
         self._live_original: dict[str, Decimal] = {}
@@ -2288,7 +2290,16 @@ class TradingEngine:
             return None
         day = time.strftime("%Y-%m-%d", time.gmtime(now))
         cached = getattr(self, "_copy_scale_value", None)
-        if cached is not None and getattr(self, "_copy_scale_day", "") == day:
+        updated_at = float(getattr(self, "_copy_scale_updated_at", 0.0) or 0.0)
+        # Revalue at most every five minutes: this tracks changing capital
+        # without adding a wallet-value HTTP request to every copied event.
+        # Keep a previously valid ratio if the API temporarily fails.
+        if (
+            cached is not None
+            and getattr(self, "_copy_scale_day", "") == day
+            and now >= updated_at
+            and now - updated_at < 300.0
+        ):
             return cached
         if cached is None and time.monotonic() < self._copy_scale_retry_at:
             return None
@@ -2301,6 +2312,7 @@ class TradingEngine:
         scale = equity / value
         self._copy_scale_value = scale
         self._copy_scale_day = day
+        self._copy_scale_updated_at = now
         self._note(
             "INFO",
             f"COPY_SCALE={scale:.6f} = капитал ${equity} / кошелёк ${value}",
