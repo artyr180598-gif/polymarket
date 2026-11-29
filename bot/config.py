@@ -113,7 +113,7 @@ class BotConfig:
     copy_size_mode: str = "adaptive"
     # 0.07 unless COPY_SCALE is a number. COPY_SCALE=auto uses equity / value.
     copy_scale: float = 0.07
-    copy_scale_auto: bool = True
+    copy_scale_auto: bool = False
     # Adaptive mode uses at most 70% of our equity as the sizing basis; the rest is a safety reserve.
     copy_adaptive_utilization: float = 0.70
     # Public Polygon JSON-RPC endpoint used to include the target wallet's free pUSD collateral in equity sizing.
