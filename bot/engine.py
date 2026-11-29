@@ -1896,11 +1896,11 @@ class TradingEngine:
         if not job.token_id:
             await self._skip_copy(job, "missing token", now, scale=scale)
             return
-        key = f"{job.token_id}|{job.side}"
+        key = self._copy_size_key(job, scale)
         desired, carry = self._size_once(job, scale, key, min_shares)
         if desired <= 0:
             await self._record_copy(
-                job, now, scale, status="SKIPPED", reason="below minimum; source event skipped without carry",
+                job, now, scale, status="SKIPPED", reason="below minimum; carry isolated to this source transaction",
                 scaled=job.wallet_size * scale, carry=carry,
             )
             job.done = True
@@ -2269,6 +2269,23 @@ class TradingEngine:
         )
         job.done = True
 
+    def _copy_size_key(self, job, scale: Decimal) -> str:
+        """Scope fractional carry to one source transaction and identical execution terms.
+
+        Independent wallet transactions must never subsidize one another. Keep
+        token, side and source price in the key so a remainder cannot be applied
+        to a different outcome, direction or price. Rows without a transaction
+        hash are isolated by their stable event id.
+        """
+        base = f"{job.token_id}|{job.side}"
+        mode = getattr(self.cfg, "copy_size_mode", "scale")
+        if mode in ("adaptive", "scale"):
+            source = job.tx or job.event_id
+            price = format(D(job.wallet_price).normalize(), "f")
+            scale_value = format(D(scale).normalize(), "f")
+            return f"{base}|mode:{mode}|tx:{source}|price:{price}|scale:{scale_value}"
+        return base
+
     def _size_once(self, job, scale: Decimal, key: str, min_shares: Decimal) -> tuple[Decimal, Decimal]:
         event_id = job.event_id or job.tx
         mode = getattr(self.cfg, "copy_size_mode", "scale")
@@ -2276,7 +2293,7 @@ class TradingEngine:
         # Exact-mode sizing is derived only from this source event. Recompute
         # even legacy persisted entries because older builds may have stored
         # an aggregate that included another event's carried remainder.
-        if saved and mode != "exact":
+        if saved and mode != "exact" and len(saved) >= 3 and saved[2] == key:
             return D(saved[0]), D(saved[1])
         if mode == "fixed":
             desired = floor_to_step(D(str(self.cfg.copy_shares)), D("0.01"))
@@ -2297,7 +2314,9 @@ class TradingEngine:
         else:
             desired, carry = scale_size(job.wallet_size, scale, self.copy.carry_of(key), min_shares)
             self.copy.set_carry(key, carry)
-        self.copy.sized[event_id] = [str(desired), str(carry)]
+        # Persist the sizing scope with the result. Legacy two-field entries
+        # are recomputed once so old cross-transaction carry cannot leak forward.
+        self.copy.sized[event_id] = [str(desired), str(carry), key]
         return desired, carry
 
     def _shadow_trade(self, job, exact: Decimal) -> None:

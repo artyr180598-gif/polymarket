@@ -418,6 +418,48 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(carry, Decimal("0.00"))
         self.assertEqual(BotConfig().copy_size_mode, "adaptive")
 
+    def test_adaptive_carry_never_crosses_independent_transactions(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive")
+        engine = TradingEngine(cfg)
+        first = engine.copy.observe(_buy("0xsource-a", size="30"), now=1_000_050, cfg=cfg)
+        second = engine.copy.observe(_buy("0xsource-b", size="30", ts=1_000_101), now=1_000_051, cfg=cfg)
+
+        first_key = engine._copy_size_key(first, Decimal("0.10"))
+        second_key = engine._copy_size_key(second, Decimal("0.10"))
+        first_size, first_carry = engine._size_once(first, Decimal("0.10"), first_key, Decimal("5"))
+        second_size, second_carry = engine._size_once(second, Decimal("0.10"), second_key, Decimal("5"))
+
+        self.assertNotEqual(first_key, second_key)
+        self.assertEqual((first_size, first_carry), (Decimal("0"), Decimal("3.00")))
+        self.assertEqual((second_size, second_carry), (Decimal("0"), Decimal("3.00")))
+
+    def test_adaptive_sizing_recomputes_legacy_unscoped_cache(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive")
+        engine = TradingEngine(cfg)
+        job = engine.copy.observe(_buy("0xlegacy-carry", size="30"), now=1_000_050, cfg=cfg)
+        engine.copy.sized[job.event_id] = ["6.00", "0.00"]
+
+        key = engine._copy_size_key(job, Decimal("0.10"))
+        desired, carry = engine._size_once(job, Decimal("0.10"), key, Decimal("5"))
+
+        self.assertEqual((desired, carry), (Decimal("0"), Decimal("3.00")))
+        self.assertEqual(engine.copy.sized[job.event_id][2], key)
+
+    def test_adaptive_carry_can_accumulate_only_within_same_transaction(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive")
+        engine = TradingEngine(cfg)
+        first = engine.copy.observe(_buy("0xsame-source", size="30"), now=1_000_050, cfg=cfg)
+        second = engine.copy.observe(_buy("0xsame-source", size="30", ts=1_000_101), now=1_000_051, cfg=cfg)
+
+        first_key = engine._copy_size_key(first, Decimal("0.10"))
+        second_key = engine._copy_size_key(second, Decimal("0.10"))
+        first_size, first_carry = engine._size_once(first, Decimal("0.10"), first_key, Decimal("5"))
+        second_size, second_carry = engine._size_once(second, Decimal("0.10"), second_key, Decimal("5"))
+
+        self.assertEqual(first_key, second_key)
+        self.assertEqual((first_size, first_carry), (Decimal("0"), Decimal("3.00")))
+        self.assertEqual((second_size, second_carry), (Decimal("6.00"), Decimal("0.00")))
+
     def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
         engine = TradingEngine(cfg)
