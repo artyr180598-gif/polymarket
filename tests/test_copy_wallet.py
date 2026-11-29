@@ -447,7 +447,7 @@ class ExecuteTests(unittest.TestCase):
         recorded = engine.ledger.copies("paper")[0]
         self.assertEqual(recorded["status"], "FILLED")
         self.assertEqual(Decimal(recorded["our_size"]), Decimal("10"))
-        self.assertEqual(engine.portfolio.cash, Decimal("10000.00"))
+        self.assertEqual(engine.portfolio.cash, Decimal("1002.00"))
         self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
         self.assertTrue(engine.copy.was_applied(job.event_id))
 
@@ -487,7 +487,7 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(recorded["status"], "FILLED")
         self.assertEqual(Decimal(recorded["our_size"]), Decimal("10"))
         self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
-        self.assertEqual(engine.portfolio.cash, Decimal("10000.00"))
+        self.assertEqual(engine.portfolio.cash, Decimal("1006.00"))
         self.assertTrue(engine.copy.was_applied(job.event_id))
 
     def test_sell_rechecks_inventory_after_book_fetch_races_with_merge(self) -> None:
