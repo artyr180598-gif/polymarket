@@ -61,10 +61,7 @@ class WalletProfileStore:
             self.conn.commit()
         if valid_address(default_wallet):
             self.ensure(default_wallet, default_mode, bankroll_usd, prefer_default=True)
-        active = self.conn.execute(
-            "SELECT value FROM profile_meta WHERE key='active_wallet'"
-        ).fetchone()
-        if not active and valid_address(default_wallet):
+        if not self.active() and valid_address(default_wallet):
             self.set_active(default_wallet)
 
     def close(self) -> None:
