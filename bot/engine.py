@@ -46,6 +46,7 @@ from .copy_wallet import (
 from .execution import Fill, LiveBroker, PaperBroker, Resting
 from .fees import fallback_taker_fee_rate, fee_regime_label
 from .ledger import Ledger
+from .wallet_profiles import WalletProfileStore
 from .strategy import in_entry_window, plan_quotes
 
 log = logging.getLogger(__name__)
@@ -305,6 +306,16 @@ class Window:
 class TradingEngine:
     def __init__(self, cfg: BotConfig) -> None:
         self.cfg = cfg
+        # Each public target address has an isolated PAPER SQLite ledger.
+        self.profile_store = WalletProfileStore(
+            cfg.db_path, cfg.copy_wallet, cfg.copy_size_mode, cfg.bankroll_usd
+        )
+        active_profile = self.profile_store.active()
+        if active_profile:
+            cfg.copy_wallet = str(active_profile["address"])
+            cfg.db_path = str(active_profile["db_path"])
+            cfg.copy_size_mode = str(active_profile["size_mode"])
+            cfg.copy_scale_auto = cfg.copy_size_mode == "adaptive"
         # Only a requested destructive reset locks during construction;
         # ordinary test/replay engines acquire the lifetime lock in start().
         self.ledger = Ledger(cfg.db_path, acquire_process_lock=bool(cfg.paper_reset_id))
@@ -459,6 +470,66 @@ class TradingEngine:
 
     def set_notifier(self, fn: Notify) -> None:
         self._notify = fn
+
+    def list_copy_wallets(self) -> list[dict[str, Any]]:
+        return self.profile_store.list_profiles()
+
+    def add_copy_wallet(self, address: str) -> dict[str, Any]:
+        if not is_valid_wallet_address(address):
+            raise ValueError("Неверный адрес. Вставь публичный адрес 0x и 40 шестнадцатеричных символов.")
+        return self.profile_store.ensure(
+            address, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+        )
+
+    def set_copy_size_mode(self, mode: str) -> None:
+        if mode not in ("adaptive", "exact"):
+            raise ValueError("Доступны режимы ADAPTIVE и EXACT.")
+        self.cfg.copy_size_mode = mode
+        self.cfg.copy_scale_auto = mode == "adaptive"
+        self.profile_store.set_mode(self.cfg.copy_wallet, mode)
+        self._note(
+            "INFO",
+            "Режим размера сделок: " + ("ADAPTIVE (с резервом 30%)" if mode == "adaptive" else "EXACT (строго 1:1)"),
+            notify=True,
+        )
+
+    async def switch_copy_wallet(self, address: str) -> dict[str, Any]:
+        """Switch wallet by reopening its isolated PAPER ledger."""
+        address = str(address or "").strip().lower()
+        if not is_valid_wallet_address(address):
+            raise ValueError("Неверный адрес кошелька.")
+        if self.cfg.strategy != "copy_wallet" or self.mode != "paper":
+            raise RuntimeError("Переключение доступно только в PAPER copy-wallet.")
+        current = self.cfg.copy_wallet.lower()
+        profile = self.profile_store.ensure(
+            address, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+        )
+        if address == current:
+            return {"changed": False, "profile": profile}
+        was_running = self.running
+        was_paused = self.paused
+        notifier = self._notify
+        await self.stop()
+        # Flush and close the old ledger before changing the active profile.
+        registry = WalletProfileStore(
+            self.cfg.db_path, current, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+        )
+        registry.set_active(address)
+        registry.close()
+        self.cfg.copy_wallet = address
+        self.cfg.db_path = str(profile["db_path"])
+        self.cfg.copy_size_mode = str(profile["size_mode"])
+        self.cfg.copy_scale_auto = self.cfg.copy_size_mode == "adaptive"
+        replacement = TradingEngine(self.cfg)
+        self.__dict__.clear()
+        self.__dict__.update(replacement.__dict__)
+        if notifier is not None:
+            self.set_notifier(notifier)
+        if was_running:
+            await self.start()
+            if not was_paused:
+                self.resume()
+        return {"changed": True, "profile": profile}
 
     def _note(self, level: str, msg: str, notify: bool = False) -> None:
         line = f"{time.strftime('%H:%M:%S')} | {msg}"
@@ -723,6 +794,10 @@ class TradingEngine:
             await self._session.close()
             self._session = None
         self.ledger.close()
+        try:
+            self.profile_store.close()
+        except Exception:
+            pass
 
     def pause(self) -> None:
         self.manual_pause = True
@@ -2312,7 +2387,12 @@ class TradingEngine:
             return None
         self._copy_scale_retry_at = 0.0
         equity = self.portfolio.equity(self.marks)
-        scale = equity / value
+        if self.cfg.copy_size_mode == "adaptive":
+            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
+            # Reserve 30% of equity and cap the mirror at the target share size.
+            scale = min(D("1"), (equity * utilization) / value)
+        else:
+            scale = equity / value
         self._copy_scale_value = scale
         self._copy_scale_day = day
         self._copy_scale_updated_at = now
