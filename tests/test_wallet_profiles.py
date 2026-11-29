@@ -3,6 +3,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import time
 from pathlib import Path
 from decimal import Decimal
 
@@ -51,9 +52,11 @@ class WalletProfileStoreTests(unittest.TestCase):
                     "portfolio": {
                         "initial_cash": "1500",
                         "cash": "1400",
+                        "reserved": "0",
                         "realized": "12.34",
-                        "markets": {"m": {"outcomes": {"Up": {"shares": "3"}}}},
-                    }
+                        "markets": {"m": {"closed": False, "outcomes": {"Up": {"shares": "3", "cost": "1.5"}}}},
+                    },
+                    "marks": [{"slug": "m", "outcome": "Up", "best_bid": "0.60", "updated_at": time.time()}],
                 })),
             )
             conn.execute("INSERT INTO copies(mode,status) VALUES('paper','FILLED')")
@@ -64,6 +67,9 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertEqual(history["realized"], 12.34)
             self.assertEqual(history["fills"], 1)
             self.assertEqual(history["open_positions"], 1)
+            self.assertAlmostEqual(history["unrealized"], -110.54, places=2)
+            self.assertAlmostEqual(history["total_pnl"], -98.20, places=2)
+            self.assertAlmostEqual(history["equity"], 1401.80, places=2)
             store.close()
 
     def test_engine_switches_to_separate_wallet_ledger(self):
