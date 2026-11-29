@@ -507,7 +507,6 @@ class TradingEngine:
         if address == current:
             return {"changed": False, "profile": profile}
         was_running = self.running
-        was_paused = self.paused
         notifier = self._notify
         await self.stop()
         # Flush and close the old ledger before changing the active profile.
@@ -527,7 +526,8 @@ class TradingEngine:
             self.set_notifier(notifier)
         if was_running:
             await self.start()
-            if not was_paused:
+            # Resume only when this profile itself is not manually paused.
+            if not self.manual_pause:
                 self.resume()
         return {"changed": True, "profile": profile}
 
