@@ -283,6 +283,17 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(carry, Decimal("0"))
         self.assertEqual(engine.copy.carry_of("tok-Up|BUY"), Decimal("0"))
 
+    def test_adaptive_mode_scales_source_quantity_without_changing_exact_default(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        job = engine.copy.observe(_buy("0xadaptive-size", size="50"), now=1_000_050, cfg=cfg)
+
+        desired, carry = engine._size_once(job, Decimal("0.10"), "tok-Up|BUY", Decimal("1"))
+
+        self.assertEqual(desired, Decimal("5.00"))
+        self.assertEqual(carry, Decimal("0.00"))
+        self.assertEqual(_cfg().copy_size_mode, "exact")
+
     def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
         engine = TradingEngine(cfg)
