@@ -4182,7 +4182,7 @@ def winner_from_clob_market(payload: Any, known: set[str] | None) -> str | None:
 
 
 def winner_from_gamma_market(market: Any, known: set[str] | None) -> str | None:
-    """Gamma is official only when the market is closed and UMA says resolved.
+    """Gamma is official only when closed and its protocol-specific resolution state is final.
 
     Outcome prices must be exactly 1 and 0. A live price such as 0.995 is not
     a settlement, and neither is a data-api resolutions row.
@@ -4215,7 +4215,7 @@ def winner_from_gamma_market(market: Any, known: set[str] | None) -> str | None:
 
 
 def payouts_from_gamma_market(market: Any, known: set[str] | None) -> dict[str, Decimal] | None:
-    """Gamma payout fractions are authoritative only after UMA resolution."""
+    """Gamma payout fractions are authoritative only after official resolution."""
     if not isinstance(market, dict) or not _closed_flag(market.get("closed")):
         return None
     uma_status = str(market.get("umaResolutionStatus") or "").strip().lower()
