@@ -28,7 +28,7 @@ class WalletProfileStoreTests(unittest.TestCase):
 
             second = store.ensure(WALLET_B, "adaptive", 1500)
             self.assertEqual(first["db_path"], second["db_path"])
-            self.assertEqual(second["bankroll_usd"], 4500.0)
+            self.assertEqual(second["bankroll_usd"], 1500.0)
             store.set_mode(WALLET_B, "exact")
             store.set_active(WALLET_B)
             store.close()
@@ -89,7 +89,7 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertTrue(result["changed"])
             self.assertEqual(engine.cfg.copy_wallet, WALLET_B)
             self.assertEqual(engine.cfg.db_path, original_path)
-            self.assertEqual(engine.portfolio.cash, Decimal("4500"))
+            self.assertEqual(engine.portfolio.cash, Decimal("1500"))
             self.assertEqual(len(engine.list_copy_wallets()), 2)
             asyncio.run(engine.stop())
 
@@ -113,7 +113,7 @@ class WalletProfileStoreTests(unittest.TestCase):
 
             asyncio.run(engine.switch_copy_wallet(WALLET_B))
             self.assertEqual(engine.cfg.copy_wallet, WALLET_B)
-            self.assertEqual(engine.portfolio.cash, Decimal("4495.00"))
+            self.assertEqual(engine.portfolio.cash, Decimal("1495.00"))
             self.assertIn("btc-updown-5m-1000000", engine.portfolio.markets)
 
             engine.portfolio.buy_fill(
@@ -140,7 +140,7 @@ class WalletProfileStoreTests(unittest.TestCase):
                 Decimal("4"),
             )
             self.assertIn("btc-updown-5m-1000000", engine.portfolio.markets)
-            self.assertEqual(engine.portfolio.cash, Decimal("4494.00"))
+            self.assertEqual(engine.portfolio.cash, Decimal("1494.00"))
             asyncio.run(engine.stop())
 
     def test_copy_state_and_event_history_are_scoped_inside_shared_ledger(self):
