@@ -2060,7 +2060,7 @@ class TradingEngine:
             return
         if rate == 1:
             book.winner = job.outcome
-        if book.closed and book.winner in ("Up", "Down"):
+        if book.closed and str(book.winner or "").strip():
             if window is not None:
                 window.resolved = True
                 window.reported = True
