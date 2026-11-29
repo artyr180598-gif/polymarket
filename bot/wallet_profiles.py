@@ -165,7 +165,7 @@ class WalletProfileStore:
                 summary["fills"] = int(row[0] or 0) if row else 0
             finally:
                 conn.close()
-        except (sqlite3.Error, ValueError, TypeError, json.JSONDecodeError):
+        except (sqlite3.Error, ValueError, TypeError, AttributeError):
             pass
         return summary
 
