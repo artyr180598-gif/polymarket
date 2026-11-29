@@ -395,8 +395,16 @@ class TradingEngine:
         self.paper = PaperBroker(self.portfolio)
         self.live = LiveBroker(cfg)
         self.windows: dict[str, Window] = {}
+        self.position_token_ids: dict[str, str] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
+        if isinstance(saved, dict):
+            raw_tokens = saved.get("copy_position_token_ids") or {}
+            if isinstance(raw_tokens, dict):
+                self.position_token_ids = {
+                    str(key): str(value) for key, value in raw_tokens.items()
+                    if isinstance(key, str) and "|" in key and str(value).strip()
+                }
         # Best bids are volatile process memory unless explicitly checkpointed.
         # Restore the last known bid so a deploy does not silently revalue every
         # open lot at its average entry price.
@@ -644,6 +652,11 @@ class TradingEngine:
         key = (str(slug), str(outcome))
         self.marks[key] = price
         self.mark_updated_at[key] = self._clock()
+        window = self.windows.get(str(slug))
+        if window is not None:
+            token_id = str(window.tokens.get(str(outcome)) or "").strip()
+            if token_id:
+                self.position_token_ids[f"{slug}|{outcome}"] = token_id
 
     def _mark_coverage(self) -> dict[str, int]:
         """Count open lots with fresh, cached, or missing best-bid marks."""
@@ -721,6 +734,7 @@ class TradingEngine:
                     "manual_pause": self.manual_pause,
                     "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
                     "copy_snapshot_at": self._copy_snapshot_at,
+                    "copy_position_token_ids": self.position_token_ids,
                     "marks": [
                         {
                             "slug": slug,
