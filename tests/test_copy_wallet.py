@@ -437,6 +437,18 @@ class ExecuteTests(unittest.TestCase):
                 self.assertEqual(desired, Decimal("50") * expected)
                 self.assertEqual(carry, Decimal("0"))
 
+    def test_adaptive_mode_enforces_a_real_thirty_percent_cash_reserve(self) -> None:
+        cfg = _cfg(
+            bankroll_usd=1000,
+            copy_size_mode="adaptive",
+            copy_adaptive_utilization=0.70,
+        )
+        engine = TradingEngine(cfg)
+        blocked = engine._copy_block_reason("market", Decimal("701"), Decimal("700"))
+        allowed = engine._copy_block_reason("market", Decimal("700"), Decimal("700"))
+        self.assertEqual(blocked, "adaptive cash reserve")
+        self.assertEqual(allowed, "")
+
     def test_adaptive_ratio_fails_closed_and_rate_limits_failed_refresh(self) -> None:
         cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
         engine = TradingEngine(cfg)
