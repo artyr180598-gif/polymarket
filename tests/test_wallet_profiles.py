@@ -17,7 +17,7 @@ WALLET_B = "0x" + "2" * 40
 
 
 class WalletProfileStoreTests(unittest.TestCase):
-    def test_wallets_have_isolated_persistent_ledgers(self):
+    def test_wallets_share_one_persistent_account_and_keep_individual_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             default_db = str(Path(tmp) / "polybot.db")
             store = WalletProfileStore(default_db, WALLET_A, "adaptive", 1500)
@@ -26,8 +26,8 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertEqual(first["db_path"], default_db)
 
             second = store.ensure(WALLET_B, "adaptive", 1500)
-            self.assertNotEqual(first["db_path"], second["db_path"])
-            self.assertTrue(second["db_path"].endswith(WALLET_B[2:] + ".sqlite3"))
+            self.assertEqual(first["db_path"], second["db_path"])
+            self.assertEqual(second["bankroll_usd"], 4500.0)
             store.set_mode(WALLET_B, "exact")
             store.set_active(WALLET_B)
             store.close()
@@ -45,7 +45,7 @@ class WalletProfileStoreTests(unittest.TestCase):
             profile = store.ensure(WALLET_B, "adaptive", 1500)
             conn = sqlite3.connect(profile["db_path"])
             conn.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
-            conn.execute("CREATE TABLE copies (mode TEXT, status TEXT)")
+            conn.execute("CREATE TABLE copies (mode TEXT, status TEXT, wallet TEXT)")
             conn.execute(
                 "INSERT INTO kv(k,v) VALUES(?,?)",
                 ("portfolio:paper", json.dumps({
@@ -59,7 +59,7 @@ class WalletProfileStoreTests(unittest.TestCase):
                     "marks": [{"slug": "m", "outcome": "Up", "best_bid": "0.60", "updated_at": time.time()}],
                 })),
             )
-            conn.execute("INSERT INTO copies(mode,status) VALUES('paper','FILLED')")
+            conn.execute("INSERT INTO copies(mode,status,wallet) VALUES('paper','FILLED',?)", (WALLET_B,))
             conn.commit()
             conn.close()
             by_address = {row["address"]: row for row in store.list_profiles()}
@@ -72,7 +72,7 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertAlmostEqual(history["equity"], 1401.80, places=2)
             store.close()
 
-    def test_engine_switches_to_separate_wallet_ledger(self):
+    def test_engine_switches_wallet_without_switching_shared_account(self):
         with tempfile.TemporaryDirectory() as tmp:
             default_db = str(Path(tmp) / "polybot.db")
             cfg = BotConfig(
@@ -87,11 +87,12 @@ class WalletProfileStoreTests(unittest.TestCase):
             result = asyncio.run(engine.switch_copy_wallet(WALLET_B))
             self.assertTrue(result["changed"])
             self.assertEqual(engine.cfg.copy_wallet, WALLET_B)
-            self.assertNotEqual(engine.cfg.db_path, original_path)
+            self.assertEqual(engine.cfg.db_path, original_path)
+            self.assertEqual(engine.portfolio.cash, Decimal("4500"))
             self.assertEqual(len(engine.list_copy_wallets()), 2)
             asyncio.run(engine.stop())
 
-    def test_switching_back_restores_each_wallet_positions_and_paper_history(self):
+    def test_switching_wallets_preserves_one_shared_portfolio(self):
         with tempfile.TemporaryDirectory() as tmp:
             default_db = str(Path(tmp) / "polybot.db")
             cfg = BotConfig(
@@ -111,8 +112,8 @@ class WalletProfileStoreTests(unittest.TestCase):
 
             asyncio.run(engine.switch_copy_wallet(WALLET_B))
             self.assertEqual(engine.cfg.copy_wallet, WALLET_B)
-            self.assertEqual(engine.portfolio.cash, Decimal("1500"))
-            self.assertEqual(engine.portfolio.markets, {})
+            self.assertEqual(engine.portfolio.cash, Decimal("4495.00"))
+            self.assertIn("btc-updown-5m-1000000", engine.portfolio.markets)
 
             engine.portfolio.buy_fill(
                 slug="eth-updown-5m-1000000", condition_id="condition-b",
@@ -127,14 +128,18 @@ class WalletProfileStoreTests(unittest.TestCase):
                 engine.portfolio.markets["btc-updown-5m-1000000"].lot("Up").shares,
                 Decimal("10"),
             )
-            self.assertNotIn("eth-updown-5m-1000000", engine.portfolio.markets)
+            self.assertEqual(
+                engine.portfolio.markets["eth-updown-5m-1000000"].lot("Down").shares,
+                Decimal("4"),
+            )
 
             asyncio.run(engine.switch_copy_wallet(WALLET_B))
             self.assertEqual(
                 engine.portfolio.markets["eth-updown-5m-1000000"].lot("Down").shares,
                 Decimal("4"),
             )
-            self.assertNotIn("btc-updown-5m-1000000", engine.portfolio.markets)
+            self.assertIn("btc-updown-5m-1000000", engine.portfolio.markets)
+            self.assertEqual(engine.portfolio.cash, Decimal("4494.00"))
             asyncio.run(engine.stop())
 
     def test_invalid_wallet_is_rejected(self):
