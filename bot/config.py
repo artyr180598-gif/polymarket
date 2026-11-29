@@ -108,7 +108,7 @@ class BotConfig:
     copy_shares: float = 10.0
     # 0 = no limit. Positive values cap copied events per window.
     copy_max_per_window: int = 0
-    # exact = 1:1; adaptive = wallet size × (our equity / target wallet value);
+    # exact = 1:1; adaptive uses a configurable fraction of our equity;
     # scale = wallet × fixed/auto scale; fixed = COPY_SHARES per event.
     copy_size_mode: str = "adaptive"
     # 0.07 unless COPY_SCALE is a number. COPY_SCALE=auto uses equity / value.
