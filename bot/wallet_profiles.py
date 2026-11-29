@@ -35,7 +35,7 @@ class WalletProfileStore:
                 address TEXT PRIMARY KEY,
                 db_path TEXT NOT NULL UNIQUE,
                 size_mode TEXT NOT NULL DEFAULT 'adaptive',
-                bankroll_usd REAL NOT NULL DEFAULT 1500,
+                bankroll_usd REAL NOT NULL DEFAULT 4500,
                 created_at REAL NOT NULL,
                 last_used_at REAL NOT NULL
             )
@@ -100,7 +100,7 @@ class WalletProfileStore:
         return self.default_db_path
 
     def ensure(self, address: str, size_mode: str = "adaptive",
-               bankroll_usd: float = 1500.0, *, prefer_default: bool = False) -> dict[str, Any]:
+               bankroll_usd: float = 4500.0, *, prefer_default: bool = False) -> dict[str, Any]:
         address = str(address or "").strip().lower()
         if not valid_address(address):
             raise ValueError("Неверный адрес кошелька: нужен адрес 0x и 40 hex-символов.")
@@ -159,7 +159,7 @@ class WalletProfileStore:
         self.conn.commit()
 
     @staticmethod
-    def _history_summary(db_path: str) -> dict[str, Any]:
+    def _history_summary(db_path: str, wallet: str = "") -> dict[str, Any]:
         summary = {
             "realized": 0.0, "unrealized": None, "total_pnl": None,
             "equity": None, "initial": 0.0, "cash": 0.0,
@@ -221,7 +221,8 @@ class WalletProfileStore:
                         summary["unrealized"] = unrealized
                         summary["total_pnl"] = summary["realized"] + unrealized
                 row = conn.execute(
-                    "SELECT COUNT(*) FROM copies WHERE mode='paper' AND status IN ('FILLED','PARTIAL')"
+                    "SELECT COUNT(*) FROM copies WHERE mode='paper' AND wallet=? AND status IN ('FILLED','PARTIAL')",
+                    (wallet.lower(),),
                 ).fetchone()
                 summary["fills"] = int(row[0] or 0) if row else 0
             finally:
@@ -237,6 +238,6 @@ class WalletProfileStore:
         profiles = []
         for row in rows:
             profile = dict(row)
-            profile["history"] = self._history_summary(profile["db_path"])
+            profile["history"] = self._history_summary(profile["db_path"], profile["address"])
             profiles.append(profile)
         return profiles
