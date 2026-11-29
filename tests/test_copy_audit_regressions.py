@@ -222,6 +222,7 @@ def test_positions_snapshot_follows_cursor_and_verifies_wallet(tmp_path):
             "slug": "eth-updown-5m-1795266600",
             "condition_id": "0xcondition",
             "outcome": "Up",
+            "asset": "token-eth-up",
             "current_size": 10,
             "current_value": 4.25,
             "last_event_at": 1795266601,
@@ -277,6 +278,53 @@ def test_paper_reset_clears_open_position_import_marker(tmp_path):
     ledger.close()
 
 
+def test_imported_open_position_gets_token_window_and_fresh_bid_refresh(tmp_path):
+    import asyncio
+    import time
+    from bot.config import BotConfig
+    from bot.copy_wallet import DEFAULT_WALLET
+    from bot.engine import TradingEngine
+
+    engine = TradingEngine(BotConfig(
+        db_path=str(tmp_path / "imported-mark-window.db"),
+        copy_import_positions=True,
+        copy_size_mode="exact",
+        bankroll_usd=100,
+    ))
+    async def positions():
+        return [{
+            "proxy_wallet": DEFAULT_WALLET,
+            "slug": "btc-updown-5m-1795266600",
+            "condition_id": "0xbtc",
+            "outcome": "Up",
+            "asset": "token-btc-up",
+            "current_size": 10,
+            "current_value": 4,
+            "current_price": 0.4,
+            "last_event_at": 1795266601,
+            "redeemable": False,
+            "status": "OPEN",
+        }]
+    engine._fetch_wallet_positions = positions
+    try:
+        assert asyncio.run(engine._import_wallet_positions()) is True
+        window = engine.windows["btc-updown-5m-1795266600"]
+        assert window.tokens["Up"] == "token-btc-up"
+        assert engine.position_token_ids["btc-updown-5m-1795266600|Up"] == "token-btc-up"
+        assert engine._valuation_complete() is False
+
+        now = time.time()
+        engine._clock = lambda: now
+        async def fake_book(_token):
+            return ([{"price": "0.39", "size": "20"}], [])
+        engine._book = fake_book
+        asyncio.run(engine._copy_window_maintenance(window))
+        assert engine.marks[("btc-updown-5m-1795266600", "Up")] == Decimal("0.39")
+        assert engine._valuation_complete() is True
+    finally:
+        engine.ledger.close()
+
+
 def test_wallet_position_import_commits_opening_equity_once(tmp_path):
     import asyncio
     from bot.config import BotConfig
@@ -295,6 +343,7 @@ def test_wallet_position_import_commits_opening_equity_once(tmp_path):
             "slug": "eth-updown-5m-1795266600",
             "condition_id": "0xcondition",
             "outcome": "Up",
+            "asset": "token-eth-up",
             "current_size": 10,
             "current_value": 4.25,
             "last_event_at": 1795266601,
@@ -506,6 +555,7 @@ def test_wallet_position_without_last_event_uses_snapshot_watermark(tmp_path):
             "slug": "eth-updown-5m-1795266600",
             "condition_id": "0xcondition",
             "outcome": "Up",
+            "asset": "token-eth-up",
             "current_size": 10,
             "current_value": 4.25,
             "last_event_at": None,
@@ -565,6 +615,7 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
             "slug": "btc-updown-5m-1795266600",
             "condition_id": "0xbtc",
             "outcome": "Up",
+            "asset": "token-btc-up",
             "current_size": 10,
             "current_value": 5,
             "current_price": 0.5,
@@ -676,11 +727,12 @@ def test_mixed_redeemable_flags_for_one_market_fail_closed(tmp_path):
             "condition_id": "0xeth",
             "current_size": 5,
             "current_value": 2,
+            "current_price": 0.4,
             "last_event_at": 1795266601,
         }
         return [
-            {**base, "outcome": "Up", "redeemable": True, "status": "REDEEMABLE"},
-            {**base, "outcome": "Down", "redeemable": False, "status": "OPEN"},
+            {**base, "outcome": "Up", "current_price": 0.5, "redeemable": True, "status": "REDEEMABLE"},
+            {**base, "outcome": "Down", "asset": "token-eth-down", "redeemable": False, "status": "OPEN"},
         ]
     engine._fetch_wallet_positions = positions
     try:
