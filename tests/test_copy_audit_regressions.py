@@ -325,6 +325,49 @@ def test_imported_open_position_gets_token_window_and_fresh_bid_refresh(tmp_path
         engine.ledger.close()
 
 
+def test_imported_token_ids_restore_open_book_after_restart(tmp_path):
+    import asyncio
+    from bot.config import BotConfig
+    from bot.copy_wallet import DEFAULT_WALLET
+    from bot.engine import TradingEngine
+
+    cfg = BotConfig(
+        db_path=str(tmp_path / "imported-token-restart.db"),
+        copy_import_positions=True,
+        copy_size_mode="exact",
+        bankroll_usd=100,
+    )
+    first = TradingEngine(cfg)
+    async def positions():
+        return [{
+            "proxy_wallet": DEFAULT_WALLET,
+            "slug": "btc-updown-5m-1795266600",
+            "condition_id": "0xbtc",
+            "outcome": "Up",
+            "asset": "token-btc-up",
+            "current_size": 10,
+            "current_value": 4,
+            "current_price": 0.4,
+            "last_event_at": 1795266601,
+            "redeemable": False,
+            "status": "OPEN",
+        }]
+    first._fetch_wallet_positions = positions
+    assert asyncio.run(first._import_wallet_positions()) is True
+    first.ledger.close()
+
+    second = TradingEngine(cfg)
+    async def no_market_metadata(_slug, _condition_id=""):
+        return None
+    second._market_meta = no_market_metadata
+    try:
+        assert second.position_token_ids["btc-updown-5m-1795266600|Up"] == "token-btc-up"
+        asyncio.run(second._recover_open_books())
+        assert second.windows["btc-updown-5m-1795266600"].tokens["Up"] == "token-btc-up"
+    finally:
+        second.ledger.close()
+
+
 def test_wallet_position_import_commits_opening_equity_once(tmp_path):
     import asyncio
     from bot.config import BotConfig
