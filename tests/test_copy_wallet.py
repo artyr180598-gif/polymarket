@@ -82,6 +82,21 @@ class AdaptiveConfigTests(unittest.TestCase):
 
 
 class PositionImportTests(unittest.TestCase):
+    def test_adaptive_import_accepts_wallet_with_no_open_positions(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_import_positions=True, bankroll_usd=1500)
+        engine = TradingEngine(cfg)
+
+        async def no_positions():
+            return []
+
+        async def scale_must_not_be_requested(_now):
+            raise AssertionError("empty wallet snapshot must not require target value")
+
+        engine._fetch_wallet_positions = no_positions  # type: ignore[method-assign]
+        engine._copy_scale = scale_must_not_be_requested  # type: ignore[method-assign]
+        self.assertTrue(asyncio.run(engine._import_wallet_positions()))
+        self.assertTrue(engine.ledger.wallet_positions_imported("paper", cfg.copy_wallet))
+
     def test_adaptive_position_import_scales_shares_and_opening_value(self) -> None:
         cfg = _cfg(copy_size_mode="adaptive", copy_import_positions=True, bankroll_usd=1000)
         engine = TradingEngine(cfg)
