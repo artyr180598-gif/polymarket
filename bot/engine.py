@@ -3202,9 +3202,21 @@ class TradingEngine:
                 best_bid, _, _ = touch(bids, asks)
                 if best_bid is not None:
                     self._set_mark(window.slug, outcome, best_bid)
-        # In copy mode settlement is driven by the wallet's REDEEM events.
-        # Automatic settlement on oracle resolution would release cash and
-        # burn positions before the target wallet actually redeems them.
+        # PAPER positions must be settled as soon as the market's official
+        # result is confirmed. Waiting for the source wallet's REDEEM event
+        # can strand the copied cash indefinitely (or miss the event entirely).
+        # _resolve uses the same verified CLOB/Gamma result checks as other
+        # strategies and credits only the actual remaining winning shares.
+        # Throttle checks: copy mode polls the wallet much faster than market
+        # resolution endpoints should be queried.
+        if (
+            not window.resolved
+            and window.end_ts > 0
+            and now >= window.end_ts + 8.0
+            and now - window.resolve_at >= 30.0
+        ):
+            window.resolve_at = now
+            await self._resolve(window)
         return
 
     async def _on_window(self, window: Window) -> None:
