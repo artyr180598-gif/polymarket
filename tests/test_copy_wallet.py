@@ -339,7 +339,7 @@ class ExecuteTests(unittest.TestCase):
 
         self.assertEqual(desired, Decimal("5.00"))
         self.assertEqual(carry, Decimal("0.00"))
-        self.assertEqual(BotConfig().copy_size_mode, "exact")
+        self.assertEqual(BotConfig().copy_size_mode, "adaptive")
 
     def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
@@ -402,7 +402,7 @@ class ExecuteTests(unittest.TestCase):
         scale = asyncio.run(engine._copy_scale(now))
 
         self.assertEqual(len(calls), 1)
-        self.assertEqual(scale, engine.portfolio.equity(engine.marks) / Decimal("500"))
+        self.assertEqual(scale, engine.portfolio.equity(engine.marks) * Decimal("0.70") / Decimal("500"))
         self.assertEqual(engine._copy_scale_updated_at, now)
 
     def test_adaptive_ratio_tracks_small_medium_and_large_bankrolls(self) -> None:
@@ -423,7 +423,7 @@ class ExecuteTests(unittest.TestCase):
                 engine._wallet_portfolio_value = target_value  # type: ignore[method-assign]
                 ratio = asyncio.run(engine._copy_scale(now))
 
-                expected = Decimal(str(bankroll)) / wallet_value
+                expected = Decimal(str(bankroll)) * Decimal("0.70") / wallet_value
                 self.assertEqual(ratio, expected)
                 desired, carry = engine._size_once(
                     engine.copy.observe(
