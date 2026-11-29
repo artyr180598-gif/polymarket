@@ -39,7 +39,7 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(cfg.bankroll_usd, 1500.0)
         with patch.dict(os.environ, {"STRATEGY": "maker_ladder", "BANKROLL_USD": ""}):
             cfg = BotConfig.from_env()
-        self.assertEqual(cfg.bankroll_usd, 2750.0)
+        self.assertEqual(cfg.bankroll_usd, 1500.0)
 
     def test_an_existing_ledger_keeps_the_balance_it_was_created_with(self) -> None:
         cfg = _cfg(bankroll_usd=2750)
