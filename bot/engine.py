@@ -3901,7 +3901,14 @@ class TradingEngine:
             if still_open:
                 if window.end_ts > 0 and window.end_ts < now - 6 * 3600 and slug not in self._stuck_noted:
                     self._stuck_noted.add(slug)
-                    self._note("ERROR", f"Окно {slug} без итога больше 6 часов, позиция сохранена")
+                    if self.cfg.strategy == "copy_wallet":
+                        self._note(
+                            "WARNING",
+                            f"Позиция {slug} остаётся в PAPER-учёте более 6 часов: "
+                            "автопогашение отключено, ожидается REDEEM целевого кошелька",
+                        )
+                    else:
+                        self._note("ERROR", f"Окно {slug} без итога больше 6 часов, позиция сохранена")
                 continue
             if window.end_ts > 0 and window.end_ts < now - 600:
                 stale.append(slug)
