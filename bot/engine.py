@@ -491,6 +491,9 @@ class TradingEngine:
             raise ValueError("Доступны режимы ADAPTIVE и EXACT.")
         self.cfg.copy_size_mode = mode
         self.cfg.copy_scale_auto = mode == "adaptive"
+        self._copy_scale_value = None
+        self._copy_scale_updated_at = 0.0
+        self._copy_scale_retry_at = 0.0
         self.profile_store.set_mode(self.cfg.copy_wallet, mode)
         self._note(
             "INFO",
