@@ -1650,7 +1650,7 @@ class TradingEngine:
         if scale is None:
             # Auto-scale depends on a public portfolio-value request. A
             # transient failure must not consume the event.
-            if self.cfg.copy_scale_auto and self.cfg.copy_size_mode == "scale":
+            if self.cfg.copy_scale_auto and self.cfg.copy_size_mode in ("scale", "adaptive"):
                 return
             await self._skip_copy(job, "scale unknown", now)
             return
@@ -2173,10 +2173,10 @@ class TradingEngine:
             return
         if job.kind == "REDEEM":
             if job.payout_known and job.wallet_size > 0 and 0 <= job.payout <= job.wallet_size:
-                shadow_scale = scale if self.cfg.copy_size_mode == "scale" and scale is not None else D("1")
+                shadow_scale = scale if self.cfg.copy_size_mode in ("scale", "adaptive") and scale is not None else D("1")
                 self.copy.shadow.sell(job.slug, job.outcome, job.wallet_size * shadow_scale, job.payout / job.wallet_size)
         else:
-            if self.cfg.copy_size_mode != "scale":
+            if self.cfg.copy_size_mode not in ("scale", "adaptive"):
                 shadow_scale = D("1")
             elif scale is not None:
                 shadow_scale = scale
@@ -2795,7 +2795,8 @@ class TradingEngine:
             "scale_mode": (
                 "exact" if self.cfg.copy_size_mode == "exact"
                 else ("fixed" if self.cfg.copy_size_mode == "fixed"
-                      else ("auto" if self.cfg.copy_scale_auto else "fixed_scale"))
+                      else ("adaptive" if self.cfg.copy_size_mode == "adaptive"
+                            else ("auto" if self.cfg.copy_scale_auto else "fixed_scale")) )
             ),
             "size_mode": self.cfg.copy_size_mode,
             "slip": str(self.cfg.copy_max_slip),
