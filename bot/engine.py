@@ -487,7 +487,7 @@ class TradingEngine:
             address, self.cfg.copy_size_mode, self.cfg.bankroll_usd
         )
 
-    def set_copy_size_mode(self, mode: str) -> None:
+    def set_copy_size_mode(self, mode: str) -> int:
         if mode not in ("adaptive", "exact"):
             raise ValueError("Доступны режимы ADAPTIVE и EXACT.")
         self.cfg.copy_size_mode = mode
@@ -496,11 +496,16 @@ class TradingEngine:
         self._copy_scale_updated_at = 0.0
         self._copy_scale_retry_at = 0.0
         self.profile_store.set_mode(self.cfg.copy_wallet, mode)
+        open_positions = sum(
+            1 for book in self.portfolio.markets.values()
+            for lot in book.outcomes.values() if lot.shares > 0
+        )
         self._note(
             "INFO",
             "Режим размера сделок: " + ("ADAPTIVE (с резервом 30%)" if mode == "adaptive" else "EXACT (строго 1:1)"),
             notify=False,
         )
+        return open_positions
 
     async def switch_copy_wallet(self, address: str) -> dict[str, Any]:
         """Switch wallet by reopening its isolated PAPER ledger."""
