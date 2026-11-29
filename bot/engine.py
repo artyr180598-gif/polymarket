@@ -3120,6 +3120,7 @@ class TradingEngine:
                 "copy": self._copy_state_blob(),
                 "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
                 "copy_snapshot_at": self._copy_snapshot_at,
+                "copy_position_token_ids": self.position_token_ids,
             },
             summary,
         )
