@@ -540,7 +540,7 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
             "condition_id": "0xeth",
             "outcome": "Up",
             "current_size": 10,
-            "current_value": 10,
+            "current_value": 100,
             "last_event_at": 1795266601,
             "redeemable": True,
             "status": "REDEEMABLE",
@@ -571,6 +571,9 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
     async def positions():
         return rows
     engine._fetch_wallet_positions = positions
+    async def official_winner(_window):
+        return "Up"
+    engine._official_winner = official_winner
     try:
         assert asyncio.run(engine._import_wallet_positions()) is True
         assert engine.portfolio.cash == Decimal("2745")
@@ -580,6 +583,44 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
         assert eth.resolved is True and eth.closed is True
         btc = engine.portfolio.markets["btc-updown-5m-1795266600"]
         assert btc.resolved is False and btc.open_shares() == Decimal("10")
+    finally:
+        engine.ledger.close()
+
+
+def test_redeemable_import_requires_official_winner_and_is_atomic(tmp_path):
+    import asyncio
+    from bot.config import BotConfig
+    from bot.copy_wallet import DEFAULT_WALLET
+    from bot.engine import TradingEngine
+
+    engine = TradingEngine(BotConfig(
+        db_path=str(tmp_path / "redeemable-no-winner.db"),
+        copy_import_positions=True,
+        copy_size_mode="exact",
+        bankroll_usd=1500,
+    ))
+    async def positions():
+        return [{
+            "proxy_wallet": DEFAULT_WALLET,
+            "slug": "eth-updown-5m-1795266600",
+            "condition_id": "0xeth",
+            "outcome": "Up",
+            "current_size": 10,
+            "current_value": 50,
+            "last_event_at": 1795266601,
+            "redeemable": True,
+            "status": "REDEEMABLE",
+        }]
+    async def no_winner(_window):
+        return None
+    engine._fetch_wallet_positions = positions
+    engine._official_winner = no_winner
+    try:
+        assert asyncio.run(engine._import_wallet_positions()) is False
+        assert engine.portfolio.cash == Decimal("1500")
+        assert engine.portfolio.markets == {}
+        assert engine._copy_position_seed_at_by_slug == {}
+        assert engine.ledger.load_portfolio("paper") is None
     finally:
         engine.ledger.close()
 
