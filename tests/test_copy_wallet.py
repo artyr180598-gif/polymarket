@@ -367,6 +367,38 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(scale, engine.portfolio.equity(engine.marks) / Decimal("500"))
         self.assertEqual(engine._copy_scale_updated_at, now)
 
+    def test_adaptive_ratio_tracks_small_medium_and_large_bankrolls(self) -> None:
+        wallet_value = Decimal("10000")
+        now = 1_800_000_000.0
+        for bankroll in (500, 1500, 5000):
+            with self.subTest(bankroll=bankroll):
+                cfg = _cfg(
+                    bankroll_usd=bankroll,
+                    copy_size_mode="adaptive",
+                    copy_scale_auto=True,
+                )
+                engine = TradingEngine(cfg)
+
+                async def target_value():
+                    return wallet_value
+
+                engine._wallet_portfolio_value = target_value  # type: ignore[method-assign]
+                ratio = asyncio.run(engine._copy_scale(now))
+
+                expected = Decimal(str(bankroll)) / wallet_value
+                self.assertEqual(ratio, expected)
+                desired, carry = engine._size_once(
+                    engine.copy.observe(
+                        _buy(f"0xadaptive-{bankroll}", size="50"),
+                        now=1_000_050, cfg=cfg,
+                    ),
+                    ratio,
+                    "tok-Up|BUY",
+                    Decimal("1"),
+                )
+                self.assertEqual(desired, Decimal("50") * expected)
+                self.assertEqual(carry, Decimal("0"))
+
     def _window(self, engine: TradingEngine) -> Window:
         window = Window(
             slug="btc-updown-5m-1000000", asset="BTC", timeframe="5m", condition_id="cond",
