@@ -439,8 +439,8 @@ class ExecuteTests(unittest.TestCase):
         first = engine.copy.observe(_buy("0xsame-source", size="30"), now=1_000_050, cfg=cfg)
         second = engine.copy.observe(_buy("0xsame-source", size="30", ts=1_000_101), now=1_000_051, cfg=cfg)
 
-        first_key = engine._copy_size_key(first)
-        second_key = engine._copy_size_key(second)
+        first_key = engine._copy_size_key(first, Decimal("0.10"))
+        second_key = engine._copy_size_key(second, Decimal("0.10"))
         first_size, first_carry = engine._size_once(first, Decimal("0.10"), first_key, Decimal("5"))
         second_size, second_carry = engine._size_once(second, Decimal("0.10"), second_key, Decimal("5"))
 
