@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from decimal import Decimal
 
 from bot.wallet_profiles import WalletProfileStore
 from bot.config import BotConfig
@@ -82,6 +83,52 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertEqual(engine.cfg.copy_wallet, WALLET_B)
             self.assertNotEqual(engine.cfg.db_path, original_path)
             self.assertEqual(len(engine.list_copy_wallets()), 2)
+            asyncio.run(engine.stop())
+
+    def test_switching_back_restores_each_wallet_positions_and_paper_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            default_db = str(Path(tmp) / "polybot.db")
+            cfg = BotConfig(
+                db_path=default_db,
+                copy_wallet=WALLET_A,
+                copy_size_mode="adaptive",
+                copy_import_positions=False,
+                bankroll_usd=1500,
+            )
+            engine = TradingEngine(cfg)
+            engine.portfolio.buy_fill(
+                slug="btc-updown-5m-1000000", condition_id="condition-a",
+                asset="BTC", timeframe="5m", outcome="Up",
+                shares=Decimal("10"), price=Decimal("0.50"), fee=Decimal("0"),
+            )
+            engine._persist()
+
+            asyncio.run(engine.switch_copy_wallet(WALLET_B))
+            self.assertEqual(engine.cfg.copy_wallet, WALLET_B)
+            self.assertEqual(engine.portfolio.cash, Decimal("1500"))
+            self.assertEqual(engine.portfolio.markets, {})
+
+            engine.portfolio.buy_fill(
+                slug="eth-updown-5m-1000000", condition_id="condition-b",
+                asset="ETH", timeframe="5m", outcome="Down",
+                shares=Decimal("4"), price=Decimal("0.25"), fee=Decimal("0"),
+            )
+            engine._persist()
+
+            asyncio.run(engine.switch_copy_wallet(WALLET_A))
+            self.assertEqual(engine.cfg.copy_wallet, WALLET_A)
+            self.assertEqual(
+                engine.portfolio.markets["btc-updown-5m-1000000"].lot("Up").shares,
+                Decimal("10"),
+            )
+            self.assertNotIn("eth-updown-5m-1000000", engine.portfolio.markets)
+
+            asyncio.run(engine.switch_copy_wallet(WALLET_B))
+            self.assertEqual(
+                engine.portfolio.markets["eth-updown-5m-1000000"].lot("Down").shares,
+                Decimal("4"),
+            )
+            self.assertNotIn("btc-updown-5m-1000000", engine.portfolio.markets)
             asyncio.run(engine.stop())
 
     def test_invalid_wallet_is_rejected(self):
