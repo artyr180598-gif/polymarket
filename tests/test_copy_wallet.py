@@ -9,8 +9,8 @@ import tempfile
 import time
 import unittest
 import urllib.request
-from unittest.mock import patch
 from decimal import Decimal
+from unittest.mock import patch
 
 from bot.accounting import Portfolio
 from bot.config import BotConfig
