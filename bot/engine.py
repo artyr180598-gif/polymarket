@@ -2398,7 +2398,9 @@ class TradingEngine:
         self._copy_scale_updated_at = now
         self._note(
             "INFO",
-            f"COPY_SCALE={scale:.6f} = капитал ${equity} / кошелёк ${value}",
+            f"COPY_SCALE={scale:.6f} = капитал ${equity} × "
+            f"{self.cfg.copy_adaptive_utilization if self.cfg.copy_size_mode == 'adaptive' else 1.0} "
+            f"/ кошелёк ${value}",
         )
         return scale
 
