@@ -3767,10 +3767,20 @@ class TradingEngine:
             await self._get_json(f"https://clob.polymarket.com/markets/{window.condition_id}"),
             known,
         )
-        gamma = winner_from_gamma_market(_gamma_market(await self._get_json(
+        gamma_payload = await self._get_json(
             "https://gamma-api.polymarket.com/events",
             params={"slug": window.slug},
-        )), known)
+        )
+        gamma = winner_from_gamma_market(_gamma_market(gamma_payload), known)
+        if gamma is None:
+            # Crypto up/down slugs are sometimes exposed as Gamma markets,
+            # not events. Match the payout lookup fallback so a verified
+            # UMA-resolved winner is not left open forever.
+            market_payload = await self._get_json(
+                "https://gamma-api.polymarket.com/markets",
+                params={"slug": window.slug},
+            )
+            gamma = winner_from_gamma_market(_gamma_market(market_payload), known)
         if clob and gamma and clob != gamma:
             if window.slug not in self._resolution_conflict:
                 self._resolution_conflict.add(window.slug)
