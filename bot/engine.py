@@ -3772,15 +3772,37 @@ class TradingEngine:
             params={"slug": window.slug},
         )
         gamma = winner_from_gamma_market(_gamma_market(gamma_payload), known)
+        market_payload = None
         if gamma is None:
             # Crypto up/down slugs are sometimes exposed as Gamma markets,
-            # not events. Match the payout lookup fallback so a verified
-            # UMA-resolved winner is not left open forever.
+            # not events. Request historical/closed markets explicitly.
             market_payload = await self._get_json(
                 "https://gamma-api.polymarket.com/markets",
                 params={"slug": window.slug, "closed": "true"},
             )
             gamma = winner_from_gamma_market(_gamma_market(market_payload), known)
+        if clob is None and gamma is None:
+            observed = _gamma_market(
+                market_payload if market_payload is not None else gamma_payload
+            )
+            if observed:
+                self._note_once(
+                    f"resolution-pending:{window.slug}",
+                    "WARNING",
+                    f"Итог {window.slug} пока не подтверждён: "
+                    f"closed={observed.get('closed')} "
+                    f"UMA={observed.get('umaResolutionStatus')} "
+                    f"V2={observed.get('resolutionStatus')} "
+                    f"prices={str(observed.get('outcomePrices') or '—')[:80]}",
+                    300,
+                )
+            else:
+                self._note_once(
+                    f"resolution-missing:{window.slug}",
+                    "WARNING",
+                    f"API не вернул данные официального итога {window.slug}; позиция сохранена",
+                    300,
+                )
         if clob and gamma and clob != gamma:
             if window.slug not in self._resolution_conflict:
                 self._resolution_conflict.add(window.slug)
@@ -4187,11 +4209,16 @@ def winner_from_gamma_market(market: Any, known: set[str] | None) -> str | None:
     Outcome prices must be exactly 1 and 0. A live price such as 0.995 is not
     a settlement, and neither is a data-api resolutions row.
     """
-    if not isinstance(market, dict) or not _closed_flag(market.get("closed")):
+    if not isinstance(market, dict):
         return None
+    closed = _closed_flag(market.get("closed"))
     uma_status = str(market.get("umaResolutionStatus") or "").strip().lower()
     v2_status = str(market.get("resolutionStatus") or "").strip().lower()
-    if uma_status not in {"resolved", "settled"} and v2_status != "resolved":
+    # V2 resolutionStatus is itself the protocol's final state; legacy UMA
+    # statuses are trusted only together with the closed flag.
+    v2_resolved = v2_status == "resolved"
+    uma_resolved = closed and uma_status in {"resolved", "settled"}
+    if not (v2_resolved or uma_resolved):
         return None
     outcomes = _json_list(market.get("outcomes"))
     prices = _json_list(market.get("outcomePrices"))
