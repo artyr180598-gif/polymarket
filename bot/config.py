@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 
 ASSETS = ("BTC", "ETH", "SOL", "XRP", "DOGE", "BNB")
 TIMEFRAMES = ("5m", "15m", "1h", "4h", "1d")
-COPY_SIZE_MODES = ("exact", "scale", "fixed")
+COPY_SIZE_MODES = ("exact", "adaptive", "scale", "fixed")
 STRATEGIES = ("copy_wallet", "maker_ladder")
 
 
@@ -108,8 +108,8 @@ class BotConfig:
     copy_shares: float = 10.0
     # 0 = no limit. Positive values cap copied events per window.
     copy_max_per_window: int = 0
-    # exact = same share count as the wallet (1:1), scale = wallet × COPY_SCALE,
-    # fixed = COPY_SHARES per event. See docs/STRATEGY_ANALYSIS.md.
+    # exact = 1:1; adaptive = wallet size × (our equity / target wallet value);
+    # scale = wallet × fixed/auto scale; fixed = COPY_SHARES per event.
     copy_size_mode: str = "exact"
     # 0.07 unless COPY_SCALE is a number. COPY_SCALE=auto uses equity / value.
     copy_scale: float = 0.07
@@ -234,6 +234,10 @@ class BotConfig:
         size_mode = os.getenv("COPY_SIZE_MODE", "exact").strip().lower() or "exact"
         if size_mode not in COPY_SIZE_MODES:
             size_mode = "exact"
+        # ADAPTIVE is an explicit opt-in alias for balance-ratio sizing.
+        # It always derives its ratio from live equity / target-wallet value.
+        if size_mode == "adaptive":
+            scale_auto = True
         prefixes = [
             part.lower()
             for part in _list("COPY_SLUG_PREFIXES", "") + _list("COPY_MARKETS", "")
