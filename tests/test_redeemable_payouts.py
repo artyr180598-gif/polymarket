@@ -117,7 +117,9 @@ def test_official_winner_falls_back_to_gamma_market_slug_lookup():
 
 def test_gamma_accepts_verified_v2_resolution_status():
     market = {
-        "closed": True,
+        # V2's explicit resolved state is authoritative even if the legacy
+        # closed flag has not been populated by the API yet.
+        "closed": False,
         "resolutionStatus": "resolved",
         "outcomes": '["Up", "Down"]',
         "outcomePrices": '["1", "0"]',
@@ -137,10 +139,10 @@ def test_gamma_accepts_settled_uma_and_still_requires_closed_market():
         "outcomes": '["Up", "Down"]',
         "outcomePrices": '["0", "1"]',
     }
-    live_v2 = {
+    live_uma = {
         **settled,
         "closed": False,
-        "resolutionStatus": "resolved",
+        "resolutionStatus": "active",
     }
     known = {"Up", "Down"}
     assert winner_from_gamma_market(settled, known) == "Down"
@@ -148,5 +150,5 @@ def test_gamma_accepts_settled_uma_and_still_requires_closed_market():
         "Up": Decimal("0"),
         "Down": Decimal("1"),
     }
-    assert winner_from_gamma_market(live_v2, known) is None
-    assert payouts_from_gamma_market(live_v2, known) is None
+    assert winner_from_gamma_market(live_uma, known) is None
+    assert payouts_from_gamma_market(live_uma, known) is None
