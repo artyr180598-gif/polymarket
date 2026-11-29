@@ -424,6 +424,7 @@ def test_incomplete_wallet_position_snapshot_does_not_partially_import(tmp_path)
                 "slug": "eth-updown-5m-1795266600",
                 "condition_id": "0xcondition",
                 "outcome": "Up",
+                "asset": "token-eth-up",
                 "current_size": 10,
                 "current_value": 4.25,
                 "last_event_at": 1795266601,
