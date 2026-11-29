@@ -1080,25 +1080,58 @@ class TradingEngine:
         )
 
     async def _recover_open_books(self) -> None:
-        """Put every unresolved book back on the loop, even if its window ended."""
-        for slug, book in self.portfolio.markets.items():
-            if book.resolved or book.closed or slug in self.windows:
+        """Restore unresolved books and their token ids so best bids stay fresh."""
+        open_books = [
+            (slug, book) for slug, book in self.portfolio.markets.items()
+            if not book.resolved and not book.closed
+        ]
+        needs_token_lookup = any(
+            lot.shares > 0 and not self.position_token_ids.get(f"{slug}|{outcome}")
+            for slug, book in open_books for outcome, lot in book.outcomes.items()
+        )
+        if needs_token_lookup and self._session is not None:
+            rows = await self._fetch_wallet_positions()
+            open_keys = {
+                f"{slug}|{outcome}"
+                for slug, book in open_books for outcome, lot in book.outcomes.items()
+                if lot.shares > 0
+            }
+            if rows is not None:
+                for row in rows:
+                    slug = str(row.get("slug") or "")
+                    outcome = str(row.get("outcome") or "")
+                    key = f"{slug}|{outcome}"
+                    token_id = str(row.get("asset") or row.get("token_id") or row.get("tokenId") or "").strip()
+                    if key in open_keys and token_id:
+                        self.position_token_ids[key] = token_id
+
+        for slug, book in open_books:
+            if slug in self.windows:
                 continue
             bounds = _slug_bounds(slug)
             asset, timeframe, start, end = bounds if bounds else (*_asset_timeframe(slug), 0.0, 0.0)
             meta = await self._market_meta(slug, book.condition_id)
+            meta_tokens = dict(meta.get("tokens") or {}) if meta else {}
+            for outcome, lot in book.outcomes.items():
+                if lot.shares > 0 and not meta_tokens.get(outcome):
+                    meta_tokens[outcome] = self.position_token_ids.get(f"{slug}|{outcome}", "")
             if not meta:
-                # Even without metadata the outcome names are in the ledger.
-                # A window built from them lets the official winner be matched
-                # later instead of leaving the position open forever.
                 meta = {
-                    "tokens": {name: "" for name in book.outcomes},
+                    "tokens": meta_tokens,
                     "condition_id": book.condition_id,
                     "asset": book.asset or asset,
                     "timeframe": book.timeframe or timeframe,
                     "fee_rate": 0,
                 }
-            self.windows[slug] = self._window_from_meta(slug, meta, start, end)
+            else:
+                meta = {**meta, "tokens": meta_tokens}
+            window = self._window_from_meta(slug, meta, start, end)
+            self.windows[slug] = window
+            for outcome, token_id in window.tokens.items():
+                if token_id:
+                    self.position_token_ids[f"{slug}|{outcome}"] = str(token_id)
+        if open_books:
+            self._persist(copy=False)
 
     async def _market_meta(self, slug: str, condition_id: str = "") -> dict | None:
         """Gamma first, then CLOB. Both publish outcome names and token ids."""
