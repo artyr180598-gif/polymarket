@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from bot.engine import payouts_from_clob_market, payouts_from_gamma_market
+from bot.engine import TradingEngine, payouts_from_clob_market, payouts_from_gamma_market
 
 
 def test_gamma_accepts_verified_fifty_fifty_resolution():
@@ -58,3 +58,42 @@ def test_clob_rejects_unclosed_market_and_mismatched_outcomes():
     assert payouts_from_clob_market(
         {**market, "closed": True}, {"Yes", "No"}
     ) is None
+
+
+def test_official_winner_falls_back_to_gamma_market_slug_lookup():
+    import asyncio
+    from types import SimpleNamespace
+
+    market = {
+        "closed": True,
+        "umaResolutionStatus": "resolved",
+        "outcomes": '["Up", "Down"]',
+        "outcomePrices": '["1", "0"]',
+    }
+    calls = []
+
+    async def fake_get_json(url, params=None):
+        calls.append((url, params))
+        if url.endswith("/markets"):
+            return [market]
+        return None
+
+    engine = SimpleNamespace(
+        _session=object(),
+        _resolution_conflict=set(),
+        _get_json=fake_get_json,
+        _note=lambda *args, **kwargs: None,
+    )
+    window = SimpleNamespace(
+        tokens={"Up": "up-token", "Down": "down-token"},
+        condition_id="condition-id",
+        slug="btc-updown-5m-1795957200",
+    )
+
+    winner = asyncio.run(TradingEngine._official_winner(engine, window))
+
+    assert winner == "Up"
+    assert any(
+        url.endswith("/markets") and params == {"slug": window.slug}
+        for url, params in calls
+    )
