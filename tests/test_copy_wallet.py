@@ -305,7 +305,7 @@ class ExecuteTests(unittest.TestCase):
 
         self.assertEqual(desired, Decimal("5.00"))
         self.assertEqual(carry, Decimal("0.00"))
-        self.assertEqual(_cfg().copy_size_mode, "exact")
+        self.assertEqual(BotConfig().copy_size_mode, "exact")
 
     def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
