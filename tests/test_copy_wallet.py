@@ -76,6 +76,10 @@ class AdaptiveConfigTests(unittest.TestCase):
         self.assertEqual(cfg.copy_size_mode, "adaptive")
         self.assertTrue(cfg.copy_scale_auto)
 
+    def test_direct_adaptive_config_also_enables_automatic_ratio(self) -> None:
+        cfg = BotConfig(copy_size_mode="adaptive", copy_scale=0.02)
+        self.assertTrue(cfg.copy_scale_auto)
+
 
 class WalletFilterTests(unittest.TestCase):
     def test_a_row_is_copied_only_when_its_own_wallet_matches(self) -> None:
