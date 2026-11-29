@@ -110,10 +110,12 @@ class BotConfig:
     copy_max_per_window: int = 0
     # exact = 1:1; adaptive = wallet size × (our equity / target wallet value);
     # scale = wallet × fixed/auto scale; fixed = COPY_SHARES per event.
-    copy_size_mode: str = "exact"
+    copy_size_mode: str = "adaptive"
     # 0.07 unless COPY_SCALE is a number. COPY_SCALE=auto uses equity / value.
     copy_scale: float = 0.07
-    copy_scale_auto: bool = False
+    copy_scale_auto: bool = True
+    # Adaptive mode uses at most 70% of our equity as the sizing basis; the rest is a safety reserve.
+    copy_adaptive_utilization: float = 0.70
     # Legacy setting; wallet-copy fills are no longer artificially delayed.
     copy_delay_s: float = 0.0
     copy_max_slip: float = 0.03
@@ -237,9 +239,9 @@ class BotConfig:
         if not frames:
             frames = ["5m", "15m", "1h", "4h"]
         scale, scale_auto = _scale_setting("COPY_SCALE")
-        size_mode = os.getenv("COPY_SIZE_MODE", "exact").strip().lower() or "exact"
+        size_mode = os.getenv("COPY_SIZE_MODE", "adaptive").strip().lower() or "adaptive"
         if size_mode not in COPY_SIZE_MODES:
-            size_mode = "exact"
+            size_mode = "adaptive"
         # ADAPTIVE is an explicit opt-in alias for balance-ratio sizing.
         # It always derives its ratio from live equity / target-wallet value.
         if size_mode == "adaptive":
@@ -270,7 +272,8 @@ class BotConfig:
             copy_max_per_window=_int("COPY_MAX_PER_WINDOW", 0, 0),
             copy_size_mode=size_mode,
             copy_scale=scale,
-            copy_scale_auto=scale_auto,
+            copy_scale_auto=(True if size_mode == "adaptive" else scale_auto),
+            copy_adaptive_utilization=_float("COPY_ADAPTIVE_UTILIZATION", 0.70, 0.10, 1.0),
             copy_delay_s=_float("COPY_DELAY_S", 0.0, 0.0),
             copy_max_slip=_float("COPY_MAX_SLIP", 0.03, 0.0, 0.50),
             copy_exec_latency_ms=_int("COPY_EXEC_LATENCY_MS", 0, 0, 30000),
