@@ -139,10 +139,10 @@ def test_gamma_accepts_settled_uma_and_still_requires_closed_market():
         "outcomes": '["Up", "Down"]',
         "outcomePrices": '["0", "1"]',
     }
-    live_v2 = {
+    live_uma = {
         **settled,
         "closed": False,
-        "resolutionStatus": "resolved",
+        "resolutionStatus": "active",
     }
     known = {"Up", "Down"}
     assert winner_from_gamma_market(settled, known) == "Down"
@@ -150,5 +150,5 @@ def test_gamma_accepts_settled_uma_and_still_requires_closed_market():
         "Up": Decimal("0"),
         "Down": Decimal("1"),
     }
-    assert winner_from_gamma_market(live_v2, known) is None
-    assert payouts_from_gamma_market(live_v2, known) is None
+    assert winner_from_gamma_market(live_uma, known) is None
+    assert payouts_from_gamma_market(live_uma, known) is None
