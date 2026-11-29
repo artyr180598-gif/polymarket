@@ -16,12 +16,14 @@ from typing import Any
 # stay, and each new column has a default so existing inserts keep working.
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "fills": {
+        "wallet": "TEXT NOT NULL DEFAULT " + "''",
         "order_id": "TEXT NOT NULL DEFAULT ''",
         "placed_at": "TEXT NOT NULL DEFAULT ''",
         "queue_ahead": "TEXT NOT NULL DEFAULT ''",
         "book": "TEXT NOT NULL DEFAULT ''",
     },
     "merges": {
+        "wallet": "TEXT NOT NULL DEFAULT " + "''",
         "pnl": "TEXT NOT NULL DEFAULT '0'",
         "tx": "TEXT NOT NULL DEFAULT ''",
     },
@@ -30,6 +32,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "payout": "TEXT NOT NULL DEFAULT '0'",
     },
     "copies": {
+        "wallet": "TEXT NOT NULL DEFAULT " + "''",
         "event_id": "TEXT NOT NULL DEFAULT ''",
         "execution_at": "REAL",
         "execution_lag_s": "REAL",
@@ -72,6 +75,10 @@ class Ledger:
         except Exception:
             self.release_process_lock()
             raise
+
+    def _copy_key(self, name: str, mode: str) -> str:
+        suffix = f":{self.scope_wallet}" if self.scope_wallet else ""
+        return f"{name}:{mode}{suffix}"
 
     def _init(self) -> None:
         with self._lock:
