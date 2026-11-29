@@ -16,12 +16,14 @@ from typing import Any
 # stay, and each new column has a default so existing inserts keep working.
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "fills": {
+        "wallet": "TEXT NOT NULL DEFAULT " + "''",
         "order_id": "TEXT NOT NULL DEFAULT ''",
         "placed_at": "TEXT NOT NULL DEFAULT ''",
         "queue_ahead": "TEXT NOT NULL DEFAULT ''",
         "book": "TEXT NOT NULL DEFAULT ''",
     },
     "merges": {
+        "wallet": "TEXT NOT NULL DEFAULT " + "''",
         "pnl": "TEXT NOT NULL DEFAULT '0'",
         "tx": "TEXT NOT NULL DEFAULT ''",
     },
@@ -30,6 +32,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "payout": "TEXT NOT NULL DEFAULT '0'",
     },
     "copies": {
+        "wallet": "TEXT NOT NULL DEFAULT " + "''",
         "event_id": "TEXT NOT NULL DEFAULT ''",
         "execution_at": "REAL",
         "execution_lag_s": "REAL",
@@ -51,8 +54,9 @@ _BACKFILL: tuple[tuple[str, str, str], ...] = (
 
 
 class Ledger:
-    def __init__(self, db_path: str, *, acquire_process_lock: bool = False) -> None:
+    def __init__(self, db_path: str, *, acquire_process_lock: bool = False, scope_wallet: str = "") -> None:
         self.db_path = db_path
+        self.scope_wallet = str(scope_wallet or "").strip().lower()
         parent = os.path.dirname(os.path.abspath(db_path))
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -71,6 +75,10 @@ class Ledger:
         except Exception:
             self.release_process_lock()
             raise
+
+    def _copy_key(self, name: str, mode: str) -> str:
+        suffix = f":{self.scope_wallet}" if self.scope_wallet else ""
+        return f"{name}:{mode}{suffix}"
 
     def _init(self) -> None:
         with self._lock:
@@ -246,6 +254,8 @@ class Ledger:
                     self.conn.execute(f"DELETE FROM {table} WHERE mode = ?", ("paper",))
                 self.conn.execute(
                     "DELETE FROM kv WHERE k IN (?, ?, ?) "
+                    "OR k LIKE 'copy:paper:%' "
+                    "OR k LIKE 'copy_pending:paper:%' "
                     "OR k LIKE 'wallet_positions_imported:paper:%'",
                     ("portfolio:paper", "copy:paper", "copy_pending:paper"),
                 )
@@ -367,8 +377,9 @@ class Ledger:
 
     def save_copy_checkpoint(self, mode: str, portfolio: dict, copy: dict, pending: list[dict]) -> None:
         """Commit related snapshots together, so a restart cannot mix generations."""
-        values = ((f"portfolio:{mode}", portfolio), (f"copy:{mode}", copy),
-                  (f"copy_pending:{mode}", pending))
+        values = ((f"portfolio:{mode}", portfolio),
+                  (self._copy_key("copy", mode), copy),
+                  (self._copy_key("copy_pending", mode), pending))
         with self._lock, self.conn:
             for key, value in values:
                 self.conn.execute(
@@ -391,7 +402,7 @@ class Ledger:
         with self._lock:
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-                (f"copy:{mode}", json.dumps(blob)),
+                (self._copy_key("copy", mode), json.dumps(blob)),
             )
             self.conn.commit()
 
@@ -405,14 +416,14 @@ class Ledger:
         with self._lock:
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-                (f"copy_pending:{mode}", json.dumps(rows, ensure_ascii=False)),
+                (self._copy_key("copy_pending", mode), json.dumps(rows, ensure_ascii=False)),
             )
             self.conn.commit()
 
     def load_copy_pending(self, mode: str) -> list[dict]:
         with self._lock:
             row = self.conn.execute(
-                "SELECT v FROM kv WHERE k = ?", (f"copy_pending:{mode}",)
+                "SELECT v FROM kv WHERE k = ?", (self._copy_key("copy_pending", mode),)
             ).fetchone()
         if not row:
             return []
@@ -424,7 +435,7 @@ class Ledger:
 
     def load_copy(self, mode: str) -> dict | None:
         with self._lock:
-            row = self.conn.execute("SELECT v FROM kv WHERE k = ?", (f"copy:{mode}",)).fetchone()
+            row = self.conn.execute("SELECT v FROM kv WHERE k = ?", (self._copy_key("copy", mode),)).fetchone()
         if not row:
             return None
         try:
@@ -439,6 +450,7 @@ class Ledger:
                 {
                     "ts": row.get("ts", time.time()),
                     "mode": row["mode"],
+                    "wallet": self.scope_wallet,
                     "slug": row["slug"],
                     "condition_id": row["condition_id"],
                     "asset": row["asset"],
@@ -464,6 +476,7 @@ class Ledger:
                 {
                     "ts": time.time(),
                     "mode": row["mode"],
+                    "wallet": self.scope_wallet,
                     "slug": row["slug"],
                     "pairs": str(row["pairs"]),
                     "pnl": str(row["pnl"]),
@@ -536,6 +549,7 @@ class Ledger:
                 {
                     "ts": row.get("ts", time.time()),
                     "mode": row["mode"],
+                    "wallet": self.scope_wallet,
                     "slug": row["slug"],
                     "tx": row.get("tx", ""),
                     "event_id": row.get("event_id", ""),
@@ -562,9 +576,13 @@ class Ledger:
                 },
             )
             for fill in row.get("detail_fills") or []:
-                self._insert("fills", fill)
+                detail = dict(fill)
+                detail.setdefault("wallet", self.scope_wallet)
+                self._insert("fills", detail)
             if row.get("detail_merge"):
-                self._insert("merges", row["detail_merge"])
+                detail_merge = dict(row["detail_merge"])
+                detail_merge.setdefault("wallet", self.scope_wallet)
+                self._insert("merges", detail_merge)
             if row.get("detail_resolution"):
                 winner = str(row["detail_resolution"].get("winner") or "").strip()
                 if not winner or winner.lower() in ("none", "null", "unknown"):
@@ -585,10 +603,12 @@ class Ledger:
 
     def copied_redemptions(self, mode: str, slug: str) -> list[tuple[str, str]]:
         with self._lock:
-            rows = self.conn.execute(
-                "SELECT our_size, our_price FROM copies WHERE mode=? AND slug=? AND side='REDEEM' AND status IN ('FILLED','PARTIAL')",
-                (mode, slug),
-            ).fetchall()
+            sql = "SELECT our_size, our_price FROM copies WHERE mode=? AND slug=? AND side='REDEEM' AND status IN ('FILLED','PARTIAL')"
+            args: list[Any] = [mode, slug]
+            if self.scope_wallet:
+                sql += " AND wallet=?"
+                args.append(self.scope_wallet)
+            rows = self.conn.execute(sql, args).fetchall()
         return [(row[0], row[1]) for row in rows]
 
     def applied_events(self, mode: str, limit: int = 4000) -> list[str]:
@@ -598,15 +618,20 @@ class Ledger:
         New copy results commit their portfolio checkpoint with the copy row.
         """
         with self._lock:
+            wallet_filter = " AND wallet = ?" if self.scope_wallet else ""
+            args: list[Any] = [mode]
+            if self.scope_wallet:
+                args.append(self.scope_wallet)
+            args.append(int(limit))
             rows = self.conn.execute(
-                """
+                f"""
                 SELECT event_id FROM (
                     SELECT event_id, id FROM copies
-                    WHERE mode = ? AND event_id != '' AND status IN ('FILLED', 'PARTIAL')
+                    WHERE mode = ? AND event_id != '' AND status IN ('FILLED', 'PARTIAL'){wallet_filter}
                     ORDER BY id DESC LIMIT ?
                 ) ORDER BY id ASC
                 """,
-                (mode, int(limit)),
+                args,
             ).fetchall()
         return [str(row["event_id"]) for row in rows if row["event_id"]]
 
@@ -614,6 +639,9 @@ class Ledger:
         """Copy rows, oldest first. ``limit`` takes the newest N, not the first N."""
         where = " WHERE mode = ?"
         args: list[Any] = [mode]
+        if self.scope_wallet:
+            where += " AND wallet = ?"
+            args.append(self.scope_wallet)
         if since is not None:
             where += " AND wallet_ts >= ?"
             args.append(since)
@@ -637,6 +665,9 @@ class Ledger:
         """Every fill, oldest first. ``limit`` None means the whole table."""
         sql = "SELECT * FROM fills WHERE mode = ?"
         args: list[Any] = [mode]
+        if self.scope_wallet:
+            sql += " AND wallet = ?"
+            args.append(self.scope_wallet)
         if since is not None:
             sql += " AND ts >= ?"
             args.append(since)
@@ -650,16 +681,26 @@ class Ledger:
 
     def recent_fills(self, mode: str, limit: int = 40) -> list[dict]:
         with self._lock:
-            rows = self.conn.execute(
-                "SELECT * FROM fills WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit)
-            ).fetchall()
+            sql = "SELECT * FROM fills WHERE mode = ?"
+            args: list[Any] = [mode]
+            if self.scope_wallet:
+                sql += " AND wallet = ?"
+                args.append(self.scope_wallet)
+            sql += " ORDER BY id DESC LIMIT ?"
+            args.append(limit)
+            rows = self.conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
     def recent_merges(self, mode: str, limit: int = 20) -> list[dict]:
         with self._lock:
-            rows = self.conn.execute(
-                "SELECT * FROM merges WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit)
-            ).fetchall()
+            sql = "SELECT * FROM merges WHERE mode = ?"
+            args: list[Any] = [mode]
+            if self.scope_wallet:
+                sql += " AND wallet = ?"
+                args.append(self.scope_wallet)
+            sql += " ORDER BY id DESC LIMIT ?"
+            args.append(limit)
+            rows = self.conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
     def recent_resolutions(self, mode: str, limit: int = 30) -> list[dict]:
@@ -735,12 +776,17 @@ class Ledger:
                     SELECT k, v FROM kv
                     WHERE k IN (?, ?, ?, ?, ?)
                        OR k LIKE ?
+                       OR k LIKE ?
+                       OR k LIKE ?
                     ORDER BY k
                     """,
                     (
-                        f"portfolio:{mode}", f"copy:{mode}", f"copy_pending:{mode}",
+                        f"portfolio:{mode}", self._copy_key("copy", mode),
+                        self._copy_key("copy_pending", mode),
                         "paper_history_reset_id", "paper_history_reset_at",
                         f"wallet_positions_imported:{mode}:%",
+                        f"copy:{mode}:%",
+                        f"copy_pending:{mode}:%",
                     ),
                 ).fetchall()
                 metadata = {str(row["k"]): row["v"] for row in kv_rows}

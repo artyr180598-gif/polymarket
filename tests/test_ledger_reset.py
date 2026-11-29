@@ -18,6 +18,23 @@ class PaperHistoryResetTests(unittest.TestCase):
         self.ledger.conn.close()
         self.tempdir.cleanup()
 
+    def test_reset_clears_all_wallet_scoped_copy_queues(self) -> None:
+        wallet_a = "0x" + "1" * 40
+        wallet_b = "0x" + "2" * 40
+        a = Ledger(self.db_path, scope_wallet=wallet_a)
+        b = Ledger(self.db_path, scope_wallet=wallet_b)
+        a.save_copy("paper", {"seen": ["a"]})
+        b.save_copy("paper", {"seen": ["b"]})
+        a.save_copy_pending("paper", [{"event_id": "pending-a"}])
+        b.save_copy_pending("paper", [{"event_id": "pending-b"}])
+        result = a.backup_and_reset_paper_history("shared-reset-v1")
+        self.assertTrue(result["reset"])
+        self.assertIsNone(a.load_copy("paper"))
+        self.assertIsNone(b.load_copy("paper"))
+        self.assertEqual(a.load_copy_pending("paper"), [])
+        self.assertEqual(b.load_copy_pending("paper"), [])
+        a.close()
+        b.close()
     def test_reset_backs_up_and_is_idempotent(self) -> None:
         self.ledger.record_fill(
             mode="paper",
