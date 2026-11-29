@@ -1942,7 +1942,11 @@ class TradingEngine:
             # outcomes before changing cash or inventory.
             lots = [lot for lot in (book.outcomes.values() if book else []) if lot.shares > 0]
             if self.cfg.copy_size_mode == "exact":
-                enough = len(lots) == 2 and all(lot.shares >= desired for lot in lots)
+                enough = (
+                    len(lots) == 2
+                    and desired >= D(str(self.cfg.min_merge_shares))
+                    and all(lot.shares >= desired for lot in lots)
+                )
                 if not enough:
                     await self._record_copy(
                         job, now, scale, status="SKIPPED",
