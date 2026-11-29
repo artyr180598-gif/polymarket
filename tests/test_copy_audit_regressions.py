@@ -572,7 +572,7 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
         return rows
     engine._fetch_wallet_positions = positions
     async def official_payouts(_window):
-        return {"Up": Decimal("1"), "Down": Decimal("0")}
+        return {"Up": Decimal("0.5"), "Down": Decimal("0.5")}
     engine._official_payouts = official_payouts
     try:
         assert asyncio.run(engine._import_wallet_positions()) is True
