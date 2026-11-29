@@ -124,7 +124,7 @@ Railway: Dockerfile, healthcheck `/api/health`, том на `/data`, регио�
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m unittest discover -s tests   # 142 теста, сеть не нужна
+python -m unittest discover -s tests   # локальные unit-тесты, сеть не нужна
 python main.py
 ```
 
