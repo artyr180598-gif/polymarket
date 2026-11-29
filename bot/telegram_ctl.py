@@ -377,6 +377,7 @@ class TelegramController:
                     + " · " + str(profile.get("size_mode", "adaptive")).upper()
                     + " · реализ. PnL " + sign + f"${pnl:.2f}"
                     + " · исполнений " + str(history.get("fills", 0))
+                    + " · позиций " + str(history.get("open_positions", 0))
                 )
             lines.append("\nВыбери кошелёк ниже или добавь новый адрес.")
             return "\n".join(lines), _kb_wallets(profiles, active)
