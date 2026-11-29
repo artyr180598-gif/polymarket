@@ -81,6 +81,40 @@ class AdaptiveConfigTests(unittest.TestCase):
         self.assertTrue(cfg.copy_scale_auto)
 
 
+class PositionImportTests(unittest.TestCase):
+    def test_adaptive_position_import_scales_shares_and_opening_value(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_import_positions=True, bankroll_usd=1000)
+        engine = TradingEngine(cfg)
+        slug = "btc-updown-5m-1000000"
+
+        async def positions():
+            return [{
+                "slug": slug,
+                "condition_id": "condition-1",
+                "outcome": "Up",
+                "current_size": "100",
+                "current_value": "80",
+                "last_event_at": 1_000_100,
+                "redeemable": False,
+            }]
+
+        async def ratio(_now):
+            return Decimal("0.10")
+
+        engine._fetch_wallet_positions = positions  # type: ignore[method-assign]
+        engine._copy_scale = ratio  # type: ignore[method-assign]
+
+        imported = asyncio.run(engine._import_wallet_positions())
+
+        self.assertTrue(imported)
+        lot = engine.portfolio.markets[slug].lot("Up")
+        self.assertEqual(lot.shares, Decimal("10"))
+        self.assertEqual(lot.cost, Decimal("8"))
+        self.assertEqual(engine.portfolio.cash, Decimal("992"))
+        self.assertEqual(engine._copy_position_seed_at_by_slug[f"{slug}|Up"], 1_000_100)
+        self.assertTrue(engine.ledger.wallet_positions_imported("paper", cfg.copy_wallet))
+
+
 class WalletFilterTests(unittest.TestCase):
     def test_a_row_is_copied_only_when_its_own_wallet_matches(self) -> None:
         book = CopyBook()
