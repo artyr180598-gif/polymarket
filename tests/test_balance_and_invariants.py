@@ -1,8 +1,8 @@
 """Balance, cash safety and the accounting identities.
 
-The copier is 1:1, so there is no scaling to hide an error: every USDC that
-leaves cash is either a share lot, a fee, or a merge/redeem payout. These
-tests assert that identity after every single operation.
+The copier supports adaptive and exact sizing, but accounting must remain exact:
+every USDC that leaves cash is either a share lot, a fee, or a merge/redeem
+payout. These tests assert that identity after every single operation.
 """
 
 from __future__ import annotations
