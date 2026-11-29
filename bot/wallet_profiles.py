@@ -24,7 +24,7 @@ def valid_address(value: str) -> bool:
 
 class WalletProfileStore:
     def __init__(self, current_db_path: str, default_wallet: str,
-                 default_mode: str = "adaptive", bankroll_usd: float = 1500.0) -> None:
+                 default_mode: str = "adaptive", bankroll_usd: float = 4500.0) -> None:
         current = Path(current_db_path).expanduser().resolve()
         self.registry_path = str(current.parent / "polybot-profiles.sqlite3")
         os.makedirs(str(current.parent), exist_ok=True)
@@ -59,8 +59,34 @@ class WalletProfileStore:
                 (self.default_db_path,),
             )
             self.conn.commit()
+        # Rebuild the registry without UNIQUE(db_path): all target wallets now
+        # point to the same PAPER account database.
+        unique_path = False
+        for idx in self.conn.execute("PRAGMA index_list(wallet_profiles)").fetchall():
+            if not idx["unique"]:
+                continue
+            cols = self.conn.execute("PRAGMA index_info(" + idx["name"] + ")").fetchall()
+            if [col["name"] for col in cols] == ["db_path"]:
+                unique_path = True
+                break
+        if unique_path:
+            self.conn.execute("ALTER TABLE wallet_profiles RENAME TO wallet_profiles_old")
+            self.conn.execute("""CREATE TABLE wallet_profiles (
+                address TEXT PRIMARY KEY, db_path TEXT NOT NULL,
+                size_mode TEXT NOT NULL DEFAULT "adaptive",
+                bankroll_usd REAL NOT NULL DEFAULT 4500,
+                created_at REAL NOT NULL, last_used_at REAL NOT NULL)""")
+            self.conn.execute("""INSERT INTO wallet_profiles
+                (address,db_path,size_mode,bankroll_usd,created_at,last_used_at)
+                SELECT address, ?, size_mode, 4500, created_at, last_used_at
+                FROM wallet_profiles_old""", (self.default_db_path,))
+            self.conn.execute("DROP TABLE wallet_profiles_old")
+        else:
+            self.conn.execute("UPDATE wallet_profiles SET db_path=?, bankroll_usd=4500",
+                              (self.default_db_path,))
+        self.conn.commit()
         if valid_address(default_wallet):
-            self.ensure(default_wallet, default_mode, bankroll_usd, prefer_default=True)
+            self.ensure(default_wallet, default_mode, 4500.0, prefer_default=True)
         if not self.active() and valid_address(default_wallet):
             self.set_active(default_wallet)
 
@@ -89,7 +115,7 @@ class WalletProfileStore:
         self.conn.execute(
             """INSERT INTO wallet_profiles(address,db_path,size_mode,bankroll_usd,created_at,last_used_at)
                VALUES(?,?,?,?,?,?)""",
-            (address, path, mode, float(bankroll_usd), now, now),
+            (address, path, mode, 4500.0, now, now),
         )
         self.conn.commit()
         return dict(self.conn.execute(
