@@ -2301,12 +2301,14 @@ class TradingEngine:
             and now - updated_at < 300.0
         ):
             return cached
-        if cached is None and time.monotonic() < self._copy_scale_retry_at:
+        if time.monotonic() < self._copy_scale_retry_at:
             return None
         value = await self._wallet_portfolio_value()
         if value is None or value <= 0:
             self._copy_scale_retry_at = time.monotonic() + 30.0
-            return cached
+            # An expired ratio is not safe to reuse: wait for a fresh target
+            # wallet value rather than silently sizing with stale capital data.
+            return None
         self._copy_scale_retry_at = 0.0
         equity = self.portfolio.equity(self.marks)
         scale = equity / value
