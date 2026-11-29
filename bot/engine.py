@@ -517,7 +517,7 @@ class TradingEngine:
             raise RuntimeError("Переключение доступно только в PAPER copy-wallet.")
         current = self.cfg.copy_wallet.lower()
         profile = self.profile_store.ensure(
-            address, "adaptive", 4500.0
+            address, "adaptive", self.cfg.bankroll_usd
         )
         if address == current:
             return {"changed": False, "profile": profile}
