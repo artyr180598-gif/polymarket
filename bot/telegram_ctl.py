@@ -375,11 +375,19 @@ class TelegramController:
                 marker = "● " if address.lower() == active else "○ "
                 history = profile.get("history") or {}
                 pnl = float(history.get("realized") or 0)
-                sign = "+" if pnl > 0 else ""
+                realized_text = _money(pnl)
+                if history.get("unrealized") is None:
+                    pnl_detail = " · открытый PnL: нет свежей оценки"
+                else:
+                    pnl_detail = (
+                        " · открытый PnL " + _money(history.get("unrealized"))
+                        + " · общий PnL " + _money(history.get("total_pnl"))
+                    )
                 lines.append(
                     marker + address[:10] + "…" + address[-6:]
                     + " · " + str(profile.get("size_mode", "adaptive")).upper()
-                    + " · реализ. PnL " + sign + f"${pnl:.2f}"
+                    + " · реализ. PnL " + realized_text
+                    + pnl_detail
                     + " · исполнений " + str(history.get("fills", 0))
                     + " · позиций " + str(history.get("open_positions", 0))
                 )
