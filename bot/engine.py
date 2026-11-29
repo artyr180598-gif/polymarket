@@ -325,7 +325,7 @@ class TradingEngine:
                 cfg.copy_scale_auto = True
         # Only a requested destructive reset locks during construction;
         # ordinary test/replay engines acquire the lifetime lock in start().
-        self.ledger = Ledger(cfg.db_path, acquire_process_lock=bool(cfg.paper_reset_id))
+        self.ledger = Ledger(cfg.db_path, acquire_process_lock=bool(cfg.paper_reset_id), scope_wallet=cfg.copy_wallet if cfg.strategy == "copy_wallet" else "")
         # A reset request is a one-time, idempotent operation. The full DB is
         # backed up before PAPER rows and snapshots are cleared.
         # copy_wallet never sends a live order, even if TRADING_MODE=live.
@@ -2442,8 +2442,8 @@ class TradingEngine:
                 "consecutive_losses": self.consecutive_losses, "manual_pause": self.manual_pause,
                 "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
                 "copy_snapshot_at": self._copy_snapshot_at},
-            f"copy:{self.mode}": copy_snapshot,
-            f"copy_pending:{self.mode}": pending,
+            f"copy:{self.mode}:{self.cfg.copy_wallet.lower()}": copy_snapshot,
+            f"copy_pending:{self.mode}:{self.cfg.copy_wallet.lower()}": pending,
         }
         self.ledger.record_copy(
             checkpoint=checkpoint, detail_fills=detail_fills or [], detail_merge=detail_merge,
