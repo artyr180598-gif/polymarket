@@ -1,6 +1,6 @@
 # PolyBot
 
-Бумажный бот для Polymarket. По умолчанию он **копирует один кошелёк 1:1**:
+Бумажный бот для Polymarket. По умолчанию он **копирует выбранный кошелёк в ADAPTIVE** (с резервом 30% капитала); режим EXACT 1:1 доступен кнопкой в Telegram:
 [0x32ed…8ec3](https://polymarket.com/profile/0x32ed2e546b187ca15e2841edc82b22c713cf8ec3).
 Бот пытается повторять публичные сделки, MERGE, SPLIT и REDEEM на демо-счёте.
 Полнота и точность не гарантируются: данные появляются после исполнения,
@@ -87,8 +87,9 @@ TRADING_MODE=paper          # paper | live, copy_wallet всегда paper
 BANKROLL_USD=2750           # стартовый бумажный банк
 STRATEGY=copy_wallet        # copy_wallet | maker_ladder
 COPY_WALLET=0x32ed2e546b187ca15e2841edc82b22c713cf8ec3
-COPY_SIZE_MODE=exact        # exact (1:1) | scale | fixed
+COPY_SIZE_MODE=adaptive    # adaptive (30% reserve) | exact (1:1)
 COPY_SCALE=0.07             # только для scale
+COPY_ADAPTIVE_UTILIZATION=0.70 # 70% капитала в базе масштабирования; 30% резерв
 COPY_SLUG_PREFIXES=         # пусто = все рынки кошелька
 COPY_MAX_SLIP=0.03
 COPY_POLL_S=0.5
@@ -107,7 +108,9 @@ TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ```
 
-Другие кошельки: `COPY_WALLET=<адрес>`. Сузить рынки:
+В Telegram нажми «Кошельки» → «Добавить кошелёк» и отправь публичный адрес (0x + 40 hex-символов). Каждый кошелёк получает отдельный SQLite-файл PAPER, собственные позиции, сделки и PnL; переключение возвращает к прежней истории. Приватные ключи/seed-фразы вводить нельзя.
+
+Другие кошельки можно также задать через `COPY_WALLET=<адрес>`. Сузить рынки:
 `COPY_SLUG_PREFIXES=btc-updown-5m,eth-updown`.
 
 `STRATEGY_PRESET=lockin` или `hybrid` больше не переключает логику: оба значения
