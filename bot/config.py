@@ -254,7 +254,7 @@ class BotConfig:
         # fresh copy account runs on exactly that balance; an existing ledger
         # keeps the initial cash it was created with, so this default never
         # rewrites a running account.
-        bankroll_default = "2750"
+        bankroll_default = "1500"
         return cls(
             trading_mode=mode,
             dry_run=_flag("DRY_RUN", "false"),
