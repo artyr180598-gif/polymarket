@@ -51,8 +51,9 @@ _BACKFILL: tuple[tuple[str, str, str], ...] = (
 
 
 class Ledger:
-    def __init__(self, db_path: str, *, acquire_process_lock: bool = False) -> None:
+    def __init__(self, db_path: str, *, acquire_process_lock: bool = False, scope_wallet: str = "") -> None:
         self.db_path = db_path
+        self.scope_wallet = str(scope_wallet or "").strip().lower()
         parent = os.path.dirname(os.path.abspath(db_path))
         if parent:
             os.makedirs(parent, exist_ok=True)
