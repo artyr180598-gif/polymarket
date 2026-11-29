@@ -362,7 +362,11 @@ def test_imported_token_ids_restore_open_book_after_restart(tmp_path):
     second._market_meta = no_market_metadata
     try:
         assert second.position_token_ids["btc-updown-5m-1795266600|Up"] == "token-btc-up"
+        # Simulate an older saved ledger that predates token-id persistence.
+        second.position_token_ids.clear()
+        second._fetch_wallet_positions = positions
         asyncio.run(second._recover_open_books())
+        assert second.position_token_ids["btc-updown-5m-1795266600|Up"] == "token-btc-up"
         assert second.windows["btc-updown-5m-1795266600"].tokens["Up"] == "token-btc-up"
     finally:
         second.ledger.close()
