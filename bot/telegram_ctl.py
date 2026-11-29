@@ -335,7 +335,8 @@ class TelegramController:
                 active = self.engine.cfg.copy_wallet
                 return (
                     ("Кошелёк уже активен: " if not result.get("changed") else "Кошелёк переключён: ")
-                    + active + "\nИстория и PAPER-баланс этого кошелька отдельные.",
+                    + active + "\nИстория и PAPER-баланс этого кошелька отдельные."
+                    + ("" if self.engine._copy_positions_ready else "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."),
                     _kb_main(),
                 )
             except Exception as exc:
@@ -345,7 +346,10 @@ class TelegramController:
             address = key.split(None, 1)[1].strip()
             try:
                 result = await self.engine.switch_copy_wallet(address)
-                return "Кошелёк активен: " + self.engine.cfg.copy_wallet + "\nДля него используется отдельная история PAPER.", _kb_main()
+                reply = "Кошелёк активен: " + self.engine.cfg.copy_wallet + "\nДля него используется отдельная история PAPER."
+                if not self.engine._copy_positions_ready:
+                    reply += "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."
+                return reply, _kb_main()
             except Exception as exc:
                 return f"Не удалось подключить кошелёк: {exc}", _kb_main()
         if key in ("/start", "start", "help", "/help"):
@@ -388,7 +392,10 @@ class TelegramController:
             address = key.split(":", 1)[1]
             try:
                 result = await self.engine.switch_copy_wallet(address)
-                return "Активный кошелёк: " + self.engine.cfg.copy_wallet + "\nИстория и PAPER-баланс изолированы от остальных кошельков.", _kb_main()
+                reply = "Активный кошелёк: " + self.engine.cfg.copy_wallet + "\nИстория и PAPER-баланс изолированы от остальных кошельков."
+                if not self.engine._copy_positions_ready:
+                    reply += "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."
+                return reply, _kb_main()
             except Exception as exc:
                 return f"Не удалось переключить кошелёк: {exc}", _kb_main()
         if key in ("mode_adaptive", "/mode_adaptive"):
