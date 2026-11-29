@@ -375,8 +375,9 @@ class Ledger:
 
     def save_copy_checkpoint(self, mode: str, portfolio: dict, copy: dict, pending: list[dict]) -> None:
         """Commit related snapshots together, so a restart cannot mix generations."""
-        values = ((f"portfolio:{mode}", portfolio), (f"copy:{mode}", copy),
-                  (f"copy_pending:{mode}", pending))
+        values = ((f"portfolio:{mode}", portfolio),
+                  (self._copy_key("copy", mode), copy),
+                  (self._copy_key("copy_pending", mode), pending))
         with self._lock, self.conn:
             for key, value in values:
                 self.conn.execute(
@@ -399,7 +400,7 @@ class Ledger:
         with self._lock:
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-                (f"copy:{mode}", json.dumps(blob)),
+                (self._copy_key("copy", mode), json.dumps(blob)),
             )
             self.conn.commit()
 
@@ -413,14 +414,14 @@ class Ledger:
         with self._lock:
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-                (f"copy_pending:{mode}", json.dumps(rows, ensure_ascii=False)),
+                (self._copy_key("copy_pending", mode), json.dumps(rows, ensure_ascii=False)),
             )
             self.conn.commit()
 
     def load_copy_pending(self, mode: str) -> list[dict]:
         with self._lock:
             row = self.conn.execute(
-                "SELECT v FROM kv WHERE k = ?", (f"copy_pending:{mode}",)
+                "SELECT v FROM kv WHERE k = ?", (self._copy_key("copy_pending", mode),)
             ).fetchone()
         if not row:
             return []
@@ -432,7 +433,7 @@ class Ledger:
 
     def load_copy(self, mode: str) -> dict | None:
         with self._lock:
-            row = self.conn.execute("SELECT v FROM kv WHERE k = ?", (f"copy:{mode}",)).fetchone()
+            row = self.conn.execute("SELECT v FROM kv WHERE k = ?", (self._copy_key("copy", mode),)).fetchone()
         if not row:
             return None
         try:
