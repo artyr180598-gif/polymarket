@@ -172,12 +172,6 @@ class BotConfig:
     # Absolute paths of old ledger files to delete once at startup. Empty = do nothing.
     legacy_db_delete: list[str] = field(default_factory=list)
 
-    def __post_init__(self) -> None:
-        # Keep adaptive semantics consistent for direct BotConfig construction
-        # as well as environment-based production configuration.
-        if self.copy_size_mode == "adaptive":
-            self.copy_scale_auto = True
-
     private_key: str = ""
     wallet_address: str = ""
     relayer_api_key: str = ""
@@ -192,6 +186,12 @@ class BotConfig:
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     db_path: str = "data/polybot.db"
+
+    def __post_init__(self) -> None:
+        # Keep adaptive semantics consistent for direct BotConfig construction
+        # as well as environment-based production configuration.
+        if self.copy_size_mode == "adaptive":
+            self.copy_scale_auto = True
 
     @property
     def paper_reset_requested(self) -> bool:
