@@ -310,6 +310,23 @@ class ExecuteTests(unittest.TestCase):
         self.assertIsNone(snapshot["positions"][0]["unrealized"])
         self.assertEqual(snapshot["mark_coverage"]["cached"], 1)
 
+    def test_auto_copy_scale_waits_for_fresh_portfolio_marks(self) -> None:
+        cfg = _cfg(copy_size_mode="scale", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("2"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        engine._set_mark(window.slug, "Up", Decimal("0.50"))
+        engine._clock = lambda: 1_000_082.0
+        engine._copy_scale_value = Decimal("0.25")
+        engine._copy_scale_day = time.strftime("%Y-%m-%d", time.gmtime(1_000_082.0))
+
+        scale = asyncio.run(engine._copy_scale(1_000_082.0))
+
+        self.assertIsNone(scale)
+
     def _window(self, engine: TradingEngine) -> Window:
         window = Window(
             slug="btc-updown-5m-1000000", asset="BTC", timeframe="5m", condition_id="cond",
