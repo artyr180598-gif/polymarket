@@ -2959,20 +2959,22 @@ class TradingEngine:
             # A resolved position's payout is binary (1 for the official winner,
             # 0 otherwise). Do not infer settlement from current_value: that field
             # is a mark, not a settlement receipt, and can be stale or malformed.
-            settlement_winners: dict[str, str] = {}
+            settlement_payouts: dict[str, dict[str, Decimal]] = {}
             for slug, window in redeemable_windows.items():
-                winner = await self._official_winner(window)
-                if not winner:
-                    raise ValueError(f"official winner unavailable for redeemable market {slug}")
-                settlement_winners[slug] = str(winner).strip()
+                payouts = await self._official_payouts(window)
+                if not payouts:
+                    raise ValueError(f"official settlement payouts unavailable for redeemable market {slug}")
+                settlement_payouts[slug] = payouts
 
-            # For redeemable rows, seed at the verified payout value so all PnL
-            # from before this snapshot remains excluded from the new experiment.
+            # Seed settled holdings at their verified payout value (including
+            # split resolutions such as 50/50), not at a potentially stale mark.
             normalized: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
             for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
                 if redeemable:
-                    winner = settlement_winners[slug]
-                    payout = D("1") if outcome.strip().casefold() == winner.casefold() else D("0")
+                    payouts = settlement_payouts[slug]
+                    payout = payouts.get(outcome.strip())
+                    if payout is None:
+                        raise ValueError(f"official payout missing outcome {outcome!r} for {slug}")
                     value = usdc(shares * payout)
                 normalized.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
             parsed = normalized
@@ -3001,8 +3003,9 @@ class TradingEngine:
             for slug, _, _, _, outcome, shares, value, _, redeemable in parsed:
                 if not redeemable:
                     continue
-                winner = settlement_winners[slug]
-                payout = D("1") if outcome.strip().casefold() == winner.casefold() else D("0")
+                payout = settlement_payouts[slug].get(outcome.strip())
+                if payout is None:
+                    raise ValueError(f"official payout missing outcome {outcome!r} for {slug}")
                 self.portfolio.redeem_outcome(slug, outcome, shares, payout)
                 redeemable_count += 1
                 redeemed_value += value
@@ -3732,6 +3735,40 @@ class TradingEngine:
                 self._note("ERROR", f"Резолюция {window.slug}: CLOB {clob}, Gamma {gamma}. Ждём совпадения.")
             return None
         return clob or gamma
+
+    async def _official_payouts(self, window: Window) -> dict[str, Decimal] | None:
+        """Return verified per-outcome payouts for a closed, officially resolved market."""
+        known: set[str] | None = set(window.tokens) if len(window.tokens) >= 2 else None
+        clob_payload = await self._get_json(
+            f"https://clob.polymarket.com/markets/{window.condition_id}"
+        )
+        clob_payouts = payouts_from_clob_market(clob_payload, known)
+
+        gamma_payload = await self._get_json(
+            "https://gamma-api.polymarket.com/events",
+            params={"slug": window.slug},
+        )
+        gamma_payouts = payouts_from_gamma_market(_gamma_market(gamma_payload), known)
+        if not gamma_payouts:
+            # Data API position slugs can be market slugs rather than event slugs.
+            market_payload = await self._get_json(
+                "https://gamma-api.polymarket.com/markets",
+                params={"slug": window.slug},
+            )
+            gamma_payouts = payouts_from_gamma_market(_gamma_market(market_payload), known)
+
+        if clob_payouts and gamma_payouts:
+            outcomes = set(clob_payouts) | set(gamma_payouts)
+            if any(
+                abs(clob_payouts.get(name, _ZERO) - gamma_payouts.get(name, _ZERO)) > D("0.000001")
+                for name in outcomes
+            ):
+                if window.slug not in self._resolution_conflict:
+                    self._resolution_conflict.add(window.slug)
+                    self._note("ERROR", f"Резолюция {window.slug}: CLOB и Gamma расходятся по выплатам. Ждём совпадения.")
+                return None
+            return gamma_payouts
+        return clob_payouts or gamma_payouts
 
     async def _get_json(self, url: str, params: dict | None = None) -> Any:
         if self._session is None:
