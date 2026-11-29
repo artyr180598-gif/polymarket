@@ -70,7 +70,7 @@ class CashSafetyTests(unittest.TestCase):
 
         from bot.engine import Window
 
-        cfg = _cfg(bankroll_usd=100)
+        cfg = _cfg(bankroll_usd=100, copy_size_mode="exact")
         engine = TradingEngine(cfg)
         window = Window(
             slug="btc-updown-5m-1000000", asset="BTC", timeframe="5m",
