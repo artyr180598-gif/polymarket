@@ -242,8 +242,8 @@ class BotConfig:
         size_mode = os.getenv("COPY_SIZE_MODE", "adaptive").strip().lower() or "adaptive"
         if size_mode not in COPY_SIZE_MODES:
             size_mode = "adaptive"
-        # ADAPTIVE is an explicit opt-in alias for balance-ratio sizing.
-        # It always derives its ratio from live equity / target-wallet value.
+        # ADAPTIVE is the default balance-ratio sizing mode.
+        # It derives its ratio from fresh PAPER equity and target-wallet value.
         if size_mode == "adaptive":
             scale_auto = True
         prefixes = [
@@ -277,7 +277,7 @@ class BotConfig:
             copy_delay_s=_float("COPY_DELAY_S", 0.0, 0.0),
             copy_max_slip=_float("COPY_MAX_SLIP", 0.03, 0.0, 0.50),
             copy_exec_latency_ms=_int("COPY_EXEC_LATENCY_MS", 0, 0, 30000),
-            copy_import_positions=_flag("COPY_IMPORT_POSITIONS", "false"),
+            copy_import_positions=_flag("COPY_IMPORT_POSITIONS", "true"),
             copy_slug_prefixes=prefixes,
             copy_poll_s=_float("COPY_POLL_S", 0.5, 0.2, 10.0),
             copy_activity_poll_s=_float("COPY_ACTIVITY_POLL_S", 0.5, 0.2, 120.0),
