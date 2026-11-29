@@ -321,7 +321,8 @@ class TradingEngine:
             cfg.db_path = str(active_profile["db_path"])
             cfg.copy_size_mode = str(active_profile["size_mode"])
             cfg.bankroll_usd = float(active_profile["bankroll_usd"])
-            cfg.copy_scale_auto = cfg.copy_size_mode == "adaptive"
+            if cfg.copy_size_mode == "adaptive":
+                cfg.copy_scale_auto = True
         # Only a requested destructive reset locks during construction;
         # ordinary test/replay engines acquire the lifetime lock in start().
         self.ledger = Ledger(cfg.db_path, acquire_process_lock=bool(cfg.paper_reset_id))
@@ -545,7 +546,11 @@ class TradingEngine:
         self.cfg.db_path = str(profile["db_path"])
         self.cfg.copy_size_mode = str(profile["size_mode"])
         self.cfg.bankroll_usd = float(profile["bankroll_usd"])
-        self.cfg.copy_scale_auto = self.cfg.copy_size_mode == "adaptive"
+        self.cfg.copy_scale_auto = (
+            True if self.cfg.copy_size_mode == "adaptive"
+            else False if self.cfg.copy_size_mode == "exact"
+            else old_scale_auto
+        )
 
         try:
             replacement = TradingEngine(self.cfg)
