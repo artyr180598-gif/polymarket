@@ -541,9 +541,9 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
             "outcome": "Up",
             "current_size": 10,
             # Deliberately stale aggregate value: explicit current_price is
-            # authoritative for the resolved winner's $1/share payout.
+            # authoritative for a verified 50/50 settlement payout.
             "current_value": 11,
-            "current_price": 1,
+            "current_price": 0.5,
             "last_event_at": 1795266601,
             "redeemable": True,
             "status": "REDEEMABLE",
@@ -555,7 +555,7 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
             "outcome": "Down",
             "current_size": 5,
             "current_value": 0,
-            "current_price": 0,
+            "current_price": 0.5,
             "last_event_at": 1795266602,
             "redeemable": True,
             "status": "REDEEMABLE",
