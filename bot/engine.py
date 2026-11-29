@@ -2789,7 +2789,7 @@ class TradingEngine:
         if rows is None:
             return False
         position_scale = D("1")
-        if self.cfg.copy_size_mode in ("scale", "adaptive"):
+        if rows and self.cfg.copy_size_mode in ("scale", "adaptive"):
             # Seed holdings at the same ratio used for subsequent wallet events.
             # Otherwise an adaptive copier would import a full-size wallet book
             # and later attempt to close only a fraction of those positions.
