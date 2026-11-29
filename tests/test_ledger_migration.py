@@ -129,15 +129,18 @@ class OldLedgerMigrationTests(unittest.TestCase):
         self.assertCountEqual(
             ledger.added_columns,
             [
+                "fills.wallet",
                 "fills.order_id",
                 "fills.placed_at",
                 "fills.queue_ahead",
                 "fills.book",
+                "merges.wallet",
                 "merges.pnl",
                 "merges.tx",
                 "resolutions.pnl",
                 "resolutions.payout",
                 "equity_points.realized",
+                "copies.wallet",
                 "copies.execution_at",
                 "copies.execution_lag_s",
                 "copies.total_lag_s",
