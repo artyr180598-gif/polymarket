@@ -2760,6 +2760,7 @@ class TradingEngine:
 
     def copies_report(self, since: float | None = None, limit: int | None = None) -> dict:
         rows = self.ledger.copies(self.mode, since=since, limit=limit)
+        valuation_complete = self._valuation_complete()
         windows = []
         slugs = set(self.copy.shadow.lots) | set(self.copy.shadow.realized)
         for slug in sorted(slugs):
@@ -2773,8 +2774,8 @@ class TradingEngine:
                     our += lot.shares * mark - lot.cost - lot.fees
             windows.append({
                 "slug": slug,
-                "shadow_pnl": str(self.copy.shadow.window_pnl(slug, self.marks)),
-                "our_pnl": str(usdc(our)),
+                "shadow_pnl": str(self.copy.shadow.window_pnl(slug, self.marks)) if valuation_complete else None,
+                "our_pnl": str(usdc(our)) if valuation_complete else None,
             })
         for row in rows:
             row["wallet_tx"] = row.get("tx") or ""
@@ -2799,9 +2800,10 @@ class TradingEngine:
             "last_lag_s": round(self._copy_last_lag, 3),
             "last_detection_lag_s": round(self._copy_detection_lag, 3),
             "last_execution_lag_s": round(self._copy_execution_lag, 3),
-            "shadow_pnl": str(self.copy.shadow.cumulative(self.marks)),
+            "shadow_pnl": str(self.copy.shadow.cumulative(self.marks)) if valuation_complete else None,
             "shadow_basis": "since_tracking_started",
-            "our_pnl": str(usdc(self.portfolio.equity(self.marks) - self.portfolio.initial_cash)),
+            "our_pnl": str(usdc(self.portfolio.equity(self.marks) - self.portfolio.initial_cash)) if valuation_complete else None,
+            "valuation_complete": valuation_complete,
             "windows": windows,
             "copies": rows,
         }
