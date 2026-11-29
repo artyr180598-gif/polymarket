@@ -2914,6 +2914,20 @@ class TradingEngine:
                     raise ValueError("position quantity/value is invalid")
                 if not slug or not condition_id or not outcome:
                     raise ValueError("position identity is incomplete")
+                # The v2 positions schema exposes current_price separately.
+                # Prefer it to current_value/current_size for redeemable payout:
+                # current_value can be rounded/stale while current_price is the
+                # explicit per-share mark. A malformed price must fail closed.
+                current_price_raw = row.get("current_price")
+                if current_price_raw is not None:
+                    current_price = D(current_price_raw)
+                    if (
+                        not current_price.is_finite()
+                        or current_price < 0
+                        or current_price > 1
+                    ):
+                        raise ValueError("position current_price is outside [0, 1]")
+                    value = usdc(shares * current_price)
                 shares = shares_q(shares * position_scale)
                 value = usdc(value * position_scale)
                 if shares <= 0:
@@ -2943,13 +2957,14 @@ class TradingEngine:
             if any(len(states) > 1 for states in settlement_by_slug.values()):
                 raise ValueError("market has inconsistent redeemable flags across outcomes")
             requested_opening_value = sum((item[6] for item in parsed), _ZERO)
-            if requested_opening_value > self.portfolio.cash:
+            candidate_portfolio = Portfolio.from_dict(self.portfolio.to_dict())
+            if requested_opening_value > candidate_portfolio.cash:
                 raise ValueError(
                     f"open positions value {requested_opening_value} exceeds "
-                    f"available PAPER bankroll {self.portfolio.cash}"
+                    f"available PAPER bankroll {candidate_portfolio.cash}"
                 )
             for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
-                self.portfolio.import_open_position(
+                candidate_portfolio.import_open_position(
                     slug=slug,
                     condition_id=condition_id,
                     asset=asset,
@@ -2970,11 +2985,13 @@ class TradingEngine:
                 if not redeemable:
                     continue
                 payout_per_share = value / shares
-                if not payout_per_share.is_finite() or payout_per_share < 0 or payout_per_share > 1:
-                    raise ValueError("redeemable position has an invalid payout per share")
-                self.portfolio.redeem_outcome(slug, outcome, shares, payout_per_share)
+                # This is now guaranteed to be in [0, 1] by the snapshot
+                # validation above; execute against a candidate portfolio so
+                # any unexpected accounting error cannot partially mutate live state.
+                candidate_portfolio.redeem_outcome(slug, outcome, shares, payout_per_share)
                 redeemable_count += 1
-                redeemed_value += value
+                redeemed_value += usdc(shares * payout_per_share)
+            self.portfolio = candidate_portfolio
         except Exception as exc:
             self._note_once(
                 "positions-import-invalid", "ERROR",
