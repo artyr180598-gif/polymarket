@@ -3778,7 +3778,7 @@ class TradingEngine:
             # UMA-resolved winner is not left open forever.
             market_payload = await self._get_json(
                 "https://gamma-api.polymarket.com/markets",
-                params={"slug": window.slug},
+                params={"slug": window.slug, "closed": "true"},
             )
             gamma = winner_from_gamma_market(_gamma_market(market_payload), known)
         if clob and gamma and clob != gamma:
@@ -3805,7 +3805,7 @@ class TradingEngine:
             # Data API position slugs can be market slugs rather than event slugs.
             market_payload = await self._get_json(
                 "https://gamma-api.polymarket.com/markets",
-                params={"slug": window.slug},
+                params={"slug": window.slug, "closed": "true"},
             )
             gamma_payouts = payouts_from_gamma_market(_gamma_market(market_payload), known)
 
