@@ -2898,8 +2898,11 @@ class TradingEngine:
         redeemed_value = _ZERO
         snapshot_at = time.time()
         watermark_fallback_positions = 0
-        parsed: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+        parsed: list[tuple[str, str, str, str, str, str, Decimal, Decimal, float, bool]] = []
         candidate_seed = dict(self._copy_position_seed_at_by_slug)
+        candidate_marks = dict(self.marks)
+        candidate_mark_updated_at = dict(self.mark_updated_at)
+        candidate_windows = dict(self.windows)
         try:
             # Validate the entire snapshot before mutating the in-memory ledger.
             for row in rows:
@@ -2952,21 +2955,24 @@ class TradingEngine:
                 )
                 if redeemable and current_price_raw is None:
                     raise ValueError(f"redeemable position {slug}/{outcome} is missing explicit current_price")
+                token_id = str(row.get("asset") or row.get("token_id") or row.get("tokenId") or "").strip()
+                if not redeemable and not token_id:
+                    raise ValueError(f"open position {slug}/{outcome} is missing token id")
                 asset, timeframe = _asset_timeframe(slug)
-                parsed.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
+                parsed.append((slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable))
             settlement_by_slug: dict[str, set[bool]] = {}
-            for slug, _, _, _, _, _, _, _, redeemable in parsed:
+            for slug, _, _, _, _, _, _, _, _, redeemable in parsed:
                 settlement_by_slug.setdefault(slug, set()).add(redeemable)
             if any(len(states) > 1 for states in settlement_by_slug.values()):
                 raise ValueError("market has inconsistent redeemable flags across outcomes")
-            requested_opening_value = sum((item[6] for item in parsed), _ZERO)
+            requested_opening_value = sum((item[7] for item in parsed), _ZERO)
             candidate_portfolio = Portfolio.from_dict(self.portfolio.to_dict())
             if requested_opening_value > candidate_portfolio.cash:
                 raise ValueError(
                     f"open positions value {requested_opening_value} exceeds "
                     f"available PAPER bankroll {candidate_portfolio.cash}"
                 )
-            for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
+            for slug, condition_id, asset, timeframe, outcome, token_id, shares, value, last_event_at, redeemable in parsed:
                 candidate_portfolio.import_open_position(
                     slug=slug,
                     condition_id=condition_id,
@@ -2982,9 +2988,39 @@ class TradingEngine:
                 )
                 imported += 1
                 total_value += value
+                if not redeemable:
+                    raw_mark = current_price if current_price_raw is not None else (value / shares)
+                    if not raw_mark.is_finite() or raw_mark < 0 or raw_mark > 1:
+                        raise ValueError(f"open position {slug}/{outcome} has invalid mark")
+                    mark_key = (slug, outcome)
+                    candidate_marks[mark_key] = raw_mark
+                    candidate_mark_updated_at[mark_key] = snapshot_at
+                    existing_window = candidate_windows.get(slug)
+                    tokens = dict(existing_window.tokens) if existing_window else {}
+                    tokens[outcome] = token_id
+                    if existing_window:
+                        candidate_windows[slug] = Window(
+                            slug=slug, asset=existing_window.asset, timeframe=existing_window.timeframe,
+                            condition_id=existing_window.condition_id or condition_id, tokens=tokens,
+                            start_ts=existing_window.start_ts, end_ts=existing_window.end_ts,
+                            tick=existing_window.tick, min_shares=existing_window.min_shares,
+                            fee_rate=existing_window.fee_rate, fee_exponent=existing_window.fee_exponent,
+                        )
+                    else:
+                        bounds = _slug_bounds(slug)
+                        win_asset, win_timeframe, win_start, win_end = (
+                            bounds if bounds else (asset, timeframe, 0.0, 0.0)
+                        )
+                        candidate_windows[slug] = Window(
+                            slug=slug, asset=win_asset, timeframe=win_timeframe,
+                            condition_id=condition_id, tokens=tokens,
+                            start_ts=win_start, end_ts=win_end,
+                            tick=D("0.01"), min_shares=D("5"),
+                            fee_rate=D("0"), fee_exponent=D("1"),
+                        )
             # OPEN includes settled-but-unredeemed winner and losing positions.
             # Settle them at the API's current payout mark into PAPER cash.
-            for slug, _, _, _, outcome, shares, value, _, redeemable in parsed:
+            for slug, _, _, _, outcome, _, shares, value, _, redeemable in parsed:
                 if not redeemable:
                     continue
                 payout_per_share = value / shares
@@ -2996,6 +3032,9 @@ class TradingEngine:
                 redeemed_value += usdc(shares * payout_per_share)
             self.portfolio = candidate_portfolio
             self._copy_position_seed_at_by_slug = candidate_seed
+            self.marks = candidate_marks
+            self.mark_updated_at = candidate_mark_updated_at
+            self.windows = candidate_windows
         except Exception as exc:
             self._note_once(
                 "positions-import-invalid", "ERROR",
