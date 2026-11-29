@@ -2899,9 +2899,10 @@ class TradingEngine:
         snapshot_at = time.time()
         watermark_fallback_positions = 0
         parsed: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
-        candidate_seed = dict(self._copy_position_seed_at_by_slug)
+        portfolio_before = self.portfolio.to_dict()
+        seed_before = dict(self._copy_position_seed_at_by_slug)
         try:
-            # Validate the entire snapshot before mutating the in-memory ledger.
+            # Validate the complete snapshot before changing the portfolio.
             for row in rows:
                 slug = str(row.get("slug") or "")
                 condition_id = str(row.get("condition_id") or "")
@@ -2915,20 +2916,6 @@ class TradingEngine:
                     raise ValueError("position quantity/value is invalid")
                 if not slug or not condition_id or not outcome:
                     raise ValueError("position identity is incomplete")
-                # The v2 positions schema exposes current_price separately.
-                # Prefer it to current_value/current_size for redeemable payout:
-                # current_value can be rounded/stale while current_price is the
-                # explicit per-share mark. A malformed price must fail closed.
-                current_price_raw = row.get("current_price")
-                if current_price_raw is not None:
-                    current_price = D(current_price_raw)
-                    if (
-                        not current_price.is_finite()
-                        or current_price < 0
-                        or current_price > 1
-                    ):
-                        raise ValueError("position current_price is outside [0, 1]")
-                    value = usdc(shares * current_price)
                 shares = shares_q(shares * position_scale)
                 value = usdc(value * position_scale)
                 if shares <= 0:
@@ -2938,8 +2925,6 @@ class TradingEngine:
                 except (TypeError, ValueError):
                     last_event_at = 0.0
                 if not math.isfinite(last_event_at) or last_event_at <= 0:
-                    # Legacy positions without native economics have no event timestamp.
-                    # The post-response snapshot time is the conservative cutoff.
                     last_event_at = snapshot_at
                     watermark_fallback_positions += 1
                 elif last_event_at > 1e11:
@@ -2950,53 +2935,86 @@ class TradingEngine:
                     or str(redeemable_raw).strip().lower() in ("true", "1", "yes")
                     or str(row.get("status") or "").upper() in ("REDEEMABLE", "REDEEMABLE_LOST")
                 )
-                if redeemable and current_price_raw is None:
-                    raise ValueError(f"redeemable position {slug}/{outcome} is missing explicit current_price")
                 asset, timeframe = _asset_timeframe(slug)
                 parsed.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
+
             settlement_by_slug: dict[str, set[bool]] = {}
-            for slug, _, _, _, _, _, _, _, redeemable in parsed:
+            redeemable_windows: dict[str, Window] = {}
+            for slug, condition_id, asset, timeframe, _, _, _, _, redeemable in parsed:
                 settlement_by_slug.setdefault(slug, set()).add(redeemable)
+                if redeemable:
+                    existing = redeemable_windows.get(slug)
+                    if existing and existing.condition_id != condition_id:
+                        raise ValueError(f"redeemable market {slug} has conflicting condition ids")
+                    if not existing:
+                        redeemable_windows[slug] = Window(
+                            slug=slug, asset=asset, timeframe=timeframe,
+                            condition_id=condition_id, tokens={}, start_ts=0.0, end_ts=0.0,
+                            tick=D("0.01"), min_shares=D("1"),
+                            fee_rate=D("0"), fee_exponent=D("1"),
+                        )
             if any(len(states) > 1 for states in settlement_by_slug.values()):
                 raise ValueError("market has inconsistent redeemable flags across outcomes")
+
+            # A resolved position's payout is binary (1 for the official winner,
+            # 0 otherwise). Do not infer settlement from current_value: that field
+            # is a mark, not a settlement receipt, and can be stale or malformed.
+            settlement_payouts: dict[str, dict[str, Decimal]] = {}
+            for slug, window in redeemable_windows.items():
+                payouts = await self._official_payouts(window)
+                if not payouts:
+                    raise ValueError(f"official settlement payouts unavailable for redeemable market {slug}")
+                settlement_payouts[slug] = payouts
+
+            # Seed settled holdings at their verified payout value (including
+            # split resolutions such as 50/50), not at a potentially stale mark.
+            normalized: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+            for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
+                if redeemable:
+                    payouts = settlement_payouts[slug]
+                    payout = payouts.get(outcome.strip())
+                    if payout is None:
+                        raise ValueError(f"official payout missing outcome {outcome!r} for {slug}")
+                    value = usdc(shares * payout)
+                normalized.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
+            parsed = normalized
+
             requested_opening_value = sum((item[6] for item in parsed), _ZERO)
-            candidate_portfolio = Portfolio.from_dict(self.portfolio.to_dict())
-            if requested_opening_value > candidate_portfolio.cash:
+            if requested_opening_value > self.portfolio.cash:
                 raise ValueError(
                     f"open positions value {requested_opening_value} exceeds "
-                    f"available PAPER bankroll {candidate_portfolio.cash}"
+                    f"available PAPER bankroll {self.portfolio.cash}"
                 )
+
+            # Only mutate after every row, settlement winner and bankroll check passed.
             for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
-                candidate_portfolio.import_open_position(
-                    slug=slug,
-                    condition_id=condition_id,
-                    asset=asset,
-                    timeframe=timeframe,
-                    outcome=outcome,
-                    shares=shares,
+                self.portfolio.import_open_position(
+                    slug=slug, condition_id=condition_id, asset=asset,
+                    timeframe=timeframe, outcome=outcome, shares=shares,
                     current_value=value,
                 )
                 watermark_key = f"{slug}|{outcome}"
-                candidate_seed[watermark_key] = max(
-                    candidate_seed.get(watermark_key, 0.0), last_event_at,
+                self._copy_position_seed_at_by_slug[watermark_key] = max(
+                    self._copy_position_seed_at_by_slug.get(watermark_key, 0.0), last_event_at,
                 )
                 imported += 1
                 total_value += value
-            # OPEN includes settled-but-unredeemed winner and losing positions.
-            # Settle them at the API's current payout mark into PAPER cash.
+
             for slug, _, _, _, outcome, shares, value, _, redeemable in parsed:
                 if not redeemable:
                     continue
-                payout_per_share = value / shares
-                # This is now guaranteed to be in [0, 1] by the snapshot
-                # validation above; execute against a candidate portfolio so
-                # any unexpected accounting error cannot partially mutate live state.
-                candidate_portfolio.redeem_outcome(slug, outcome, shares, payout_per_share)
+                payout = settlement_payouts[slug].get(outcome.strip())
+                if payout is None:
+                    raise ValueError(f"official payout missing outcome {outcome!r} for {slug}")
+                self.portfolio.redeem_outcome(slug, outcome, shares, payout)
                 redeemable_count += 1
-                redeemed_value += usdc(shares * payout_per_share)
-            self.portfolio = candidate_portfolio
-            self._copy_position_seed_at_by_slug = candidate_seed
+                redeemed_value += value
         except Exception as exc:
+            # Keep the in-memory PAPER ledger atomic even if a model invariant
+            # rejects a row during import or settlement.
+            self.portfolio = Portfolio.from_dict(portfolio_before)
+            self.paper = PaperBroker(self.portfolio)
+            self._copy_position_seed_at_by_slug = seed_before
             self._note_once(
                 "positions-import-invalid", "ERROR",
                 f"Импорт позиций отменён из-за неполной/некорректной строки: {exc}",
@@ -3718,6 +3736,40 @@ class TradingEngine:
             return None
         return clob or gamma
 
+    async def _official_payouts(self, window: Window) -> dict[str, Decimal] | None:
+        """Return verified per-outcome payouts for a closed, officially resolved market."""
+        known: set[str] | None = set(window.tokens) if len(window.tokens) >= 2 else None
+        clob_payload = await self._get_json(
+            f"https://clob.polymarket.com/markets/{window.condition_id}"
+        )
+        clob_payouts = payouts_from_clob_market(clob_payload, known)
+
+        gamma_payload = await self._get_json(
+            "https://gamma-api.polymarket.com/events",
+            params={"slug": window.slug},
+        )
+        gamma_payouts = payouts_from_gamma_market(_gamma_market(gamma_payload), known)
+        if not gamma_payouts:
+            # Data API position slugs can be market slugs rather than event slugs.
+            market_payload = await self._get_json(
+                "https://gamma-api.polymarket.com/markets",
+                params={"slug": window.slug},
+            )
+            gamma_payouts = payouts_from_gamma_market(_gamma_market(market_payload), known)
+
+        if clob_payouts and gamma_payouts:
+            outcomes = set(clob_payouts) | set(gamma_payouts)
+            if any(
+                abs(clob_payouts.get(name, _ZERO) - gamma_payouts.get(name, _ZERO)) > D("0.000001")
+                for name in outcomes
+            ):
+                if window.slug not in self._resolution_conflict:
+                    self._resolution_conflict.add(window.slug)
+                    self._note("ERROR", f"Резолюция {window.slug}: CLOB и Gamma расходятся по выплатам. Ждём совпадения.")
+                return None
+            return gamma_payouts
+        return clob_payouts or gamma_payouts
+
     async def _get_json(self, url: str, params: dict | None = None) -> Any:
         if self._session is None:
             return None
@@ -4107,6 +4159,67 @@ def winner_from_gamma_market(market: Any, known: set[str] | None) -> str | None:
     if known is not None and winner not in known:
         return None
     return winner
+
+
+def payouts_from_gamma_market(market: Any, known: set[str] | None) -> dict[str, Decimal] | None:
+    """Gamma payout fractions are authoritative only after UMA resolution."""
+    if not isinstance(market, dict) or not _closed_flag(market.get("closed")):
+        return None
+    if str(market.get("umaResolutionStatus") or "").strip().lower() != "resolved":
+        return None
+    outcomes = _json_list(market.get("outcomes"))
+    prices = _json_list(market.get("outcomePrices"))
+    if not outcomes or len(outcomes) != len(prices) or len(set(map(str, outcomes))) != len(outcomes):
+        return None
+    if known is not None and not set(map(str, outcomes)).issubset(known):
+        return None
+    result: dict[str, Decimal] = {}
+    total = _ZERO
+    for name, raw in zip(outcomes, prices):
+        try:
+            payout = Decimal(str(raw))
+        except (ArithmeticError, ValueError):
+            return None
+        if not payout.is_finite() or payout < 0 or payout > 1:
+            return None
+        result[str(name)] = payout
+        total += payout
+    if abs(total - D("1")) > D("0.000001"):
+        return None
+    return result
+
+
+def payouts_from_clob_market(payload: Any, known: set[str] | None) -> dict[str, Decimal] | None:
+    """CLOB payout numerators/winner flags for a closed market, including splits."""
+    if not isinstance(payload, dict) or not _closed_flag(payload.get("closed")):
+        return None
+    tokens = [token for token in (payload.get("tokens") or []) if isinstance(token, dict)]
+    if not tokens:
+        return None
+    names = [str(token.get("outcome") or "") for token in tokens]
+    if any(not name for name in names) or len(set(names)) != len(names):
+        return None
+    if known is not None and not set(names).issubset(known):
+        return None
+    nums = payload.get("payout_numerators")
+    if nums is None:
+        nums = payload.get("payoutNumerators")
+    if isinstance(nums, list) and len(nums) == len(tokens):
+        try:
+            amounts = [int(value) for value in nums]
+        except (TypeError, ValueError):
+            return None
+        if any(value < 0 for value in amounts):
+            return None
+        denominator = sum(amounts)
+        if denominator <= 0:
+            return None
+        return {name: Decimal(value) / Decimal(denominator) for name, value in zip(names, amounts)}
+    flagged = [name for name, token in zip(names, tokens) if token.get("winner") is True]
+    if len(flagged) == 1:
+        winner = flagged[0]
+        return {name: D("1") if name == winner else D("0") for name in names}
+    return None
 
 
 def winner_from_payouts(payouts: list, outcomes: list[str]) -> str | None:
