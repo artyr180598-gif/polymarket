@@ -1,6 +1,6 @@
 # PolyBot
 
-Бумажный бот для Polymarket. По умолчанию он **копирует один кошелёк 1:1**:
+Бумажный бот для Polymarket. По умолчанию он **копирует выбранный кошелёк в ADAPTIVE** (с резервом 30% капитала); режим EXACT 1:1 доступен кнопкой в Telegram:
 [0x32ed…8ec3](https://polymarket.com/profile/0x32ed2e546b187ca15e2841edc82b22c713cf8ec3).
 Бот пытается повторять публичные сделки, MERGE, SPLIT и REDEEM на демо-счёте.
 Полнота и точность не гарантируются: данные появляются после исполнения,
@@ -19,10 +19,7 @@
 2. Первый успешный опрос — это точка отсчёта: старая история не копируется
    (`COPY_SEED_ON_START=true`). Дальше каждое новое событие ставится в очередь
    сразу, без искусственной задержки.
-3. Размер в режиме `exact` — ровно столько штук, сколько купил кошелёк, с шагом
-   0.01. Остаток меньше шага не переносится; событие меньше рыночного
-   минимума пропускается. `COPY_SIZE_MODE=scale` (штуки × `COPY_SCALE`) и `fixed`
-   (`COPY_SHARES`) остались как альтернативы.
+3. В режиме `adaptive` размер пропорционален отношению нашего PAPER-капитала к полному доступному капиталу целевого кошелька: оценочная стоимость позиций из Data API плюс свободный pUSD collateral из Polygon RPC. Для sizing-базы берётся 70% нашего капитала, коэффициент ограничен сверху 1.0; отдельная проверка не разрешает BUY/SPLIT опустить свободный PAPER cash ниже 30% текущего equity. Если Data API или RPC не дают свежую оценку, новые события не исполняются до успешного обновления коэффициента. `POLYGON_RPC_URL` можно заменить на собственный надёжный Polygon RPC. В режиме `exact` копируется точное количество исходных акций; если средств, ликвидности или инвентаря не хватает, событие пропускается.
 4. Покупка идёт тейкером по стакану CLOB, но не дороже
    `цена кошелька + COPY_MAX_SLIP`. В режиме `exact` сделка исполняется только
    при наличии ликвидности на весь объём: нехватка глубины, денег или лимита
@@ -45,7 +42,7 @@
 
 ### Банк
 
-`BANKROLL_USD` по умолчанию 2750. Новая база стартует ровно с этой суммой, а
+`BANKROLL_USD` по умолчанию 1500. Новая база стартует ровно с этой суммой, а
 уже созданная база хранит свою стартовую сумму — менять переменную на лету она
 не будет. Кошелёк держит несколько окон одновременно, поэтому при 1:1 банк
 должен покрывать все; если строки получают `SKIPPED / not enough cash`,
@@ -84,17 +81,19 @@
 
 ```
 TRADING_MODE=paper          # paper | live, copy_wallet всегда paper
-BANKROLL_USD=2750           # стартовый бумажный банк
+BANKROLL_USD=1500           # стартовый бумажный банк
 STRATEGY=copy_wallet        # copy_wallet | maker_ladder
 COPY_WALLET=0x32ed2e546b187ca15e2841edc82b22c713cf8ec3
-COPY_SIZE_MODE=exact        # exact (1:1) | scale | fixed
+COPY_SIZE_MODE=adaptive    # adaptive (30% reserve) | exact (1:1)
 COPY_SCALE=0.07             # только для scale
+COPY_ADAPTIVE_UTILIZATION=0.70 # 70% капитала в базе масштабирования; 30% резерв
+POLYGON_RPC_URL=https://polygon-bor-rpc.publicnode.com # чтение свободного pUSD баланса источника
 COPY_SLUG_PREFIXES=         # пусто = все рынки кошелька
 COPY_MAX_SLIP=0.03
 COPY_POLL_S=0.5
 COPY_ACTIVITY_POLL_S=0.5
 COPY_SEED_ON_START=true
-COPY_IMPORT_POSITIONS=false # одноразовый снимок открытых позиций на новом PAPER-счёте
+COPY_IMPORT_POSITIONS=true  # импорт открытых позиций на новом PAPER-профиле; требуется для SELL/REDEEM
 COPY_FEED_STALE_S=30       # Telegram-оповещение о молчащей ленте
 PAPER_RESET_ID=            # новый уникальный ID для одноразового сброса paper
 COPY_LATE_GRACE_S=5         # сделки последних секунд окна
@@ -107,7 +106,9 @@ TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ```
 
-Другие кошельки: `COPY_WALLET=<адрес>`. Сузить рынки:
+В Telegram нажми «Кошельки» → «Добавить кошелёк» и отправь публичный адрес (0x + 40 hex-символов). Каждый кошелёк получает отдельный SQLite-файл PAPER, собственные позиции, сделки и PnL; переключение возвращает к прежней истории. Приватные ключи/seed-фразы вводить нельзя.
+
+Другие кошельки можно также задать через `COPY_WALLET=<адрес>`. Сузить рынки:
 `COPY_SLUG_PREFIXES=btc-updown-5m,eth-updown`.
 
 `STRATEGY_PRESET=lockin` или `hybrid` больше не переключает логику: оба значения
@@ -123,7 +124,7 @@ Railway: Dockerfile, healthcheck `/api/health`, том на `/data`, регио�
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m unittest discover -s tests   # 142 теста, сеть не нужна
+python -m unittest discover -s tests   # локальные unit-тесты, сеть не нужна
 python main.py
 ```
 

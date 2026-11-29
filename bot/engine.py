@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 import aiohttp
 
-from .accounting import D, Portfolio, floor_to_step, usdc
+from .accounting import D, Portfolio, floor_to_step, shares_q, usdc
 from .books import maker_buy_rows, parse_levels, touch
 from .config import BotConfig
 from .copy_wallet import (
@@ -46,6 +46,7 @@ from .copy_wallet import (
 from .execution import Fill, LiveBroker, PaperBroker, Resting
 from .fees import fallback_taker_fee_rate, fee_regime_label
 from .ledger import Ledger
+from .wallet_profiles import WalletProfileStore
 from .strategy import in_entry_window, plan_quotes
 
 log = logging.getLogger(__name__)
@@ -97,11 +98,17 @@ def _size_mode_text(cfg) -> str:
     mode = getattr(cfg, "copy_size_mode", "exact")
     if mode == "fixed":
         return f"фиксированный размер {cfg.copy_shares:g} шар"
+    if mode == "adaptive":
+        utilization = float(getattr(cfg, "copy_adaptive_utilization", 0.70)) * 100
+        return (
+            "адаптивный размер = размер кошелька × "
+            f"({utilization:g}% нашего капитала / позиции + свободный pUSD кошелька), максимум 1:1"
+        )
     if mode == "scale":
         if getattr(cfg, "copy_scale_auto", False):
             return "размер = размер кошелька × (наш капитал / стоимость кошелька)"
         return f"размер = размер кошелька × {cfg.copy_scale:g}"
-    return "размер 1:1 по каждой сделке отдельно (шаг 0.01, остаток не переносится)"
+    return "размер 1:1 по каждой сделке отдельно (точность до 0.000001 акции, без переноса остатка)"
 
 
 def _scope_text(cfg) -> str:
@@ -304,6 +311,18 @@ class Window:
 class TradingEngine:
     def __init__(self, cfg: BotConfig) -> None:
         self.cfg = cfg
+        # Each public target address has an isolated PAPER SQLite ledger.
+        self.profile_store = WalletProfileStore(
+            cfg.db_path, cfg.copy_wallet, cfg.copy_size_mode, cfg.bankroll_usd
+        )
+        active_profile = self.profile_store.active()
+        if active_profile:
+            cfg.copy_wallet = str(active_profile["address"])
+            cfg.db_path = str(active_profile["db_path"])
+            cfg.copy_size_mode = str(active_profile["size_mode"])
+            cfg.bankroll_usd = float(active_profile["bankroll_usd"])
+            if cfg.copy_size_mode == "adaptive":
+                cfg.copy_scale_auto = True
         # Only a requested destructive reset locks during construction;
         # ordinary test/replay engines acquire the lifetime lock in start().
         self.ledger = Ledger(cfg.db_path, acquire_process_lock=bool(cfg.paper_reset_id))
@@ -412,6 +431,7 @@ class TradingEngine:
         self._last_copy_persist = 0.0
         self._last_pending_persist = 0.0
         self._copy_scale_retry_at = 0.0
+        self._copy_scale_updated_at = 0.0
         self._feed_endpoint: dict[str, str] = {}
         self._live_prices: dict[str, Decimal] = {}
         self._live_left: dict[str, Decimal] = {}
@@ -457,6 +477,138 @@ class TradingEngine:
 
     def set_notifier(self, fn: Notify) -> None:
         self._notify = fn
+
+    def list_copy_wallets(self) -> list[dict[str, Any]]:
+        return self.profile_store.list_profiles()
+
+    def add_copy_wallet(self, address: str) -> dict[str, Any]:
+        if not is_valid_wallet_address(address):
+            raise ValueError("Неверный адрес. Вставь публичный адрес 0x и 40 шестнадцатеричных символов.")
+        return self.profile_store.ensure(
+            address, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+        )
+
+    def set_copy_size_mode(self, mode: str) -> int:
+        if mode not in ("adaptive", "exact"):
+            raise ValueError("Доступны режимы ADAPTIVE и EXACT.")
+        self.cfg.copy_size_mode = mode
+        self.cfg.copy_scale_auto = mode == "adaptive"
+        self._copy_scale_value = None
+        self._copy_scale_updated_at = 0.0
+        self._copy_scale_retry_at = 0.0
+        self.profile_store.set_mode(self.cfg.copy_wallet, mode)
+        open_positions = sum(
+            1 for book in self.portfolio.markets.values()
+            for lot in book.outcomes.values() if lot.shares > 0
+        )
+        self._note(
+            "INFO",
+            "Режим размера сделок: " + ("ADAPTIVE (с резервом 30%)" if mode == "adaptive" else "EXACT (строго 1:1)"),
+            notify=False,
+        )
+        return open_positions
+
+    async def switch_copy_wallet(self, address: str) -> dict[str, Any]:
+        """Switch wallet by reopening its isolated PAPER ledger."""
+        address = str(address or "").strip().lower()
+        if not is_valid_wallet_address(address):
+            raise ValueError("Неверный адрес кошелька.")
+        if self.cfg.strategy != "copy_wallet" or self.mode != "paper":
+            raise RuntimeError("Переключение доступно только в PAPER copy-wallet.")
+        current = self.cfg.copy_wallet.lower()
+        profile = self.profile_store.ensure(
+            address, self.cfg.copy_size_mode, self.cfg.bankroll_usd
+        )
+        if address == current:
+            return {"changed": False, "profile": profile}
+
+        was_running = self.running
+        notifier = self._notify
+        old_db_path = self.cfg.db_path
+        old_mode = self.cfg.copy_size_mode
+        old_bankroll = self.cfg.bankroll_usd
+        old_scale_auto = self.cfg.copy_scale_auto
+        await self.stop()
+        # The profile registry is separate from the per-wallet trading ledger.
+        # Close its SQLite handle before the replacement engine opens the same
+        # registry; this avoids accumulating one connection per wallet switch.
+        try:
+            self.profile_store.close()
+        except Exception:  # noqa: BLE001
+            log.debug("profile registry was already closed", exc_info=True)
+
+        registry = WalletProfileStore(
+            old_db_path, current, old_mode, old_bankroll
+        )
+        registry.set_active(address)
+        registry.close()
+        self.cfg.copy_wallet = address
+        self.cfg.db_path = str(profile["db_path"])
+        self.cfg.copy_size_mode = str(profile["size_mode"])
+        self.cfg.bankroll_usd = float(profile["bankroll_usd"])
+        self.cfg.copy_scale_auto = (
+            True if self.cfg.copy_size_mode == "adaptive"
+            else False if self.cfg.copy_size_mode == "exact"
+            else old_scale_auto
+        )
+
+        try:
+            replacement = TradingEngine(self.cfg)
+        except Exception:
+            self.cfg.copy_wallet = current
+            self.cfg.db_path = old_db_path
+            self.cfg.copy_size_mode = old_mode
+            self.cfg.bankroll_usd = old_bankroll
+            self.cfg.copy_scale_auto = old_scale_auto
+            registry = WalletProfileStore(old_db_path, current, old_mode, old_bankroll)
+            registry.set_active(current)
+            registry.close()
+            fallback = TradingEngine(self.cfg)
+            self.__dict__.clear()
+            self.__dict__.update(fallback.__dict__)
+            if notifier is not None:
+                self.set_notifier(notifier)
+            if was_running:
+                await self.start()
+                if not self.manual_pause:
+                    self.resume()
+            raise
+        self.__dict__.clear()
+        self.__dict__.update(replacement.__dict__)
+        if notifier is not None:
+            self.set_notifier(notifier)
+        try:
+            if was_running:
+                await self.start()
+                # Resume only when this profile itself is not manually paused.
+                if not self.manual_pause:
+                    self.resume()
+        except Exception:
+            # Do not leave Telegram pointing at a half-started profile. Restore
+            # the previous profile and reopen its ledger before returning error.
+            try:
+                await self.stop()
+            except Exception:
+                pass
+            self.cfg.copy_wallet = current
+            self.cfg.db_path = old_db_path
+            self.cfg.copy_size_mode = old_mode
+            self.cfg.bankroll_usd = old_bankroll
+            self.cfg.copy_scale_auto = old_scale_auto
+            registry = WalletProfileStore(old_db_path, current, old_mode, old_bankroll)
+            registry.set_active(current)
+            registry.close()
+            fallback = TradingEngine(self.cfg)
+            self.__dict__.clear()
+            self.__dict__.update(fallback.__dict__)
+            if notifier is not None:
+                self.set_notifier(notifier)
+            if was_running:
+                await self.start()
+                if not self.manual_pause:
+                    self.resume()
+            raise
+        return {"changed": True, "profile": profile}
 
     def _note(self, level: str, msg: str, notify: bool = False) -> None:
         line = f"{time.strftime('%H:%M:%S')} | {msg}"
@@ -518,6 +670,11 @@ class TradingEngine:
             "cached": cached,
             "entry_fallback": fallback,
         }
+
+    def _valuation_complete(self) -> bool:
+        """Only fresh best-bid marks are valid for aggregate equity/PnL."""
+        coverage = self._mark_coverage()
+        return coverage["fresh"] == coverage["positions"]
 
     def _persist(self, *, copy: bool = True) -> None:
         """Save the portfolio. Copy history is saved on its own slower cadence.
@@ -716,6 +873,10 @@ class TradingEngine:
             await self._session.close()
             self._session = None
         self.ledger.close()
+        try:
+            self.profile_store.close()
+        except Exception:
+            pass
 
     def pause(self) -> None:
         self.manual_pause = True
@@ -1235,12 +1396,12 @@ class TradingEngine:
             # A 1:1 copier must not stop because the demo account had a bad
             # day; cash on hand is still enforced per event. The day baseline
             # is still rolled so the panel resets at midnight UTC.
-            if self._mark_coverage()["entry_fallback"] == 0:
+            if self._valuation_complete():
                 self.portfolio.roll_day(self.portfolio.equity(self.marks))
             self.halt_reason = ""
             return
         equity = self.portfolio.equity(self.marks)
-        if self._mark_coverage()["entry_fallback"] == 0:
+        if self._valuation_complete():
             self.portfolio.roll_day(equity)
         reason = ""
         if self.portfolio.day_pnl(equity) <= -D(str(self.cfg.max_daily_loss_usd)):
@@ -1645,7 +1806,7 @@ class TradingEngine:
         if scale is None:
             # Auto-scale depends on a public portfolio-value request. A
             # transient failure must not consume the event.
-            if self.cfg.copy_scale_auto and self.cfg.copy_size_mode == "scale":
+            if self.cfg.copy_scale_auto and self.cfg.copy_size_mode in ("scale", "adaptive"):
                 return
             await self._skip_copy(job, "scale unknown", now)
             return
@@ -1919,13 +2080,13 @@ class TradingEngine:
             desired = usdc(D(str(self.cfg.copy_shares)))
             carry = _ZERO
         elif mode == "exact":
-            desired = usdc(job.wallet_size)
+            desired = shares_q(D(job.wallet_size))
             carry = _ZERO
         else:
             desired, carry = scale_size(
                 job.wallet_size, scale, _ZERO, D(str(self.cfg.min_merge_shares)),
             )
-        if desired < D("0.01"):
+        if desired <= 0 or (mode != "exact" and desired < D("0.01")):
             await self._record_copy(
                 job, now, scale, status="SKIPPED", reason="below minimum",
                 scaled=job.wallet_size * scale, carry=carry,
@@ -1942,11 +2103,7 @@ class TradingEngine:
             # outcomes before changing cash or inventory.
             lots = [lot for lot in (book.outcomes.values() if book else []) if lot.shares > 0]
             if self.cfg.copy_size_mode == "exact":
-                enough = (
-                    len(lots) == 2
-                    and desired >= D(str(self.cfg.min_merge_shares))
-                    and all(lot.shares >= desired for lot in lots)
-                )
+                enough = len(lots) == 2 and all(lot.shares >= desired for lot in lots)
                 if not enough:
                     await self._record_copy(
                         job, now, scale, status="SKIPPED",
@@ -2032,7 +2189,7 @@ class TradingEngine:
             return
         desired = job.wallet_size * scale
         if self.cfg.copy_size_mode == "exact":
-            desired = floor_to_step(job.wallet_size, D("0.01"))
+            desired = shares_q(D(job.wallet_size))
         elif self.cfg.copy_size_mode == "fixed":
             desired = floor_to_step(D(str(self.cfg.copy_shares)), D("0.01"))
         book = self.portfolio.markets.get(job.slug)
@@ -2059,7 +2216,7 @@ class TradingEngine:
             return
         if rate == 1:
             book.winner = job.outcome
-        if book.closed:
+        if book.closed and str(book.winner or "").strip():
             if window is not None:
                 window.resolved = True
                 window.reported = True
@@ -2073,6 +2230,8 @@ class TradingEngine:
                 "winner": book.winner, "pnl": str(book.realized), "payout": str(usdc(previous_payout + qty * rate)),
             }
         else:
+            # Burning the last losing token does not reveal the market winner.
+            # Leave the window unresolved until an official CLOB/Gamma result arrives.
             detail_resolution = None
         partial = qty + Decimal("0.000001") < desired
         self.copy.bump("redeemed")
@@ -2101,9 +2260,10 @@ class TradingEngine:
         elif mode == "exact":
             # Exact mode is per source event. Never combine the remainder of
             # one wallet fill with a later fill: doing so overstates the later
-            # event and breaks source-to-copy attribution. Sub-minimum fills
-            # are explicitly skipped; only the 0.01 share precision is floored.
-            desired = floor_to_step(D(job.wallet_size), D("0.01"))
+            # event and breaks source-to-copy attribution. Preserve the full
+            # six-decimal share quantity; the market's own minimum order size
+            # is still enforced independently below.
+            desired = shares_q(D(job.wallet_size))
             carry = _ZERO
             self.copy.set_carry(key, _ZERO)
             if desired < min_shares:
@@ -2149,6 +2309,15 @@ class TradingEngine:
             return self.halt_reason
         if cash_spend > self.portfolio.cash + Decimal("0.0000005"):
             return "not enough cash"
+        if (
+            self.cfg.strategy == "copy_wallet"
+            and self.cfg.copy_size_mode == "adaptive"
+            and added_cost > 0
+        ):
+            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
+            reserve = self.portfolio.equity(self.marks) * (D("1") - utilization)
+            if self.portfolio.cash - cash_spend < reserve - Decimal("0.0000005"):
+                return "adaptive cash reserve"
         book = self.portfolio.markets.get(slug)
         spent = book.cost_basis() if book else _ZERO
         if self.cfg.strategy == "copy_wallet":
@@ -2169,10 +2338,10 @@ class TradingEngine:
             return
         if job.kind == "REDEEM":
             if job.payout_known and job.wallet_size > 0 and 0 <= job.payout <= job.wallet_size:
-                shadow_scale = scale if self.cfg.copy_size_mode == "scale" and scale is not None else D("1")
+                shadow_scale = scale if self.cfg.copy_size_mode in ("scale", "adaptive") and scale is not None else D("1")
                 self.copy.shadow.sell(job.slug, job.outcome, job.wallet_size * shadow_scale, job.payout / job.wallet_size)
         else:
-            if self.cfg.copy_size_mode != "scale":
+            if self.cfg.copy_size_mode not in ("scale", "adaptive"):
                 shadow_scale = D("1")
             elif scale is not None:
                 shadow_scale = scale
@@ -2273,26 +2442,119 @@ class TradingEngine:
         if not self.cfg.copy_scale_auto:
             raw = self.cfg.copy_scale if self.cfg.copy_scale is not None else 0.07
             return D(str(raw))
+        # Never derive an automatic copy ratio from entry-price fallbacks or
+        # stale bids: that can oversize every subsequent copied event.
+        if not self._valuation_complete():
+            self._note_once(
+                "copy-scale-valuation", "ERROR",
+                "Автомасштабирование приостановлено: нет свежей оценки всех открытых позиций.",
+                30,
+            )
+            return None
         day = time.strftime("%Y-%m-%d", time.gmtime(now))
         cached = getattr(self, "_copy_scale_value", None)
-        if cached is not None and getattr(self, "_copy_scale_day", "") == day:
+        updated_at = float(getattr(self, "_copy_scale_updated_at", 0.0) or 0.0)
+        # Revalue at most every five minutes: this tracks changing capital
+        # without adding a wallet-value HTTP request to every copied event.
+        # Once the ratio expires, a failed refresh pauses sizing instead of
+        # reusing a stale capital ratio.
+        if (
+            cached is not None
+            and getattr(self, "_copy_scale_day", "") == day
+            and now >= updated_at
+            and now - updated_at < 300.0
+        ):
             return cached
-        if cached is None and time.monotonic() < self._copy_scale_retry_at:
+        if time.monotonic() < self._copy_scale_retry_at:
             return None
         value = await self._wallet_portfolio_value()
         if value is None or value <= 0:
             self._copy_scale_retry_at = time.monotonic() + 30.0
-            return cached
+            # An expired ratio is not safe to reuse: wait for a fresh target
+            # wallet value rather than silently sizing with stale capital data.
+            return None
         self._copy_scale_retry_at = 0.0
         equity = self.portfolio.equity(self.marks)
-        scale = equity / value
+        if self.cfg.copy_size_mode == "adaptive":
+            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
+            # Reserve 30% of equity and cap the mirror at the target share size.
+            scale = min(D("1"), (equity * utilization) / value)
+        else:
+            scale = equity / value
         self._copy_scale_value = scale
         self._copy_scale_day = day
+        self._copy_scale_updated_at = now
         self._note(
             "INFO",
-            f"COPY_SCALE={scale:.6f} = капитал ${equity} / кошелёк ${value}",
+            f"COPY_SCALE={scale:.6f} = капитал ${equity} × "
+            f"{self.cfg.copy_adaptive_utilization if self.cfg.copy_size_mode == 'adaptive' else 1.0} "
+            f"/ кошелёк ${value}",
         )
         return scale
+
+    @staticmethod
+    def _decode_erc20_balance(payload: dict) -> Decimal | None:
+        """Decode balanceOf() result for a six-decimal Polygon collateral token."""
+        raw = payload.get("result") if isinstance(payload, dict) else None
+        if not isinstance(raw, str) or not raw.startswith("0x"):
+            return None
+        try:
+            value = int(raw, 16)
+        except (TypeError, ValueError):
+            return None
+        if value < 0:
+            return None
+        return D(value) / D("1000000")
+
+    async def _wallet_collateral_balance(self) -> Decimal | None:
+        """Read free pUSD collateral held by the target proxy wallet on Polygon.
+
+        Polymarket's current CLOB collateral is the pUSD proxy token. The
+        Data API /v2/value endpoint reports marked positions, not free cash,
+        so both values are needed for a meaningful wallet-equity denominator.
+        """
+        if self._session is None or not self.cfg.copy_wallet:
+            return None
+        rpc_url = str(getattr(self.cfg, "polygon_rpc_url", "") or "").strip()
+        if not rpc_url:
+            return None
+        wallet = self.cfg.copy_wallet.lower()
+        if not is_valid_wallet_address(wallet):
+            return None
+        # ERC-20 balanceOf(address) selector followed by a 32-byte address.
+        call_data = "0x70a08231" + wallet[2:].rjust(64, "0")
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "eth_call",
+            "params": [
+                {
+                    "to": "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB",
+                    "data": call_data,
+                },
+                "latest",
+            ],
+        }
+        try:
+            async with self._session.post(rpc_url, json=request) as response:
+                if response.status != 200:
+                    self._note_once(
+                        "wallet-collateral-status", "ERROR",
+                        f"Баланс pUSD кошелька: Polygon RPC HTTP {response.status}", 60,
+                    )
+                    return None
+                payload = await response.json(content_type=None)
+        except Exception as exc:  # noqa: BLE001
+            self._note_once("wallet-collateral-net", "ERROR", f"Баланс pUSD кошелька: {exc}", 60)
+            return None
+        balance = self._decode_erc20_balance(payload)
+        if balance is None:
+            self._note_once(
+                "wallet-collateral-decode", "ERROR",
+                "Не удалось прочитать pUSD-баланс кошелька; ADAPTIVE остановлен до корректной оценки.",
+                60,
+            )
+        return balance
 
     async def _wallet_portfolio_value(self) -> Decimal | None:
         if self._session is None or not self.cfg.copy_wallet:
@@ -2303,18 +2565,27 @@ class TradingEngine:
                 params={"user": self.cfg.copy_wallet, "_": str(int(time.time() * 1000))},
             ) as response:
                 if response.status != 200:
-                    self._note_once("value-status", "ERROR", f"Стоимость кошелька HTTP {response.status}", 60)
+                    self._note_once("value-status", "ERROR", f"Стоимость позиций кошелька HTTP {response.status}", 60)
                     return None
                 payload = await response.json(content_type=None)
         except Exception as exc:  # noqa: BLE001
-            self._note_once("value-net", "ERROR", f"Стоимость кошелька: {exc}", 60)
+            self._note_once("value-net", "ERROR", f"Стоимость позиций кошелька: {exc}", 60)
             return None
         data = payload.get("data") if isinstance(payload, dict) else None
         raw = data.get("value") if isinstance(data, dict) else None
         try:
-            return D(raw)
+            position_value = D(raw)
         except (TypeError, ValueError, ArithmeticError):
             return None
+        if not position_value.is_finite() or position_value < 0:
+            return None
+        collateral = await self._wallet_collateral_balance()
+        if collateral is None:
+            # Do not silently use position-only value as total wallet equity:
+            # that would oversize copies when the source wallet has free cash.
+            return None
+        total = position_value + collateral
+        return total if total > 0 else None
 
     async def _wallet_api_page(self, url: str, params: dict, label: str) -> Any | None:
         """Fetch one Data API page with bounded retry and Retry-After support."""
@@ -2607,6 +2878,20 @@ class TradingEngine:
         rows = await self._fetch_wallet_positions()
         if rows is None:
             return False
+        position_scale = D("1")
+        if rows and self.cfg.copy_size_mode in ("scale", "adaptive"):
+            # Seed holdings at the same ratio used for subsequent wallet events.
+            # Otherwise an adaptive copier would import a full-size wallet book
+            # and later attempt to close only a fraction of those positions.
+            scale = await self._copy_scale(time.time())
+            if scale is None or scale <= 0:
+                self._note_once(
+                    "positions-import-scale", "ERROR",
+                    "Импорт позиций остановлен: не удалось определить безопасный коэффициент размера.",
+                    60,
+                )
+                return False
+            position_scale = scale
         imported = 0
         redeemable_count = 0
         total_value = _ZERO
@@ -2629,6 +2914,10 @@ class TradingEngine:
                     raise ValueError("position quantity/value is invalid")
                 if not slug or not condition_id or not outcome:
                     raise ValueError("position identity is incomplete")
+                shares = shares_q(shares * position_scale)
+                value = usdc(value * position_scale)
+                if shares <= 0:
+                    raise ValueError("position quantity is below six-decimal precision after scaling")
                 try:
                     last_event_at = float(row.get("last_event_at") or 0.0)
                 except (TypeError, ValueError):
@@ -2702,6 +2991,8 @@ class TradingEngine:
             "redeemed_value_usdc": str(usdc(redeemed_value)),
             "imported_at": time.time(),
             "basis": "current_value_at_snapshot; pre-snapshot PnL excluded",
+            "size_mode": self.cfg.copy_size_mode,
+            "size_scale": str(position_scale),
             "watermark_basis": "per_position_last_event_at; snapshot_time_fallback",
             "watermark_fallback_positions": watermark_fallback_positions,
         }
@@ -2756,6 +3047,7 @@ class TradingEngine:
 
     def copies_report(self, since: float | None = None, limit: int | None = None) -> dict:
         rows = self.ledger.copies(self.mode, since=since, limit=limit)
+        valuation_complete = self._valuation_complete()
         windows = []
         slugs = set(self.copy.shadow.lots) | set(self.copy.shadow.realized)
         for slug in sorted(slugs):
@@ -2769,8 +3061,8 @@ class TradingEngine:
                     our += lot.shares * mark - lot.cost - lot.fees
             windows.append({
                 "slug": slug,
-                "shadow_pnl": str(self.copy.shadow.window_pnl(slug, self.marks)),
-                "our_pnl": str(usdc(our)),
+                "shadow_pnl": str(self.copy.shadow.window_pnl(slug, self.marks)) if valuation_complete else None,
+                "our_pnl": str(usdc(our)) if valuation_complete else None,
             })
         for row in rows:
             row["wallet_tx"] = row.get("tx") or ""
@@ -2781,7 +3073,8 @@ class TradingEngine:
             "scale_mode": (
                 "exact" if self.cfg.copy_size_mode == "exact"
                 else ("fixed" if self.cfg.copy_size_mode == "fixed"
-                      else ("auto" if self.cfg.copy_scale_auto else "fixed_scale"))
+                      else ("adaptive" if self.cfg.copy_size_mode == "adaptive"
+                            else ("auto" if self.cfg.copy_scale_auto else "fixed_scale")) )
             ),
             "size_mode": self.cfg.copy_size_mode,
             "slip": str(self.cfg.copy_max_slip),
@@ -2795,9 +3088,10 @@ class TradingEngine:
             "last_lag_s": round(self._copy_last_lag, 3),
             "last_detection_lag_s": round(self._copy_detection_lag, 3),
             "last_execution_lag_s": round(self._copy_execution_lag, 3),
-            "shadow_pnl": str(self.copy.shadow.cumulative(self.marks)),
+            "shadow_pnl": str(self.copy.shadow.cumulative(self.marks)) if valuation_complete else None,
             "shadow_basis": "since_tracking_started",
-            "our_pnl": str(usdc(self.portfolio.equity(self.marks) - self.portfolio.initial_cash)),
+            "our_pnl": str(usdc(self.portfolio.equity(self.marks) - self.portfolio.initial_cash)) if valuation_complete else None,
+            "valuation_complete": valuation_complete,
             "windows": windows,
             "copies": rows,
         }
@@ -3305,7 +3599,19 @@ class TradingEngine:
         if book is None or book.open_shares() <= 0:
             window.resolved = True
             self.portfolio.close_if_finished(window.slug, ended=True)
-            self._report_if_closed(window)
+            if book is not None:
+                redeemed_payout = sum(
+                    (D(size) * D(price) for size, price in
+                     self.ledger.copied_redemptions(self.mode, window.slug)),
+                    _ZERO,
+                )
+                # Replace a provisional MERGE row with the verified market winner.
+                self.ledger.record_resolution(
+                    mode=self.mode, slug=window.slug, condition_id=window.condition_id,
+                    asset=window.asset, timeframe=window.timeframe, winner=winner,
+                    pnl=book.realized, payout=str(usdc(redeemed_payout)), overwrite=True,
+                )
+                window.reported = True
             return
         gas = self._gas()
         if self.mode == "live" and self.live.ready:
@@ -3429,7 +3735,7 @@ class TradingEngine:
                 # An entry-price fallback is not a market valuation. Do not
                 # write it into the equity history or it will corrupt future
                 # daily/weekly baselines and performance charts.
-                if self._mark_coverage()["entry_fallback"] == 0:
+                if self._valuation_complete():
                     equity = self.portfolio.equity(self.marks)
                     self.ledger.record_equity(
                         mode=self.mode, equity=str(equity), cash=str(self.portfolio.cash),
@@ -3522,10 +3828,10 @@ class TradingEngine:
                     "mark_source": mark_source,
                     "mark_age_s": round(mark_age_s, 1) if mark_age_s is not None else None,
                     "value": str(value),
-                    "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source != "entry_fallback" else None,
+                    "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source == "best_bid" else None,
                 })
         mark_coverage = self._mark_coverage()
-        valuation_complete = mark_coverage["entry_fallback"] == 0
+        valuation_complete = self._valuation_complete()
         if valuation_complete:
             self.portfolio.roll_day(equity)
         now = time.time()
@@ -3619,7 +3925,7 @@ class TradingEngine:
                 else None
             ),
             "copies": self.ledger.copies(self.mode, limit=40) if self.cfg.strategy == "copy_wallet" else [],
-            "equity": str(equity),
+            "equity": str(equity) if valuation_complete else None,
             "valuation_complete": valuation_complete,
             "cash": str(self.portfolio.cash),
             "reserved": str(self.portfolio.reserved),

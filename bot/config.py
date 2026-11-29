@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 
 ASSETS = ("BTC", "ETH", "SOL", "XRP", "DOGE", "BNB")
 TIMEFRAMES = ("5m", "15m", "1h", "4h", "1d")
-COPY_SIZE_MODES = ("exact", "scale", "fixed")
+COPY_SIZE_MODES = ("exact", "adaptive", "scale", "fixed")
 STRATEGIES = ("copy_wallet", "maker_ladder")
 
 
@@ -94,7 +94,7 @@ def _list(name: str, default: str) -> list[str]:
 class BotConfig:
     trading_mode: str = "paper"
     dry_run: bool = False
-    bankroll_usd: float = 2750.0
+    bankroll_usd: float = 1500.0
     strategy_preset: str = "mo_money"
     # copy_wallet mirrors the target account. maker_ladder is the old bot.
     strategy: str = "copy_wallet"
@@ -108,12 +108,16 @@ class BotConfig:
     copy_shares: float = 10.0
     # 0 = no limit. Positive values cap copied events per window.
     copy_max_per_window: int = 0
-    # exact = same share count as the wallet (1:1), scale = wallet × COPY_SCALE,
-    # fixed = COPY_SHARES per event. See docs/STRATEGY_ANALYSIS.md.
-    copy_size_mode: str = "exact"
+    # exact = 1:1; adaptive uses a configurable fraction of our equity;
+    # scale = wallet × fixed/auto scale; fixed = COPY_SHARES per event.
+    copy_size_mode: str = "adaptive"
     # 0.07 unless COPY_SCALE is a number. COPY_SCALE=auto uses equity / value.
     copy_scale: float = 0.07
     copy_scale_auto: bool = False
+    # Adaptive mode uses at most 70% of our equity as the sizing basis; the rest is a safety reserve.
+    copy_adaptive_utilization: float = 0.70
+    # Public Polygon JSON-RPC endpoint used to include the target wallet's free pUSD collateral in equity sizing.
+    polygon_rpc_url: str = "https://polygon-bor-rpc.publicnode.com"
     # Legacy setting; wallet-copy fills are no longer artificially delayed.
     copy_delay_s: float = 0.0
     copy_max_slip: float = 0.03
@@ -187,6 +191,12 @@ class BotConfig:
     telegram_chat_id: str = ""
     db_path: str = "data/polybot.db"
 
+    def __post_init__(self) -> None:
+        # Keep adaptive semantics consistent for direct BotConfig construction
+        # as well as environment-based production configuration.
+        if self.copy_size_mode == "adaptive":
+            self.copy_scale_auto = True
+
     @property
     def paper_reset_requested(self) -> bool:
         return self.paper_reset_once or bool(self.paper_reset_id)
@@ -231,18 +241,22 @@ class BotConfig:
         if not frames:
             frames = ["5m", "15m", "1h", "4h"]
         scale, scale_auto = _scale_setting("COPY_SCALE")
-        size_mode = os.getenv("COPY_SIZE_MODE", "exact").strip().lower() or "exact"
+        size_mode = os.getenv("COPY_SIZE_MODE", "adaptive").strip().lower() or "adaptive"
         if size_mode not in COPY_SIZE_MODES:
-            size_mode = "exact"
+            size_mode = "adaptive"
+        # ADAPTIVE is the default balance-ratio sizing mode.
+        # It derives its ratio from fresh PAPER equity and target-wallet value.
+        if size_mode == "adaptive":
+            scale_auto = True
         prefixes = [
             part.lower()
             for part in _list("COPY_SLUG_PREFIXES", "") + _list("COPY_MARKETS", "")
         ]
-        # The demo bank is $2750 unless the operator sets BANKROLL_USD. A
+        # The demo bank is $1500 unless the operator sets BANKROLL_USD. A
         # fresh copy account runs on exactly that balance; an existing ledger
         # keeps the initial cash it was created with, so this default never
         # rewrites a running account.
-        bankroll_default = "2750"
+        bankroll_default = "1500"
         return cls(
             trading_mode=mode,
             dry_run=_flag("DRY_RUN", "false"),
@@ -260,11 +274,13 @@ class BotConfig:
             copy_max_per_window=_int("COPY_MAX_PER_WINDOW", 0, 0),
             copy_size_mode=size_mode,
             copy_scale=scale,
-            copy_scale_auto=scale_auto,
+            copy_scale_auto=(True if size_mode == "adaptive" else scale_auto),
+            copy_adaptive_utilization=_float("COPY_ADAPTIVE_UTILIZATION", 0.70, 0.10, 1.0),
+            polygon_rpc_url=os.getenv("POLYGON_RPC_URL", "https://polygon-bor-rpc.publicnode.com").strip().rstrip("/"),
             copy_delay_s=_float("COPY_DELAY_S", 0.0, 0.0),
             copy_max_slip=_float("COPY_MAX_SLIP", 0.03, 0.0, 0.50),
             copy_exec_latency_ms=_int("COPY_EXEC_LATENCY_MS", 0, 0, 30000),
-            copy_import_positions=_flag("COPY_IMPORT_POSITIONS", "false"),
+            copy_import_positions=_flag("COPY_IMPORT_POSITIONS", "true"),
             copy_slug_prefixes=prefixes,
             copy_poll_s=_float("COPY_POLL_S", 0.5, 0.2, 10.0),
             copy_activity_poll_s=_float("COPY_ACTIVITY_POLL_S", 0.5, 0.2, 120.0),

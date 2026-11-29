@@ -10,6 +10,7 @@ import time
 import unittest
 import urllib.request
 from decimal import Decimal
+from unittest.mock import patch
 
 from bot.accounting import Portfolio
 from bot.config import BotConfig
@@ -66,6 +67,129 @@ def _buy(
         "condition_id": "cond",
         "type": "TRADE",
     }
+
+
+class AdaptiveConfigTests(unittest.TestCase):
+    def test_polygon_collateral_balance_decodes_six_decimal_pusd(self) -> None:
+        raw = hex(123_456_789)
+        self.assertEqual(
+            TradingEngine._decode_erc20_balance({"result": raw}),
+            Decimal("123.456789"),
+        )
+        self.assertIsNone(TradingEngine._decode_erc20_balance({"error": "rpc unavailable"}))
+        self.assertIsNone(TradingEngine._decode_erc20_balance({"result": "not-hex"}))
+
+    def test_adaptive_wallet_value_includes_positions_and_free_pusd(self) -> None:
+        class Response:
+            def __init__(self, payload):
+                self.status = 200
+                self.payload = payload
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def json(self, content_type=None):
+                return self.payload
+
+        class Session:
+            def get(self, *_args, **_kwargs):
+                return Response({"data": {"value": "123.45"}})
+
+            def post(self, *_args, **_kwargs):
+                return Response({"result": hex(456_000_000)})
+
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        engine._session = Session()  # type: ignore[assignment]
+        value = asyncio.run(engine._wallet_portfolio_value())
+        self.assertEqual(value, Decimal("579.45"))
+
+    def test_adaptive_wallet_value_fails_closed_when_rpc_balance_is_missing(self) -> None:
+        class Response:
+            def __init__(self, payload):
+                self.status = 200
+                self.payload = payload
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def json(self, content_type=None):
+                return self.payload
+
+        class Session:
+            def get(self, *_args, **_kwargs):
+                return Response({"data": {"value": "123.45"}})
+
+            def post(self, *_args, **_kwargs):
+                return Response({"error": {"message": "RPC unavailable"}})
+
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        engine._session = Session()  # type: ignore[assignment]
+        self.assertIsNone(asyncio.run(engine._wallet_portfolio_value()))
+
+    def test_adaptive_mode_forces_live_equity_ratio_even_with_numeric_copy_scale(self) -> None:
+        with patch.dict(os.environ, {"COPY_SIZE_MODE": "adaptive", "COPY_SCALE": "0.02"}):
+            cfg = BotConfig.from_env(env_file="/dev/null")
+        self.assertEqual(cfg.copy_size_mode, "adaptive")
+        self.assertTrue(cfg.copy_scale_auto)
+
+    def test_direct_adaptive_config_also_enables_automatic_ratio(self) -> None:
+        cfg = BotConfig(copy_size_mode="adaptive", copy_scale=0.02)
+        self.assertTrue(cfg.copy_scale_auto)
+
+
+class PositionImportTests(unittest.TestCase):
+    def test_adaptive_import_accepts_wallet_with_no_open_positions(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_import_positions=True, bankroll_usd=1500)
+        engine = TradingEngine(cfg)
+
+        async def no_positions():
+            return []
+
+        async def scale_must_not_be_requested(_now):
+            raise AssertionError("empty wallet snapshot must not require target value")
+
+        engine._fetch_wallet_positions = no_positions  # type: ignore[method-assign]
+        engine._copy_scale = scale_must_not_be_requested  # type: ignore[method-assign]
+        self.assertTrue(asyncio.run(engine._import_wallet_positions()))
+        self.assertTrue(engine.ledger.wallet_positions_imported("paper", cfg.copy_wallet))
+
+    def test_adaptive_position_import_scales_shares_and_opening_value(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_import_positions=True, bankroll_usd=1000)
+        engine = TradingEngine(cfg)
+        slug = "btc-updown-5m-1000000"
+
+        async def positions():
+            return [{
+                "slug": slug,
+                "condition_id": "condition-1",
+                "outcome": "Up",
+                "current_size": "100",
+                "current_value": "80",
+                "last_event_at": 1_000_100,
+                "redeemable": False,
+            }]
+
+        async def ratio(_now):
+            return Decimal("0.10")
+
+        engine._fetch_wallet_positions = positions  # type: ignore[method-assign]
+        engine._copy_scale = ratio  # type: ignore[method-assign]
+
+        imported = asyncio.run(engine._import_wallet_positions())
+
+        self.assertTrue(imported)
+        lot = engine.portfolio.markets[slug].lot("Up")
+        self.assertEqual(lot.shares, Decimal("10"))
+        self.assertEqual(lot.cost, Decimal("8"))
+        self.assertEqual(engine.portfolio.cash, Decimal("992"))
+        self.assertEqual(engine._copy_position_seed_at_by_slug[f"{slug}|Up"], 1_000_100)
+        self.assertTrue(engine.ledger.wallet_positions_imported("paper", cfg.copy_wallet))
 
 
 class WalletFilterTests(unittest.TestCase):
@@ -283,13 +407,145 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(carry, Decimal("0"))
         self.assertEqual(engine.copy.carry_of("tok-Up|BUY"), Decimal("0"))
 
-    def test_exact_mode_floors_only_to_centish_share_step(self) -> None:
+    def test_adaptive_mode_scales_source_quantity_and_exact_remains_selectable(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        job = engine.copy.observe(_buy("0xadaptive-size", size="50"), now=1_000_050, cfg=cfg)
+
+        desired, carry = engine._size_once(job, Decimal("0.10"), "tok-Up|BUY", Decimal("1"))
+
+        self.assertEqual(desired, Decimal("5.00"))
+        self.assertEqual(carry, Decimal("0.00"))
+        self.assertEqual(BotConfig().copy_size_mode, "adaptive")
+
+    def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
         engine = TradingEngine(cfg)
-        job = engine.copy.observe(_buy("0xfractional", size="3.579"), now=1_000_050, cfg=cfg)
-        desired, carry = engine._size_once(job, Decimal("1"), "tok-Up|BUY", Decimal("1"))
-        self.assertEqual(desired, Decimal("3.57"))
+        job = engine.copy.observe(_buy("0xfractional", size="5.084746"), now=1_000_050, cfg=cfg)
+        desired, carry = engine._size_once(job, Decimal("1"), "tok-Up|BUY", Decimal("5"))
+        self.assertEqual(desired, Decimal("5.084746"))
         self.assertEqual(carry, Decimal("0"))
+
+    def test_stale_marks_make_aggregate_valuation_unavailable(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("2"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        engine._set_mark(window.slug, "Up", Decimal("0.50"))
+        engine._clock = lambda: 1_000_082.0  # mark is now 31 seconds old
+
+        snapshot = engine.snapshot()
+
+        self.assertFalse(snapshot["valuation_complete"])
+        self.assertIsNone(snapshot["equity"])
+        self.assertIsNone(snapshot["unrealized"])
+        self.assertIsNone(snapshot["positions"][0]["unrealized"])
+        self.assertEqual(snapshot["mark_coverage"]["cached"], 1)
+
+    def test_auto_copy_scale_waits_for_fresh_portfolio_marks(self) -> None:
+        cfg = _cfg(copy_size_mode="scale", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=Decimal("2"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        engine._set_mark(window.slug, "Up", Decimal("0.50"))
+        engine._clock = lambda: 1_000_082.0
+        engine._copy_scale_value = Decimal("0.25")
+        engine._copy_scale_day = time.strftime("%Y-%m-%d", time.gmtime(1_000_082.0))
+
+        scale = asyncio.run(engine._copy_scale(1_000_082.0))
+
+        self.assertIsNone(scale)
+
+    def test_adaptive_scale_refreshes_after_five_minutes_within_same_day(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        now = 1_800_000_000.0
+        engine._copy_scale_value = Decimal("0.25")
+        engine._copy_scale_day = time.strftime("%Y-%m-%d", time.gmtime(now))
+        engine._copy_scale_updated_at = now - 301.0
+        calls = []
+
+        async def wallet_value():
+            calls.append(True)
+            return Decimal("500")
+
+        engine._wallet_portfolio_value = wallet_value  # type: ignore[method-assign]
+        scale = asyncio.run(engine._copy_scale(now))
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(scale, min(Decimal("1"), engine.portfolio.equity(engine.marks) * Decimal("0.70") / Decimal("500")))
+        self.assertEqual(engine._copy_scale_updated_at, now)
+
+    def test_adaptive_ratio_tracks_small_medium_and_large_bankrolls(self) -> None:
+        wallet_value = Decimal("10000")
+        now = 1_800_000_000.0
+        for bankroll in (500, 1500, 5000):
+            with self.subTest(bankroll=bankroll):
+                cfg = _cfg(
+                    bankroll_usd=bankroll,
+                    copy_size_mode="adaptive",
+                    copy_scale_auto=True,
+                )
+                engine = TradingEngine(cfg)
+
+                async def target_value():
+                    return wallet_value
+
+                engine._wallet_portfolio_value = target_value  # type: ignore[method-assign]
+                ratio = asyncio.run(engine._copy_scale(now))
+
+                expected = Decimal(str(bankroll)) * Decimal("0.70") / wallet_value
+                self.assertEqual(ratio, expected)
+                desired, carry = engine._size_once(
+                    engine.copy.observe(
+                        _buy(f"0xadaptive-{bankroll}", size="50"),
+                        now=1_000_050, cfg=cfg,
+                    ),
+                    ratio,
+                    "tok-Up|BUY",
+                    Decimal("1"),
+                )
+                self.assertEqual(desired, Decimal("50") * expected)
+                self.assertEqual(carry, Decimal("0"))
+
+    def test_adaptive_mode_enforces_a_real_thirty_percent_cash_reserve(self) -> None:
+        cfg = _cfg(
+            bankroll_usd=1000,
+            copy_size_mode="adaptive",
+            copy_adaptive_utilization=0.70,
+        )
+        engine = TradingEngine(cfg)
+        blocked = engine._copy_block_reason("market", Decimal("701"), Decimal("700"))
+        allowed = engine._copy_block_reason("market", Decimal("700"), Decimal("700"))
+        self.assertEqual(blocked, "adaptive cash reserve")
+        self.assertEqual(allowed, "")
+
+    def test_adaptive_ratio_fails_closed_and_rate_limits_failed_refresh(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive", copy_scale_auto=True)
+        engine = TradingEngine(cfg)
+        now = 1_800_000_000.0
+        engine._copy_scale_value = Decimal("0.25")
+        engine._copy_scale_day = time.strftime("%Y-%m-%d", time.gmtime(now))
+        engine._copy_scale_updated_at = now - 301.0
+        calls = []
+
+        async def unavailable():
+            calls.append(True)
+            return None
+
+        engine._wallet_portfolio_value = unavailable  # type: ignore[method-assign]
+        first = asyncio.run(engine._copy_scale(now))
+        second = asyncio.run(engine._copy_scale(now + 1.0))
+
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        self.assertEqual(len(calls), 1)
 
     def _window(self, engine: TradingEngine) -> Window:
         window = Window(
@@ -428,6 +684,29 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(engine.portfolio.cash, before_cash)
         self.assertFalse(engine.copy.was_applied(job.event_id))
 
+    def test_exact_merge_preserves_all_six_wallet_decimals(self) -> None:
+        cfg = _cfg(copy_size_mode="exact", min_merge_shares=1.0)
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        qty = Decimal("5.084746")
+        for outcome in ("Up", "Down"):
+            engine.portfolio.buy_fill(
+                slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+                outcome=outcome, shares=qty, price=Decimal("0.40"), fee=Decimal("0"),
+            )
+        row = {
+            "transaction_hash": "0xexact-precise-merge", "proxy_wallet": DEFAULT_WALLET,
+            "type": "MERGE", "slug": window.slug, "size": str(qty),
+            "timestamp": 1_000_100, "condition_id": window.condition_id,
+        }
+        job = engine.copy.observe(row, now=1_000_110, cfg=cfg)
+        asyncio.run(engine._execute_copy(job, 1_000_111))
+        recorded = engine.ledger.copies("paper")[0]
+        self.assertEqual(recorded["status"], "FILLED")
+        self.assertEqual(Decimal(recorded["our_size"]), qty)
+        self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
+        self.assertTrue(engine.copy.was_applied(job.event_id))
+
     def test_exact_merge_uses_the_full_wallet_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact", min_merge_shares=0.1)
         engine = TradingEngine(cfg)
@@ -470,6 +749,43 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual(engine._held_shares(window.slug, "Up"), Decimal("9.99"))
         self.assertEqual(engine.portfolio.cash, before_cash)
         self.assertFalse(engine.copy.was_applied(job.event_id))
+
+    def test_losing_redeem_does_not_record_an_unknown_winner(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Down", shares=Decimal("10"), price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        row = _buy("0xlosing-redeem-no-winner", outcome="Down", size="10")
+        row.update({"type": "REDEEM", "usdc_size": "0", "condition_id": window.condition_id})
+        job = engine.copy.observe(row, now=1_000_050, cfg=cfg)
+
+        asyncio.run(engine._execute_copy(job, 1_000_051))
+
+        self.assertTrue(job.done)
+        self.assertEqual(engine.ledger.recent_resolutions("paper"), [])
+        self.assertFalse(window.resolved)
+
+    def test_exact_redeem_preserves_all_six_wallet_decimals(self) -> None:
+        cfg = _cfg(copy_size_mode="exact")
+        engine = TradingEngine(cfg)
+        window = self._window(engine)
+        qty = Decimal("5.084746")
+        engine.portfolio.buy_fill(
+            slug=window.slug, condition_id=window.condition_id, asset="BTC", timeframe="5m",
+            outcome="Up", shares=qty, price=Decimal("0.40"), fee=Decimal("0"),
+        )
+        row = _buy("0xexact-precise-redeem", outcome="Up", size=str(qty))
+        row.update({"type": "REDEEM", "usdc_size": str(qty), "condition_id": window.condition_id})
+        job = engine.copy.observe(row, now=1_000_050, cfg=cfg)
+        asyncio.run(engine._execute_copy(job, 1_000_051))
+        recorded = engine.ledger.copies("paper")[0]
+        self.assertEqual(recorded["status"], "FILLED")
+        self.assertEqual(Decimal(recorded["our_size"]), qty)
+        self.assertEqual(engine.portfolio.markets[window.slug].open_shares(), Decimal("0"))
+        self.assertTrue(engine.copy.was_applied(job.event_id))
 
     def test_exact_redeem_burns_the_full_wallet_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")

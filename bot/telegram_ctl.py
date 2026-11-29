@@ -19,9 +19,24 @@ def _kb_main() -> dict:
         [{"text": "Обзор", "callback_data": "status"}, {"text": "Прибыль", "callback_data": "pnl"}],
         [{"text": "Позиции", "callback_data": "positions"}, {"text": "Сделки", "callback_data": "fills"}],
         [{"text": "Рынки", "callback_data": "markets"}, {"text": "Стратегия", "callback_data": "strategy"}],
+        [{"text": "Кошельки", "callback_data": "wallets"}],
+        [{"text": "ADAPTIVE", "callback_data": "mode_adaptive"}, {"text": "EXACT 1:1", "callback_data": "mode_exact"}],
         [{"text": "Старт", "callback_data": "resume"}, {"text": "Пауза", "callback_data": "pause"}, {"text": "Стоп", "callback_data": "kill"}],
         [{"text": "Ошибки", "callback_data": "errors"}, {"text": "Помощь", "callback_data": "help"}],
     ]}
+
+
+def _kb_wallets(profiles: list[dict], active: str) -> dict:
+    rows = []
+    for profile in profiles[:20]:
+        address = str(profile.get("address") or "").lower()
+        short = address[:8] + "…" + address[-6:]
+        prefix = "✓ " if address == active.lower() else ""
+        mode = str(profile.get("size_mode") or "adaptive").upper()
+        rows.append([{"text": f"{prefix}{short} · {mode}", "callback_data": "wallet:" + address}])
+    rows.append([{"text": "➕ Добавить кошелёк", "callback_data": "wallet_add"}])
+    rows.append([{"text": "Назад", "callback_data": "status"}])
+    return {"inline_keyboard": rows}
 
 
 def _kb_kill() -> dict:
@@ -52,6 +67,7 @@ class TelegramController:
         self._session: aiohttp.ClientSession | None = None
         self._out: asyncio.Queue = asyncio.Queue()
         self._send_task: asyncio.Task | None = None
+        self._awaiting_wallet = False
 
     @property
     def _base(self) -> str:
@@ -174,7 +190,7 @@ class TelegramController:
             lines += [
                 "",
                 f"Копия кошелька: {str(copy.get('target_wallet') or '')[:10]}…",
-                f"Размер: {copy.get('size_mode')} · опрос {copy.get('poll_s')} с",
+                f"Размер: {str(copy.get('size_mode') or '').upper()} · опрос {copy.get('poll_s')} с",
                 f"Скопировано: {counters.get('filled', 0)}"
                 f" · частично {counters.get('partial', 0)}"
                 f" · пропущено {counters.get('skipped', 0)}",
@@ -300,14 +316,42 @@ class TelegramController:
             "Сделки — последние исполнения",
             "Рынки — итог по активу и длине окна",
             "Стратегия — правила и лимиты",
+            "Кошельки — добавить адрес, переключиться и вернуться к истории каждого кошелька",
+            "ADAPTIVE — размер рассчитывается по нашему капиталу и полному балансу кошелька (позиции + свободный pUSD); 30% оставляется в резерве. Если RPC не даёт свежий баланс, новые копии приостанавливаются.",
+            "EXACT — строгое копирование количества акций 1:1; если не хватает средств, сделка пропускается",
             "Пауза — не ставить новые заявки",
             "Стоп — снять заявки и слить пары в доллары",
             "",
-            "Команды: /status /pnl /positions /fills /pause /resume /kill",
+            "Команды: /status /pnl /positions /fills /wallets /addwallet 0x… /pause /resume /kill",
         ])
 
     async def _handle(self, action: str) -> tuple[str, dict]:
-        key = (action or "").strip().lower()
+        key = (action or "").strip()
+        lowered = key.lower()
+        if self._awaiting_wallet and not lowered.startswith("/"):
+            self._awaiting_wallet = False
+            try:
+                result = await self.engine.switch_copy_wallet(key)
+                active = self.engine.cfg.copy_wallet
+                return (
+                    ("Кошелёк уже активен: " if not result.get("changed") else "Кошелёк переключён: ")
+                    + active + "\nИстория и PAPER-баланс этого кошелька отдельные."
+                    + ("" if self.engine._copy_positions_ready else "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."),
+                    _kb_main(),
+                )
+            except Exception as exc:
+                return f"Не удалось подключить кошелёк: {exc}", _kb_main()
+        key = lowered
+        if key.startswith("/addwallet "):
+            address = key.split(None, 1)[1].strip()
+            try:
+                result = await self.engine.switch_copy_wallet(address)
+                reply = "Кошелёк активен: " + self.engine.cfg.copy_wallet + "\nДля него используется отдельная история PAPER."
+                if not self.engine._copy_positions_ready:
+                    reply += "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."
+                return reply, _kb_main()
+            except Exception as exc:
+                return f"Не удалось подключить кошелёк: {exc}", _kb_main()
         if key in ("/start", "start", "help", "/help"):
             return self._help(), _kb_main()
         if key in ("status", "/status"):
@@ -322,6 +366,58 @@ class TelegramController:
             return self._strategy(), _kb_main()
         if key == "errors":
             return self._errors(), _kb_main()
+        if key in ("wallets", "/wallets"):
+            profiles = self.engine.list_copy_wallets()
+            active = self.engine.cfg.copy_wallet.lower()
+            lines = ["Подключённые кошельки", "Активный: " + active, ""]
+            for profile in profiles:
+                address = str(profile.get("address") or "")
+                marker = "● " if address.lower() == active else "○ "
+                history = profile.get("history") or {}
+                pnl = float(history.get("realized") or 0)
+                realized_text = _money(pnl)
+                if history.get("unrealized") is None:
+                    pnl_detail = " · открытый PnL: нет свежей оценки"
+                else:
+                    pnl_detail = (
+                        " · открытый PnL " + _money(history.get("unrealized"))
+                        + " · общий PnL " + _money(history.get("total_pnl"))
+                    )
+                lines.append(
+                    marker + address
+                    + " · " + str(profile.get("size_mode", "adaptive")).upper()
+                    + " · реализ. PnL " + realized_text
+                    + pnl_detail
+                    + " · исполнений " + str(history.get("fills", 0))
+                    + " · позиций " + str(history.get("open_positions", 0))
+                )
+            lines.append("\nВыбери кошелёк ниже или добавь новый адрес.")
+            return "\n".join(lines), _kb_wallets(profiles, active)
+        if key == "wallet_add":
+            self._awaiting_wallet = True
+            return "Отправь публичный адрес Polymarket-кошелька (0x + 40 символов). Приватный ключ или seed-фразу НЕ отправляй.", _kb_main()
+        if key.startswith("wallet:"):
+            address = key.split(":", 1)[1]
+            try:
+                result = await self.engine.switch_copy_wallet(address)
+                reply = "Активный кошелёк: " + self.engine.cfg.copy_wallet + "\nИстория и PAPER-баланс изолированы от остальных кошельков."
+                if not self.engine._copy_positions_ready:
+                    reply += "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."
+                return reply, _kb_main()
+            except Exception as exc:
+                return f"Не удалось переключить кошелёк: {exc}", _kb_main()
+        if key in ("mode_adaptive", "/mode_adaptive"):
+            open_positions = self.engine.set_copy_size_mode("adaptive")
+            reply = "Включён ADAPTIVE: размер рассчитывается пропорционально капиталу; 30% капитала защищены резервом."
+            if open_positions:
+                reply += "\nВнимание: уже открытые позиции сохраняют прежний размер; при переключении режима последующие SELL могут не совпасть с объёмом старого входа."
+            return reply, _kb_main()
+        if key in ("mode_exact", "/mode_exact"):
+            open_positions = self.engine.set_copy_size_mode("exact")
+            reply = "Включён EXACT: копируется исходное количество акций 1:1. Если не хватает денег, ликвидности или инвентаря — сделка пропускается."
+            if open_positions:
+                reply += "\nВнимание: уже открытые позиции сохраняют прежний размер; SELL может быть пропущен, если точное количество акций не совпадает с имеющимся PAPER-инвентарём."
+            return reply, _kb_main()
         if key in ("resume", "/resume"):
             self.engine.resume()
             return "Торговля включена.", _kb_main()

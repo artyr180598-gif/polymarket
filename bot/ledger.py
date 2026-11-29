@@ -475,11 +475,15 @@ class Ledger:
     def record_resolution(self, *, overwrite: bool = False, **row: Any) -> None:
         """One row per market. ``overwrite`` replaces a provisional result.
 
+
         A flat book can be reported with winner "MERGE" before the wallet
         redeems. The later official redeem has the real winner and the same
         money, so it must be able to replace the placeholder instead of being
         dropped by the unique constraint.
         """
+        winner = str(row.get("winner") or "").strip()
+        if not winner or winner.lower() in ("none", "null", "unknown"):
+            raise ValueError(f"refusing resolution without a verified winner: {winner!r}")
         suffix = (
             """
             ON CONFLICT(mode, slug) DO UPDATE SET
@@ -562,6 +566,9 @@ class Ledger:
             if row.get("detail_merge"):
                 self._insert("merges", row["detail_merge"])
             if row.get("detail_resolution"):
+                winner = str(row["detail_resolution"].get("winner") or "").strip()
+                if not winner or winner.lower() in ("none", "null", "unknown"):
+                    raise ValueError(f"refusing copy resolution without a verified winner: {winner!r}")
                 self._insert("resolutions", row["detail_resolution"], """
                     ON CONFLICT(mode, slug) DO UPDATE SET ts=excluded.ts,
                     winner=excluded.winner, pnl=excluded.pnl, payout=excluded.payout,

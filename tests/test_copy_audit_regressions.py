@@ -286,6 +286,7 @@ def test_wallet_position_import_commits_opening_equity_once(tmp_path):
     engine = TradingEngine(BotConfig(
         db_path=str(tmp_path / "position-import.db"),
         copy_import_positions=True,
+        copy_size_mode="exact",
         bankroll_usd=2750,
     ))
     async def positions():
@@ -498,7 +499,7 @@ def test_wallet_position_without_last_event_uses_snapshot_watermark(tmp_path):
     from bot.copy_wallet import DEFAULT_WALLET
     from bot.engine import TradingEngine
 
-    engine = TradingEngine(BotConfig(db_path=str(tmp_path / "position-watermark-fallback.db")))
+    engine = TradingEngine(BotConfig(db_path=str(tmp_path / "position-watermark-fallback.db"), copy_size_mode="exact"))
     async def positions():
         return [{
             "proxy_wallet": DEFAULT_WALLET,
@@ -529,6 +530,7 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
     engine = TradingEngine(BotConfig(
         db_path=str(tmp_path / "redeemable-import.db"),
         copy_import_positions=True,
+        copy_size_mode="exact",
         bankroll_usd=2750,
     ))
     rows = [

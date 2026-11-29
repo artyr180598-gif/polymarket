@@ -1,8 +1,8 @@
 """Balance, cash safety and the accounting identities.
 
-The copier is 1:1, so there is no scaling to hide an error: every USDC that
-leaves cash is either a share lot, a fee, or a merge/redeem payout. These
-tests assert that identity after every single operation.
+The copier supports adaptive and exact sizing, but accounting must remain exact:
+every USDC that leaves cash is either a share lot, a fee, or a merge/redeem
+payout. These tests assert that identity after every single operation.
 """
 
 from __future__ import annotations
@@ -33,13 +33,13 @@ def _cfg(**overrides) -> BotConfig:
 
 
 class BalanceTests(unittest.TestCase):
-    def test_the_default_paper_bank_is_2750(self) -> None:
+    def test_the_default_paper_bank_is_1500(self) -> None:
         with patch.dict(os.environ, {"STRATEGY": "copy_wallet", "BANKROLL_USD": ""}):
             cfg = BotConfig.from_env()
-        self.assertEqual(cfg.bankroll_usd, 2750.0)
+        self.assertEqual(cfg.bankroll_usd, 1500.0)
         with patch.dict(os.environ, {"STRATEGY": "maker_ladder", "BANKROLL_USD": ""}):
             cfg = BotConfig.from_env()
-        self.assertEqual(cfg.bankroll_usd, 2750.0)
+        self.assertEqual(cfg.bankroll_usd, 1500.0)
 
     def test_an_existing_ledger_keeps_the_balance_it_was_created_with(self) -> None:
         cfg = _cfg(bankroll_usd=2750)
@@ -70,7 +70,7 @@ class CashSafetyTests(unittest.TestCase):
 
         from bot.engine import Window
 
-        cfg = _cfg(bankroll_usd=100)
+        cfg = _cfg(bankroll_usd=100, copy_size_mode="exact")
         engine = TradingEngine(cfg)
         window = Window(
             slug="btc-updown-5m-1000000", asset="BTC", timeframe="5m",
