@@ -433,6 +433,18 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual((first_size, first_carry), (Decimal("0"), Decimal("3.00")))
         self.assertEqual((second_size, second_carry), (Decimal("0"), Decimal("3.00")))
 
+    def test_adaptive_sizing_recomputes_legacy_unscoped_cache(self) -> None:
+        cfg = _cfg(copy_size_mode="adaptive")
+        engine = TradingEngine(cfg)
+        job = engine.copy.observe(_buy("0xlegacy-carry", size="30"), now=1_000_050, cfg=cfg)
+        engine.copy.sized[job.event_id] = ["6.00", "0.00"]
+
+        key = engine._copy_size_key(job, Decimal("0.10"))
+        desired, carry = engine._size_once(job, Decimal("0.10"), key, Decimal("5"))
+
+        self.assertEqual((desired, carry), (Decimal("0"), Decimal("3.00")))
+        self.assertEqual(engine.copy.sized[job.event_id][2], key)
+
     def test_adaptive_carry_can_accumulate_only_within_same_transaction(self) -> None:
         cfg = _cfg(copy_size_mode="adaptive")
         engine = TradingEngine(cfg)
