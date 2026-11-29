@@ -2487,6 +2487,70 @@ class TradingEngine:
         )
         return scale
 
+    @staticmethod
+    def _decode_erc20_balance(payload: dict) -> Decimal | None:
+        """Decode balanceOf() result for a six-decimal Polygon collateral token."""
+        raw = payload.get("result") if isinstance(payload, dict) else None
+        if not isinstance(raw, str) or not raw.startswith("0x"):
+            return None
+        try:
+            value = int(raw, 16)
+        except (TypeError, ValueError):
+            return None
+        if value < 0:
+            return None
+        return D(value) / D("1000000")
+
+    async def _wallet_collateral_balance(self) -> Decimal | None:
+        """Read free pUSD collateral held by the target proxy wallet on Polygon.
+
+        Polymarket's current CLOB collateral is the pUSD proxy token. The
+        Data API /v2/value endpoint reports marked positions, not free cash,
+        so both values are needed for a meaningful wallet-equity denominator.
+        """
+        if self._session is None or not self.cfg.copy_wallet:
+            return None
+        rpc_url = str(getattr(self.cfg, "polygon_rpc_url", "") or "").strip()
+        if not rpc_url:
+            return None
+        wallet = self.cfg.copy_wallet.lower()
+        if not is_valid_wallet_address(wallet):
+            return None
+        # ERC-20 balanceOf(address) selector followed by a 32-byte address.
+        call_data = "0x70a08231" + wallet[2:].rjust(64, "0")
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "eth_call",
+            "params": [
+                {
+                    "to": "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB",
+                    "data": call_data,
+                },
+                "latest",
+            ],
+        }
+        try:
+            async with self._session.post(rpc_url, json=request) as response:
+                if response.status != 200:
+                    self._note_once(
+                        "wallet-collateral-status", "ERROR",
+                        f"Баланс pUSD кошелька: Polygon RPC HTTP {response.status}", 60,
+                    )
+                    return None
+                payload = await response.json(content_type=None)
+        except Exception as exc:  # noqa: BLE001
+            self._note_once("wallet-collateral-net", "ERROR", f"Баланс pUSD кошелька: {exc}", 60)
+            return None
+        balance = self._decode_erc20_balance(payload)
+        if balance is None:
+            self._note_once(
+                "wallet-collateral-decode", "ERROR",
+                "Не удалось прочитать pUSD-баланс кошелька; ADAPTIVE остановлен до корректной оценки.",
+                60,
+            )
+        return balance
+
     async def _wallet_portfolio_value(self) -> Decimal | None:
         if self._session is None or not self.cfg.copy_wallet:
             return None
@@ -2496,18 +2560,27 @@ class TradingEngine:
                 params={"user": self.cfg.copy_wallet, "_": str(int(time.time() * 1000))},
             ) as response:
                 if response.status != 200:
-                    self._note_once("value-status", "ERROR", f"Стоимость кошелька HTTP {response.status}", 60)
+                    self._note_once("value-status", "ERROR", f"Стоимость позиций кошелька HTTP {response.status}", 60)
                     return None
                 payload = await response.json(content_type=None)
         except Exception as exc:  # noqa: BLE001
-            self._note_once("value-net", "ERROR", f"Стоимость кошелька: {exc}", 60)
+            self._note_once("value-net", "ERROR", f"Стоимость позиций кошелька: {exc}", 60)
             return None
         data = payload.get("data") if isinstance(payload, dict) else None
         raw = data.get("value") if isinstance(data, dict) else None
         try:
-            return D(raw)
+            position_value = D(raw)
         except (TypeError, ValueError, ArithmeticError):
             return None
+        if not position_value.is_finite() or position_value < 0:
+            return None
+        collateral = await self._wallet_collateral_balance()
+        if collateral is None:
+            # Do not silently use position-only value as total wallet equity:
+            # that would oversize copies when the source wallet has free cash.
+            return None
+        total = position_value + collateral
+        return total if total > 0 else None
 
     async def _wallet_api_page(self, url: str, params: dict, label: str) -> Any | None:
         """Fetch one Data API page with bounded retry and Retry-After support."""
