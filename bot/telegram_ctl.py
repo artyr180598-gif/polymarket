@@ -375,7 +375,7 @@ class TelegramController:
                 lines.append(
                     marker + address[:10] + "…" + address[-6:]
                     + " · " + str(profile.get("size_mode", "adaptive")).upper()
-                    + " · PnL " + sign + f"${pnl:.2f}"
+                    + " · реализ. PnL " + sign + f"${pnl:.2f}"
                     + " · исполнений " + str(history.get("fills", 0))
                 )
             lines.append("\nВыбери кошелёк ниже или добавь новый адрес.")
