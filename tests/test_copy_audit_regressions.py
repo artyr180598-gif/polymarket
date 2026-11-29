@@ -589,6 +589,41 @@ def test_opening_import_settles_redeemable_positions_at_snapshot_payout(tmp_path
         engine.ledger.close()
 
 
+def test_redeemable_position_without_explicit_current_price_fails_closed(tmp_path):
+    import asyncio
+    from bot.config import BotConfig
+    from bot.copy_wallet import DEFAULT_WALLET
+    from bot.engine import TradingEngine
+
+    engine = TradingEngine(BotConfig(
+        db_path=str(tmp_path / "missing-redeemable-price.db"),
+        copy_import_positions=True,
+        copy_size_mode="exact",
+        bankroll_usd=100,
+    ))
+    async def positions():
+        return [{
+            "proxy_wallet": DEFAULT_WALLET,
+            "slug": "eth-updown-5m-1795266600",
+            "condition_id": "0xeth",
+            "outcome": "Up",
+            "current_size": 10,
+            "current_value": 10,
+            "last_event_at": 1795266601,
+            "redeemable": True,
+            "status": "REDEEMABLE",
+        }]
+    engine._fetch_wallet_positions = positions
+    try:
+        assert asyncio.run(engine._import_wallet_positions()) is False
+        assert engine.portfolio.cash == Decimal("100")
+        assert engine.portfolio.markets == {}
+        assert engine._copy_position_seed_at_by_slug == {}
+        assert engine.ledger.load_portfolio("paper") is None
+    finally:
+        engine.ledger.close()
+
+
 def test_invalid_redeemable_price_does_not_partially_mutate_portfolio(tmp_path):
     import asyncio
     from bot.config import BotConfig
