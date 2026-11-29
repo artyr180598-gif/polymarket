@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 import aiohttp
 
-from .accounting import D, Portfolio, floor_to_step, usdc
+from .accounting import D, Portfolio, floor_to_step, shares_q, usdc
 from .books import maker_buy_rows, parse_levels, touch
 from .config import BotConfig
 from .copy_wallet import (
@@ -101,7 +101,7 @@ def _size_mode_text(cfg) -> str:
         if getattr(cfg, "copy_scale_auto", False):
             return "размер = размер кошелька × (наш капитал / стоимость кошелька)"
         return f"размер = размер кошелька × {cfg.copy_scale:g}"
-    return "размер 1:1 по каждой сделке отдельно (шаг 0.01, остаток не переносится)"
+    return "размер 1:1 по каждой сделке отдельно (точность до 0.000001 акции, без переноса остатка)"
 
 
 def _scope_text(cfg) -> str:
@@ -1919,13 +1919,13 @@ class TradingEngine:
             desired = usdc(D(str(self.cfg.copy_shares)))
             carry = _ZERO
         elif mode == "exact":
-            desired = usdc(job.wallet_size)
+            desired = shares_q(D(job.wallet_size))
             carry = _ZERO
         else:
             desired, carry = scale_size(
                 job.wallet_size, scale, _ZERO, D(str(self.cfg.min_merge_shares)),
             )
-        if desired < D("0.01"):
+        if desired <= 0 or (mode != "exact" and desired < D("0.01")):
             await self._record_copy(
                 job, now, scale, status="SKIPPED", reason="below minimum",
                 scaled=job.wallet_size * scale, carry=carry,
@@ -1942,11 +1942,7 @@ class TradingEngine:
             # outcomes before changing cash or inventory.
             lots = [lot for lot in (book.outcomes.values() if book else []) if lot.shares > 0]
             if self.cfg.copy_size_mode == "exact":
-                enough = (
-                    len(lots) == 2
-                    and desired >= D(str(self.cfg.min_merge_shares))
-                    and all(lot.shares >= desired for lot in lots)
-                )
+                enough = len(lots) == 2 and all(lot.shares >= desired for lot in lots)
                 if not enough:
                     await self._record_copy(
                         job, now, scale, status="SKIPPED",
@@ -2032,7 +2028,7 @@ class TradingEngine:
             return
         desired = job.wallet_size * scale
         if self.cfg.copy_size_mode == "exact":
-            desired = floor_to_step(job.wallet_size, D("0.01"))
+            desired = shares_q(D(job.wallet_size))
         elif self.cfg.copy_size_mode == "fixed":
             desired = floor_to_step(D(str(self.cfg.copy_shares)), D("0.01"))
         book = self.portfolio.markets.get(job.slug)
@@ -2101,9 +2097,10 @@ class TradingEngine:
         elif mode == "exact":
             # Exact mode is per source event. Never combine the remainder of
             # one wallet fill with a later fill: doing so overstates the later
-            # event and breaks source-to-copy attribution. Sub-minimum fills
-            # are explicitly skipped; only the 0.01 share precision is floored.
-            desired = floor_to_step(D(job.wallet_size), D("0.01"))
+            # event and breaks source-to-copy attribution. Preserve the full
+            # six-decimal share quantity; the market's own minimum order size
+            # is still enforced independently below.
+            desired = shares_q(D(job.wallet_size))
             carry = _ZERO
             self.copy.set_carry(key, _ZERO)
             if desired < min_shares:
