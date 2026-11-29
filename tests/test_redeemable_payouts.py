@@ -1,6 +1,11 @@
 from decimal import Decimal
 
-from bot.engine import TradingEngine, payouts_from_clob_market, payouts_from_gamma_market
+from bot.engine import (
+    TradingEngine,
+    payouts_from_clob_market,
+    payouts_from_gamma_market,
+    winner_from_gamma_market,
+)
 
 
 def test_gamma_accepts_verified_fifty_fifty_resolution():
@@ -108,3 +113,40 @@ def test_official_winner_falls_back_to_gamma_market_slug_lookup():
         and params == {"slug": window.slug, "closed": "true"}
         for url, params in calls
     )
+
+
+def test_gamma_accepts_verified_v2_resolution_status():
+    market = {
+        "closed": True,
+        "resolutionStatus": "resolved",
+        "outcomes": '["Up", "Down"]',
+        "outcomePrices": '["1", "0"]',
+    }
+    known = {"Up", "Down"}
+    assert winner_from_gamma_market(market, known) == "Up"
+    assert payouts_from_gamma_market(market, known) == {
+        "Up": Decimal("1"),
+        "Down": Decimal("0"),
+    }
+
+
+def test_gamma_accepts_settled_uma_and_still_requires_closed_market():
+    settled = {
+        "closed": True,
+        "umaResolutionStatus": "settled",
+        "outcomes": '["Up", "Down"]',
+        "outcomePrices": '["0", "1"]',
+    }
+    live_v2 = {
+        **settled,
+        "closed": False,
+        "resolutionStatus": "resolved",
+    }
+    known = {"Up", "Down"}
+    assert winner_from_gamma_market(settled, known) == "Down"
+    assert payouts_from_gamma_market(settled, known) == {
+        "Up": Decimal("0"),
+        "Down": Decimal("1"),
+    }
+    assert winner_from_gamma_market(live_v2, known) is None
+    assert payouts_from_gamma_market(live_v2, known) is None
