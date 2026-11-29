@@ -2293,7 +2293,7 @@ class TradingEngine:
         # Exact-mode sizing is derived only from this source event. Recompute
         # even legacy persisted entries because older builds may have stored
         # an aggregate that included another event's carried remainder.
-        if saved and mode != "exact":
+        if saved and mode != "exact" and len(saved) >= 3 and saved[2] == key:
             return D(saved[0]), D(saved[1])
         if mode == "fixed":
             desired = floor_to_step(D(str(self.cfg.copy_shares)), D("0.01"))
@@ -2314,7 +2314,9 @@ class TradingEngine:
         else:
             desired, carry = scale_size(job.wallet_size, scale, self.copy.carry_of(key), min_shares)
             self.copy.set_carry(key, carry)
-        self.copy.sized[event_id] = [str(desired), str(carry)]
+        # Persist the sizing scope with the result. Legacy two-field entries
+        # are recomputed once so old cross-transaction carry cannot leak forward.
+        self.copy.sized[event_id] = [str(desired), str(carry), key]
         return desired, carry
 
     def _shadow_trade(self, job, exact: Decimal) -> None:
