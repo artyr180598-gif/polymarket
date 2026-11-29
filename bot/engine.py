@@ -2277,6 +2277,15 @@ class TradingEngine:
         if not self.cfg.copy_scale_auto:
             raw = self.cfg.copy_scale if self.cfg.copy_scale is not None else 0.07
             return D(str(raw))
+        # Never derive an automatic copy ratio from entry-price fallbacks or
+        # stale bids: that can oversize every subsequent copied event.
+        if not self._valuation_complete():
+            self._note_once(
+                "copy-scale-valuation", "ERROR",
+                "Автомасштабирование приостановлено: нет свежей оценки всех открытых позиций.",
+                30,
+            )
+            return None
         day = time.strftime("%Y-%m-%d", time.gmtime(now))
         cached = getattr(self, "_copy_scale_value", None)
         if cached is not None and getattr(self, "_copy_scale_day", "") == day:
