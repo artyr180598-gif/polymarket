@@ -370,26 +370,28 @@ class TelegramController:
             profiles = self.engine.list_copy_wallets()
             active = self.engine.cfg.copy_wallet.lower()
             lines = ["Подключённые кошельки", "Активный: " + active, ""]
+            shared = (profiles[0].get("history") or {}) if profiles else {}
+            if shared:
+                account_line = (
+                    "Общий PAPER-счёт: старт " + _money(shared.get("initial"))
+                    + " · свободно " + _money(shared.get("cash"))
+                    + " · реализ. PnL " + _money(shared.get("realized"))
+                )
+                if shared.get("total_pnl") is not None:
+                    account_line += " · общий PnL " + _money(shared.get("total_pnl"))
+                lines.append(account_line)
+                lines.append(
+                    "Баланс и позиции общие; исполнения ниже относятся к каждому источнику отдельно."
+                )
+                lines.append("")
             for profile in profiles:
                 address = str(profile.get("address") or "")
                 marker = "● " if address.lower() == active else "○ "
                 history = profile.get("history") or {}
-                pnl = float(history.get("realized") or 0)
-                realized_text = _money(pnl)
-                if history.get("unrealized") is None:
-                    pnl_detail = " · открытый PnL: нет свежей оценки"
-                else:
-                    pnl_detail = (
-                        " · открытый PnL " + _money(history.get("unrealized"))
-                        + " · общий PnL " + _money(history.get("total_pnl"))
-                    )
                 lines.append(
                     marker + address
                     + " · " + str(profile.get("size_mode", "adaptive")).upper()
-                    + " · реализ. PnL " + realized_text
-                    + pnl_detail
                     + " · исполнений " + str(history.get("fills", 0))
-                    + " · позиций " + str(history.get("open_positions", 0))
                 )
             lines.append("\nВыбери кошелёк ниже или добавь новый адрес.")
             return "\n".join(lines), _kb_wallets(profiles, active)
@@ -400,7 +402,7 @@ class TelegramController:
             address = key.split(":", 1)[1]
             try:
                 result = await self.engine.switch_copy_wallet(address)
-                reply = "Активный кошелёк: " + self.engine.cfg.copy_wallet + "\nИстория и PAPER-баланс изолированы от остальных кошельков."
+                reply = "Активный кошелёк: " + self.engine.cfg.copy_wallet + "\nИстория копирования и атрибуция отдельные; PAPER-баланс и позиции общие для всех кошельков."
                 if not self.engine._copy_positions_ready:
                     reply += "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."
                 return reply, _kb_main()
