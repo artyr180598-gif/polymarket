@@ -2899,6 +2899,7 @@ class TradingEngine:
         snapshot_at = time.time()
         watermark_fallback_positions = 0
         parsed: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+        candidate_seed = dict(self._copy_position_seed_at_by_slug)
         try:
             # Validate the entire snapshot before mutating the in-memory ledger.
             for row in rows:
@@ -2949,6 +2950,8 @@ class TradingEngine:
                     or str(redeemable_raw).strip().lower() in ("true", "1", "yes")
                     or str(row.get("status") or "").upper() in ("REDEEMABLE", "REDEEMABLE_LOST")
                 )
+                if redeemable and current_price_raw is None:
+                    raise ValueError(f"redeemable position {slug}/{outcome} is missing explicit current_price")
                 asset, timeframe = _asset_timeframe(slug)
                 parsed.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
             settlement_by_slug: dict[str, set[bool]] = {}
@@ -2974,8 +2977,8 @@ class TradingEngine:
                     current_value=value,
                 )
                 watermark_key = f"{slug}|{outcome}"
-                self._copy_position_seed_at_by_slug[watermark_key] = max(
-                    self._copy_position_seed_at_by_slug.get(watermark_key, 0.0), last_event_at,
+                candidate_seed[watermark_key] = max(
+                    candidate_seed.get(watermark_key, 0.0), last_event_at,
                 )
                 imported += 1
                 total_value += value
@@ -2992,6 +2995,7 @@ class TradingEngine:
                 redeemable_count += 1
                 redeemed_value += usdc(shares * payout_per_share)
             self.portfolio = candidate_portfolio
+            self._copy_position_seed_at_by_slug = candidate_seed
         except Exception as exc:
             self._note_once(
                 "positions-import-invalid", "ERROR",
