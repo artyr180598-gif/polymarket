@@ -2899,8 +2899,10 @@ class TradingEngine:
         snapshot_at = time.time()
         watermark_fallback_positions = 0
         parsed: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+        portfolio_before = self.portfolio.to_dict()
+        seed_before = dict(self._copy_position_seed_at_by_slug)
         try:
-            # Validate the entire snapshot before mutating the in-memory ledger.
+            # Validate the complete snapshot before changing the portfolio.
             for row in rows:
                 slug = str(row.get("slug") or "")
                 condition_id = str(row.get("condition_id") or "")
@@ -2923,8 +2925,6 @@ class TradingEngine:
                 except (TypeError, ValueError):
                     last_event_at = 0.0
                 if not math.isfinite(last_event_at) or last_event_at <= 0:
-                    # Legacy positions without native economics have no event timestamp.
-                    # The post-response snapshot time is the conservative cutoff.
                     last_event_at = snapshot_at
                     watermark_fallback_positions += 1
                 elif last_event_at > 1e11:
@@ -2937,25 +2937,58 @@ class TradingEngine:
                 )
                 asset, timeframe = _asset_timeframe(slug)
                 parsed.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
+
             settlement_by_slug: dict[str, set[bool]] = {}
-            for slug, _, _, _, _, _, _, _, redeemable in parsed:
+            redeemable_windows: dict[str, Window] = {}
+            for slug, condition_id, asset, timeframe, _, _, _, _, redeemable in parsed:
                 settlement_by_slug.setdefault(slug, set()).add(redeemable)
+                if redeemable:
+                    existing = redeemable_windows.get(slug)
+                    if existing and existing.condition_id != condition_id:
+                        raise ValueError(f"redeemable market {slug} has conflicting condition ids")
+                    if not existing:
+                        redeemable_windows[slug] = Window(
+                            slug=slug, asset=asset, timeframe=timeframe,
+                            condition_id=condition_id, tokens={}, start_ts=0.0, end_ts=0.0,
+                            tick=D("0.01"), min_shares=D("1"),
+                            fee_rate=D("0"), fee_exponent=D("1"),
+                        )
             if any(len(states) > 1 for states in settlement_by_slug.values()):
                 raise ValueError("market has inconsistent redeemable flags across outcomes")
+
+            # A resolved position's payout is binary (1 for the official winner,
+            # 0 otherwise). Do not infer settlement from current_value: that field
+            # is a mark, not a settlement receipt, and can be stale or malformed.
+            settlement_winners: dict[str, str] = {}
+            for slug, window in redeemable_windows.items():
+                winner = await self._official_winner(window)
+                if not winner:
+                    raise ValueError(f"official winner unavailable for redeemable market {slug}")
+                settlement_winners[slug] = str(winner).strip()
+
+            # For redeemable rows, seed at the verified payout value so all PnL
+            # from before this snapshot remains excluded from the new experiment.
+            normalized: list[tuple[str, str, str, str, str, Decimal, Decimal, float, bool]] = []
+            for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
+                if redeemable:
+                    winner = settlement_winners[slug]
+                    payout = D("1") if outcome.strip().casefold() == winner.casefold() else D("0")
+                    value = usdc(shares * payout)
+                normalized.append((slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable))
+            parsed = normalized
+
             requested_opening_value = sum((item[6] for item in parsed), _ZERO)
             if requested_opening_value > self.portfolio.cash:
                 raise ValueError(
                     f"open positions value {requested_opening_value} exceeds "
                     f"available PAPER bankroll {self.portfolio.cash}"
                 )
+
+            # Only mutate after every row, settlement winner and bankroll check passed.
             for slug, condition_id, asset, timeframe, outcome, shares, value, last_event_at, redeemable in parsed:
                 self.portfolio.import_open_position(
-                    slug=slug,
-                    condition_id=condition_id,
-                    asset=asset,
-                    timeframe=timeframe,
-                    outcome=outcome,
-                    shares=shares,
+                    slug=slug, condition_id=condition_id, asset=asset,
+                    timeframe=timeframe, outcome=outcome, shares=shares,
                     current_value=value,
                 )
                 watermark_key = f"{slug}|{outcome}"
@@ -2964,18 +2997,21 @@ class TradingEngine:
                 )
                 imported += 1
                 total_value += value
-            # OPEN includes settled-but-unredeemed winner and losing positions.
-            # Settle them at the API's current payout mark into PAPER cash.
+
             for slug, _, _, _, outcome, shares, value, _, redeemable in parsed:
                 if not redeemable:
                     continue
-                payout_per_share = value / shares
-                if not payout_per_share.is_finite() or payout_per_share < 0 or payout_per_share > 1:
-                    raise ValueError("redeemable position has an invalid payout per share")
-                self.portfolio.redeem_outcome(slug, outcome, shares, payout_per_share)
+                winner = settlement_winners[slug]
+                payout = D("1") if outcome.strip().casefold() == winner.casefold() else D("0")
+                self.portfolio.redeem_outcome(slug, outcome, shares, payout)
                 redeemable_count += 1
                 redeemed_value += value
         except Exception as exc:
+            # Keep the in-memory PAPER ledger atomic even if a model invariant
+            # rejects a row during import or settlement.
+            self.portfolio = Portfolio.from_dict(portfolio_before)
+            self.paper = PaperBroker(self.portfolio)
+            self._copy_position_seed_at_by_slug = seed_before
             self._note_once(
                 "positions-import-invalid", "ERROR",
                 f"Импорт позиций отменён из-за неполной/некорректной строки: {exc}",
