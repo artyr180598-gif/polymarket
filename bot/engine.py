@@ -531,7 +531,27 @@ class TradingEngine:
         self.cfg.bankroll_usd = float(profile["bankroll_usd"])
         self.cfg.copy_scale_auto = self.cfg.copy_size_mode == "adaptive"
 
-        replacement = TradingEngine(self.cfg)
+        try:
+            replacement = TradingEngine(self.cfg)
+        except Exception:
+            self.cfg.copy_wallet = current
+            self.cfg.db_path = old_db_path
+            self.cfg.copy_size_mode = old_mode
+            self.cfg.bankroll_usd = old_bankroll
+            self.cfg.copy_scale_auto = old_scale_auto
+            registry = WalletProfileStore(old_db_path, current, old_mode, old_bankroll)
+            registry.set_active(current)
+            registry.close()
+            fallback = TradingEngine(self.cfg)
+            self.__dict__.clear()
+            self.__dict__.update(fallback.__dict__)
+            if notifier is not None:
+                self.set_notifier(notifier)
+            if was_running:
+                await self.start()
+                if not self.manual_pause:
+                    self.resume()
+            raise
         self.__dict__.clear()
         self.__dict__.update(replacement.__dict__)
         if notifier is not None:
