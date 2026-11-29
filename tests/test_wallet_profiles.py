@@ -1,4 +1,6 @@
 import asyncio
+import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +36,34 @@ class WalletProfileStoreTests(unittest.TestCase):
             self.assertEqual(active["size_mode"], "exact")
             self.assertEqual(len(reopened.list_profiles()), 2)
             reopened.close()
+
+    def test_wallet_list_reports_that_wallets_own_realized_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = WalletProfileStore(str(Path(tmp) / "polybot.db"), WALLET_A)
+            profile = store.ensure(WALLET_B, "adaptive", 1500)
+            conn = sqlite3.connect(profile["db_path"])
+            conn.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+            conn.execute("CREATE TABLE copies (mode TEXT, status TEXT)")
+            conn.execute(
+                "INSERT INTO kv(k,v) VALUES(?,?)",
+                ("portfolio:paper", json.dumps({
+                    "portfolio": {
+                        "initial_cash": "1500",
+                        "cash": "1400",
+                        "realized": "12.34",
+                        "markets": {"m": {"outcomes": {"Up": {"shares": "3"}}}},
+                    }
+                })),
+            )
+            conn.execute("INSERT INTO copies(mode,status) VALUES('paper','FILLED')")
+            conn.commit()
+            conn.close()
+            by_address = {row["address"]: row for row in store.list_profiles()}
+            history = by_address[WALLET_B]["history"]
+            self.assertEqual(history["realized"], 12.34)
+            self.assertEqual(history["fills"], 1)
+            self.assertEqual(history["open_positions"], 1)
+            store.close()
 
     def test_engine_switches_to_separate_wallet_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
