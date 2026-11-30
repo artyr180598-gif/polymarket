@@ -68,6 +68,66 @@ ACTIVITY_ENDPOINTS = (f"{DATA_API}/v2/activity",)
 POSITIONS_ENDPOINT = f"{DATA_API}/v2/positions"
 
 
+# Settings an operator may change from Telegram. Values are validated here
+# and persisted in the ledger; env variables remain the defaults.
+SETTINGS_SPEC: dict[str, tuple] = {
+    "copy_size_mode": ("choice", ("adaptive", "scale", "fixed", "exact")),
+    "copy_scale": ("float", 0.0001, 10.0),
+    "copy_shares": ("float", 1.0, 100000.0),
+    "copy_adaptive_utilization": ("float", 0.10, 1.0),
+    "copy_max_trade_pct": ("float", 0.0, 100.0),
+    "copy_max_market_pct": ("float", 0.0, 100.0),
+    "copy_max_exposure_pct": ("float", 0.0, 100.0),
+    "copy_max_slip": ("float", 0.0, 0.50),
+    "copy_aggregate": ("bool",),
+    "notify_fills": ("bool",),
+    "enabled_assets": ("assets",),
+}
+
+
+def validate_setting(key: str, value: Any) -> Any:
+    """Return the normalized value or raise ValueError with a Russian message."""
+    from .config import ASSETS
+
+    spec = SETTINGS_SPEC.get(key)
+    if spec is None:
+        raise ValueError(f"Неизвестная настройка: {key}")
+    kind = spec[0]
+    if kind == "choice":
+        text = str(value or "").strip().lower()
+        if text not in spec[1]:
+            raise ValueError("Допустимые значения: " + ", ".join(spec[1]))
+        return text
+    if kind == "float":
+        try:
+            number = float(str(value).replace(",", ".").replace("%", "").strip())
+        except (TypeError, ValueError):
+            raise ValueError("Нужно число") from None
+        if not math.isfinite(number) or number < spec[1] or number > spec[2]:
+            raise ValueError(f"Допустимо от {spec[1]:g} до {spec[2]:g}")
+        return number
+    if kind == "bool":
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if text in ("1", "true", "yes", "on", "да", "вкл"):
+            return True
+        if text in ("0", "false", "no", "off", "нет", "выкл"):
+            return False
+        raise ValueError("Нужно да/нет")
+    if kind == "assets":
+        items = value if isinstance(value, (list, tuple)) else str(value).replace(" ", ",").split(",")
+        picked = []
+        for item in items:
+            name = str(item).strip().upper()
+            if name and name in ASSETS and name not in picked:
+                picked.append(name)
+        if not picked:
+            raise ValueError("Нужен хотя бы один актив из: " + ", ".join(ASSETS))
+        return picked
+    raise ValueError(f"Неизвестный тип настройки {kind}")
+
+
 class OrderBookNotFound(RuntimeError):
     """CLOB has no book for the supplied token id (HTTP 404)."""
 
@@ -347,6 +407,7 @@ class TradingEngine:
                     log.info("PAPER_HISTORY_RESET already applied reset_id=%s", cfg.paper_reset_id)
             finally:
                 self.ledger.release_process_lock()
+        self._apply_runtime_settings()
         self._copy_seed_after_ts = self.ledger.paper_history_reset_at()
         self._copy_reset_after_ts = self._copy_seed_after_ts
         saved = self.ledger.load_portfolio(self.mode)
@@ -441,6 +502,7 @@ class TradingEngine:
         self.paused = self.manual_pause or not cfg.auto_start
         self.halt_reason = ""
         self.errors: list[str] = []
+        self._error_times: list[float] = []
         self.events: list[str] = []
         self._tasks: list[asyncio.Task] = []
         self._session: aiohttp.ClientSession | None = None
@@ -461,6 +523,10 @@ class TradingEngine:
         self._book_cache: dict[str, tuple[list, list, float]] = {}
         # token -> server timestamp / min_order_size / tick_size of the last book.
         self._book_meta: dict[str, dict[str, Any]] = {}
+        self._last_book_ok = 0.0
+        self._last_db_ok = 0.0
+        self._last_db_error = 0.0
+        self._started_at = time.time()
         self._book_tasks: dict[str, asyncio.Task] = {}
         self._meta_retry_at: dict[str, float] = {}
         self._note_last: dict[str, float] = {}
@@ -506,11 +572,65 @@ class TradingEngine:
             address, "adaptive", self.cfg.bankroll_usd
         )
 
+    def _apply_runtime_settings(self) -> None:
+        try:
+            saved = self.ledger.load_settings()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("runtime settings: %s", exc)
+            return
+        for key, value in saved.items():
+            try:
+                setattr(self.cfg, key, validate_setting(key, value))
+            except ValueError as exc:
+                log.warning("ignored saved setting %s=%r: %s", key, value, exc)
+        if self.cfg.copy_size_mode == "adaptive":
+            self.cfg.copy_scale_auto = True
+        elif self.cfg.copy_size_mode == "scale" and "copy_scale" in saved:
+            self.cfg.copy_scale_auto = False
+
+    def settings(self) -> dict[str, Any]:
+        return {key: getattr(self.cfg, key) for key in SETTINGS_SPEC}
+
+    def update_setting(self, key: str, value: Any) -> Any:
+        """Validate, apply and persist one operator setting. Returns the stored value."""
+        normalized = validate_setting(key, value)
+        if key == "copy_size_mode":
+            self.set_copy_size_mode(normalized)
+            return normalized
+        saved = self.ledger.load_settings()
+        saved[key] = normalized
+        self.ledger.save_settings(saved)
+        setattr(self.cfg, key, normalized)
+        if key == "copy_scale" and self.cfg.copy_size_mode == "scale":
+            self.cfg.copy_scale_auto = False
+        if key in ("copy_scale", "copy_adaptive_utilization"):
+            self._copy_scale_value = None
+            self._copy_scale_updated_at = 0.0
+        self._note("INFO", f"Настройка изменена: {key} = {normalized}")
+        return normalized
+
+    def adjust_capital(self, amount: Decimal | str | float) -> Decimal:
+        """Add or withdraw virtual capital through the journal (not income)."""
+        with self.portfolio.source("operator:capital"):
+            applied = self.portfolio.adjust_capital(D(str(amount)))
+        self._persist(copy=False)
+        self._copy_scale_value = None
+        self._copy_scale_updated_at = 0.0
+        self._note("INFO", f"Виртуальный капитал изменён на ${applied}. Новый старт: ${self.portfolio.initial_cash}", notify=True)
+        return applied
+
     def set_copy_size_mode(self, mode: str) -> int:
-        if mode not in ("adaptive", "exact"):
-            raise ValueError("Доступны режимы ADAPTIVE и EXACT.")
+        mode = str(mode or "").strip().lower()
+        if mode not in ("adaptive", "scale", "fixed", "exact"):
+            raise ValueError("Доступны режимы ADAPTIVE, SCALE, FIXED и EXACT.")
         self.cfg.copy_size_mode = mode
         self.cfg.copy_scale_auto = mode == "adaptive"
+        try:
+            saved = self.ledger.load_settings()
+            saved["copy_size_mode"] = mode
+            self.ledger.save_settings(saved)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("save size mode: %s", exc)
         self._copy_scale_value = None
         self._copy_scale_updated_at = 0.0
         self._copy_scale_retry_at = 0.0
@@ -521,7 +641,12 @@ class TradingEngine:
         )
         self._note(
             "INFO",
-            "Режим размера сделок: " + ("ADAPTIVE (с резервом 30%)" if mode == "adaptive" else "EXACT (строго 1:1)"),
+            "Режим размера сделок: " + {
+                "adaptive": "ADAPTIVE (от баланса, с резервом)",
+                "scale": f"SCALE (коэффициент {self.cfg.copy_scale:g})",
+                "fixed": f"FIXED ({self.cfg.copy_shares:g} шт.)",
+                "exact": "EXACT (строго 1:1)",
+            }[mode],
             notify=False,
         )
         return open_positions
@@ -635,6 +760,8 @@ class TradingEngine:
         if level == "ERROR":
             self.errors.append(line)
             self.errors = self.errors[-40:]
+            self._error_times.append(time.time())
+            self._error_times = self._error_times[-200:]
             log.error("%s", msg)
         else:
             log.info("%s", msg)
@@ -1421,6 +1548,7 @@ class TradingEngine:
                     # A schema error will not heal in 120 ms; fail fast.
                     raise ValueError("order book response has an invalid shape")
                 # A valid empty book is [], []; transport/API failures are raised.
+                self._last_book_ok = time.time()
                 self._book_meta[token_id] = {
                     "timestamp": payload.get("timestamp"),
                     "min_order_size": payload.get("min_order_size"),
@@ -2268,7 +2396,7 @@ class TradingEngine:
                 f"{word} · {direction} {bucket.outcome} {asset} {timeframe} · {got} шт. × "
                 f"{(cost / got).quantize(Decimal('0.0001')) if got else 0} = ${cost} · "
                 f"{len(members)} мелких сделок кошелька · комиссия ${usdc(fee)}",
-                notify=True,
+                notify=bool(getattr(self.cfg, "notify_fills", True)),
             )
         else:
             self._note_once(
@@ -2501,6 +2629,7 @@ class TradingEngine:
         detail_fills: list[dict] = []
         applied_fee = _ZERO
         fill_error = ""
+        job.decided_at = self._clock()
         for index, (px, sz) in enumerate(taken):
             level_fee = fee_for_lifts([(px, sz)], fee_rate, fee_exp)
             order_id = f"copy-{(job.event_id or job.tx)[:16]}-{index}"
@@ -2525,6 +2654,7 @@ class TradingEngine:
             })
             applied.append((px, sz))
             applied_fee += level_fee
+        job.filled_at = self._clock()
         if not applied:
             await self._record_copy(
                 job, now, scale, status="SKIPPED",
@@ -2948,8 +3078,10 @@ class TradingEngine:
         detection_lag = max(0.0, job.detected_at - job.trade_ts) if job.trade_ts else 0.0
         execution_lag = max(0.0, float(now) - job.detected_at)
         total_lag = max(0.0, float(now) - job.trade_ts) if job.trade_ts else 0.0
+        decided_at = getattr(job, "decided_at", None)
         self._copy_latency_samples.append({
             "detection": detection_lag, "execution": execution_lag, "total": total_lag,
+            **({"decision": max(0.0, decided_at - job.detected_at)} if decided_at else {}),
         })
         if len(self._copy_latency_samples) > 1000:
             del self._copy_latency_samples[:-1000]
@@ -2964,6 +3096,7 @@ class TradingEngine:
         }
         self._copy_dirty = True
         entries = self.portfolio.take_journal()
+        commit_started = time.perf_counter()
         try:
             self._record_copy_row(entries, checkpoint, job, now, scale, status=status, reason=reason,
                                   scaled=scaled, carry=carry, our_size=our_size, our_price=our_price,
@@ -2973,7 +3106,10 @@ class TradingEngine:
                                   total_lag=total_lag)
         except Exception:
             self.portfolio.restore_journal(entries)
+            self._last_db_error = time.time()
             raise
+        self._last_db_ok = time.time()
+        self._copy_latency_samples[-1]["commit_ms"] = round((time.perf_counter() - commit_started) * 1000, 3)
         self._after_record_copy(job, status, reason, our_size, our_price, fee, total_lag)
 
     def _record_copy_row(self, entries, checkpoint, job, now, scale, *, status, reason, scaled, carry,
@@ -2992,6 +3128,7 @@ class TradingEngine:
             lag_s=detection_lag, execution_at=float(now),
             execution_lag_s=execution_lag, total_lag_s=total_lag,
             side=job.side, outcome=job.outcome,
+            decision_at=getattr(job, "decided_at", None), filled_at=getattr(job, "filled_at", None),
             wallet_size=job.wallet_size, wallet_price=job.wallet_price,
             scale=scale, scaled_size=scaled, carry=carry,
             status=status, reason=reason,
@@ -3019,7 +3156,7 @@ class TradingEngine:
                 f"{our_size} шт. × {our_price} = ${notional} · "
                 f"кошелёк {job.wallet_size} шт. × {job.wallet_price} · "
                 f"id={job.event_id[-12:]} · задержка {total_lag:.2f} с · комиссия ${fee}",
-                notify=True,
+                notify=bool(getattr(self.cfg, "notify_fills", True)),
             )
 
     async def _copy_scale(self, now: float) -> Decimal | None:
@@ -3760,6 +3897,23 @@ class TradingEngine:
         ):
             window.resolve_at = now
             await self._resolve(window)
+        elif (
+            book is not None and held <= 0 and not book.closed and not book.resolved
+            and window.end_ts > 0 and now >= window.end_ts + 8.0
+        ):
+            # Every share was sold/merged before the result: the market's PnL
+            # is final. Record it so statistics include it, marked FLAT
+            # (closed before settlement; no winner is claimed).
+            self.portfolio.close_if_finished(window.slug, ended=True)
+            if book.closed:
+                window.resolved = True
+                window.reported = True
+                self.ledger.record_resolution(
+                    mode=self.mode, slug=window.slug, condition_id=window.condition_id,
+                    asset=window.asset, timeframe=window.timeframe, winner="FLAT",
+                    pnl=book.realized, payout="0",
+                )
+                self._persist(copy=False)
         return
 
     async def _on_window(self, window: Window) -> None:
@@ -4412,6 +4566,131 @@ class TradingEngine:
         if dropped:
             self._persist(copy=False)
 
+    # ---- health and statistics -------------------------------------------
+
+    def health(self) -> dict[str, Any]:
+        """One honest status for people: never "working" without fresh data.
+
+        status: ok | waiting | warning | error | paused
+        """
+        now = time.time()
+        mono = time.monotonic()
+        stale_s = float(self.cfg.copy_feed_stale_s)
+        uptime = now - self._started_at
+        components: list[dict[str, Any]] = []
+
+        def add(name: str, status: str, text: str) -> None:
+            components.append({"name": name, "status": status, "text": text})
+
+        copy_mode = self.cfg.strategy == "copy_wallet"
+        if not self.running:
+            add("data_api", "error", "бот не запущен")
+        elif copy_mode:
+            last = self._copy_feed_last_ok.get("trades")
+            if last is None:
+                add("data_api", "waiting" if uptime < stale_s else "error",
+                    "ждём первый ответ ленты сделок" if uptime < stale_s else "лента сделок ни разу не ответила")
+            else:
+                age = mono - last
+                add("data_api", "ok" if age <= stale_s else "error",
+                    f"лента сделок ответила {age:.0f} с назад")
+            last_act = self._copy_feed_last_ok.get("activity")
+            if last_act is not None:
+                age = mono - last_act
+                limit = max(stale_s, 3 * float(self.cfg.copy_activity_poll_s))
+                add("activity", "ok" if age <= limit else "warning",
+                    f"лента MERGE/REDEEM ответила {age:.0f} с назад")
+        if self._last_book_ok:
+            age = now - self._last_book_ok
+            add("order_book", "ok", f"стакан CLOB получен {age:.0f} с назад")
+        else:
+            add("order_book", "waiting", "стакан ещё не запрашивался")
+        if self._last_db_error and self._last_db_error >= self._last_db_ok:
+            add("database", "error", "последняя запись в базу не удалась")
+        else:
+            add("database", "ok", "запись в базу работает")
+        check = self._accounting_check or {}
+        if check:
+            add("accounting", "ok" if check.get("ok") else "error",
+                "баланс и журнал сходятся" if check.get("ok")
+                else "расхождение учёта: " + "; ".join(check.get("problems", [])[:2]))
+        else:
+            add("accounting", "waiting", "проверка учёта ещё не выполнялась")
+        pending = [job for job in self.copy.jobs if not job.done]
+        oldest = max((self._clock() - job.detected_at for job in pending), default=0.0)
+        waiting = sum(len(b.members) for b in self.aggregator.buckets)
+        add("queue", "warning" if oldest > 60 else "ok",
+            f"в очереди {len(pending)} событий, ждут объединения {waiting}"
+            + (f", старейшее {oldest:.0f} с" if pending else ""))
+        coverage = self._mark_coverage()
+        if coverage["positions"] and coverage["fresh"] < coverage["positions"]:
+            add("valuation", "warning",
+                f"свежая цена есть у {coverage['fresh']} из {coverage['positions']} позиций")
+        if (copy_mode and self.cfg.copy_size_mode == "adaptive"
+                and getattr(self, "_copy_scale_value", None) is None and self.running and uptime > 60):
+            add("sizing", "warning", "коэффициент размера ещё не рассчитан (ждём баланс кошелька)")
+        recent_errors = sum(1 for ts in self._error_times if now - ts <= 900)
+        add("errors", "warning" if recent_errors else "ok",
+            f"ошибок за 15 минут: {recent_errors}")
+
+        if self.paused:
+            status = "paused"
+        elif any(c["status"] == "error" for c in components):
+            status = "error"
+        elif any(c["status"] == "warning" for c in components):
+            status = "warning"
+        elif not self._copy_last_seen_at or self._clock() - self._copy_last_seen_at > 900:
+            status = "waiting"
+        else:
+            status = "ok"
+        return {
+            "status": status,
+            "components": components,
+            "last_event_at": self._copy_last_seen_at or None,
+            "checked_at": now,
+            "uptime_s": round(uptime, 1),
+        }
+
+    def statistics(self) -> dict[str, Any]:
+        """Every figure from one source: the portfolio + its journal + the ledger."""
+        check = self.verify_accounting()
+        replay = self._replay
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        valuation_complete = self._valuation_complete()
+        equity = self.portfolio.equity(self.marks)
+        initial = self.portfolio.initial_cash
+        stats = self.ledger.stats(self.mode)
+        return {
+            "initial": str(initial),
+            "equity": str(equity),
+            "valuation_complete": valuation_complete,
+            "cash": str(self.portfolio.cash),
+            "reserved": str(self.portfolio.reserved),
+            "positions_value": str(self.portfolio.mark_value(self.marks)),
+            "positions_cost": str(self.portfolio.exposure_cost()),
+            "realized": str(self.portfolio.realized),
+            "unrealized": str(self.portfolio.unrealized(self.marks)),
+            "fees": str(self.portfolio.fees_paid),
+            "total_pnl": str(usdc(equity - initial)),
+            "return_pct": round(float((equity - initial) / initial * 100), 2) if initial > 0 else None,
+            "realized_today": str(usdc(replay.realized_by_day.get(today, _ZERO))) if replay else "0",
+            "fees_today": str(usdc(replay.fees_by_day.get(today, _ZERO))) if replay else "0",
+            "day_pnl": str(self.portfolio.day_pnl(equity)),
+            "journal_since": replay.opened_at if replay else None,
+            "by_outcome": {k: str(usdc(v)) for k, v in (replay.realized_by_outcome.items() if replay else [])},
+            "markets": stats.get("markets", 0),
+            "wins": stats.get("wins", 0),
+            "losses": stats.get("losses", 0),
+            "win_rate_pct": stats.get("win_rate_pct", 0.0),
+            "averages": self.ledger.resolution_averages(self.mode),
+            "drawdown": self.ledger.max_drawdown(self.mode),
+            "breakdown": self.ledger.breakdown(self.mode),
+            "fates": self.ledger.event_fates(self.mode),
+            "skip_reasons": self.ledger.skip_reasons(self.mode),
+            "accounting_ok": bool(check.get("ok")),
+            "accounting_problems": check.get("problems", []),
+        }
+
     def _latency_percentile(self, metric: str, percentile: float) -> float | None:
         values = sorted(
             sample[metric] for sample in self._copy_latency_samples
@@ -4545,7 +4824,7 @@ class TradingEngine:
                             "p50": self._latency_percentile(name, 0.50),
                             "p95": self._latency_percentile(name, 0.95),
                         }
-                        for name in ("detection", "execution", "total")
+                        for name in ("detection", "decision", "execution", "total", "commit_ms")
                     },
                     "exec_latency_ms": int(getattr(self.cfg, "copy_exec_latency_ms", 0)),
                     "window_cap_usd": self.cfg.copy_window_cap_usd,

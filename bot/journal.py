@@ -13,6 +13,7 @@ not share code paths with the thing it audits.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Iterable
@@ -47,6 +48,11 @@ class JournalReplay:
     realized_by_slug: dict[str, Decimal] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     seen_ids: set[str] = field(default_factory=set)
+    # Statistics derived from the same entries (since the OPENING).
+    realized_by_day: dict[str, Decimal] = field(default_factory=dict)
+    realized_by_outcome: dict[str, Decimal] = field(default_factory=dict)
+    fees_by_day: dict[str, Decimal] = field(default_factory=dict)
+    opened_at: float = 0.0
 
     def apply(self, entry: dict) -> None:
         entry_id = str(entry.get("id") or "")
@@ -72,10 +78,15 @@ class JournalReplay:
                 for slug, outcomes in (entry.get("positions") or {}).items()
             }
             self.realized_by_slug = {}
+            self.realized_by_day = {}
+            self.realized_by_outcome = {}
+            self.fees_by_day = {}
+            self.opened_at = float(entry.get("ts") or 0)
             return
         if not self.started:
             self.errors.append(f"операция {op} до начальной записи OPENING")
             return
+        self.initial_cash += _d(entry.get("initial"))
         self.cash += _d(entry.get("cash"))
         self.reserved += _d(entry.get("reserved"))
         realized = _d(entry.get("realized"))
@@ -85,6 +96,13 @@ class JournalReplay:
         slug = str(entry.get("slug") or "")
         if slug and realized:
             self.realized_by_slug[slug] = self.realized_by_slug.get(slug, _ZERO) + realized
+        day = time.strftime("%Y-%m-%d", time.gmtime(float(entry.get("ts") or 0)))
+        if realized:
+            self.realized_by_day[day] = self.realized_by_day.get(day, _ZERO) + realized
+        fee = _d(entry.get("fees"))
+        if fee:
+            self.fees_by_day[day] = self.fees_by_day.get(day, _ZERO) + fee
+        self._attribute_outcome(op, entry, realized)
         for item in entry.get("lots") or []:
             try:
                 name, d_shares, d_cost, d_fees = item
@@ -97,6 +115,25 @@ class JournalReplay:
             lot[2] += _d(d_fees)
             if lot[0] < -_TOL or lot[1] < -_TOL or lot[2] < -_TOL:
                 self.errors.append(f"журнал уводит лот {slug} {name} в минус")
+
+    def _attribute_outcome(self, op: str, entry: dict, realized: Decimal) -> None:
+        """Split realized PnL by outcome name (Up/Down/Yes/No) where it is well defined."""
+        if not realized:
+            return
+        lots = entry.get("lots") or []
+        if op in ("SELL", "REDEEM") and len(lots) == 1:
+            name = str(lots[0][0])
+            self.realized_by_outcome[name] = self.realized_by_outcome.get(name, _ZERO) + realized
+        elif op == "SETTLE":
+            winner = str(entry.get("winner") or "")
+            for item in lots:
+                name, d_shares, d_cost, d_fees = item
+                payout = -_d(d_shares) if str(name) == winner else _ZERO
+                pnl = payout + _d(d_cost) + _d(d_fees)
+                self.realized_by_outcome[str(name)] = self.realized_by_outcome.get(str(name), _ZERO) + pnl
+        else:
+            key = "MERGE" if op == "MERGE" else op
+            self.realized_by_outcome[key] = self.realized_by_outcome.get(key, _ZERO) + realized
 
     def extend(self, entries: Iterable[dict]) -> "JournalReplay":
         for entry in entries:

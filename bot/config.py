@@ -164,6 +164,8 @@ class BotConfig:
     copy_agg_window_s: float = 30.0
     copy_agg_max_events: int = 50
     copy_agg_price_band: float = 0.03
+    # Telegram message for every copied fill (False = only important events).
+    notify_fills: bool = True
     enabled_assets: list[str] = field(default_factory=lambda: list(ASSETS))
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
     auto_start: bool = False
@@ -305,6 +307,7 @@ class BotConfig:
             copy_agg_window_s=_float("COPY_AGG_WINDOW_S", 30.0, 1.0, 600.0),
             copy_agg_max_events=_int("COPY_AGG_MAX_EVENTS", 50, 2, 1000),
             copy_agg_price_band=_float("COPY_AGG_PRICE_BAND", 0.03, 0.0, 0.5),
+            notify_fills=_flag("NOTIFY_FILLS", "true"),
             enabled_assets=assets,
             enabled_timeframes=frames,
             # Explicit operator resume is required after every restart.

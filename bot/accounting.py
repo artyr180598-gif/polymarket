@@ -118,7 +118,7 @@ class Portfolio:
                  reserved: Decimal = _ZERO, realized: Decimal = _ZERO,
                  fees: Decimal = _ZERO, gas: Decimal = _ZERO,
                  lots: list[tuple[str, Decimal, Decimal, Decimal]] | None = None,
-                 **extra) -> None:
+                 initial: Decimal = _ZERO, **extra) -> None:
         """Append one exact, replayable delta. ``lots``: (outcome, Δshares, Δcost, Δfees)."""
         entry = {
             "id": _uuid.uuid4().hex,
@@ -131,6 +131,7 @@ class Portfolio:
             "realized": str(realized),
             "fees": str(fees),
             "gas": str(gas),
+            "initial": str(initial),
             "lots": [[name, str(ds), str(dc), str(df)] for name, ds, dc, df in (lots or [])],
         }
         for key, value in extra.items():
@@ -548,6 +549,25 @@ class Portfolio:
 
     def day_pnl(self, equity_now: Decimal) -> Decimal:
         return usdc(D(equity_now) - self.day_baseline)
+
+    def adjust_capital(self, amount: Decimal) -> Decimal:
+        """Add (or withdraw) virtual capital. Not income: realized is unchanged.
+
+        initial_cash and cash move together, so the book-value identity and
+        every PnL figure stay correct; return % is measured on the new base.
+        """
+        amount = usdc(D(amount))
+        if amount == 0:
+            return _ZERO
+        if self.cash + amount < 0:
+            raise ValueError("нельзя вывести больше свободных денег")
+        if self.initial_cash + amount <= 0:
+            raise ValueError("стартовый капитал должен остаться положительным")
+        self.cash = usdc(self.cash + amount)
+        self.initial_cash = usdc(self.initial_cash + amount)
+        self.day_baseline = usdc(self.day_baseline + amount)
+        self._journal("CAPITAL", cash=amount, initial=amount)
+        return amount
 
     def credit_income(self, kind: str, amount: Decimal) -> Decimal:
         """Book a rebate or liquidity reward as its own line.

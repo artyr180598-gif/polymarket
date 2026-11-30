@@ -37,6 +37,8 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "execution_at": "REAL",
         "execution_lag_s": "REAL",
         "total_lag_s": "REAL",
+        "decision_at": "REAL",
+        "filled_at": "REAL",
     },
     "equity_points": {"realized": "TEXT NOT NULL DEFAULT '0'"},
 }
@@ -717,6 +719,71 @@ class Ledger:
             )
             self.conn.commit()
 
+    def load_settings(self) -> dict[str, Any]:
+        """Operator settings changed from Telegram; they override env defaults."""
+        with self._lock:
+            row = self.conn.execute("SELECT v FROM kv WHERE k = 'runtime_settings'").fetchone()
+        if not row:
+            return {}
+        try:
+            value = json.loads(row["v"])
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def save_settings(self, settings: dict[str, Any]) -> None:
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO kv(k, v) VALUES('runtime_settings', ?) "
+                "ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (json.dumps(settings, ensure_ascii=False),),
+            )
+
+    def max_drawdown(self, mode: str) -> dict[str, Any]:
+        """Largest peak-to-trough fall of recorded equity points."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT ts, equity FROM equity_points WHERE mode = ? ORDER BY id ASC", (mode,)
+            ).fetchall()
+        peak = None
+        worst = 0.0
+        worst_pct = 0.0
+        current = 0.0
+        for row in rows:
+            try:
+                value = float(row["equity"])
+            except (TypeError, ValueError):
+                continue
+            if peak is None or value > peak:
+                peak = value
+            fall = peak - value
+            if fall > worst:
+                worst = fall
+                worst_pct = 100.0 * fall / peak if peak else 0.0
+            current = fall
+        return {
+            "max_usd": round(worst, 2),
+            "max_pct": round(worst_pct, 2),
+            "current_usd": round(current, 2),
+            "current_pct": round(100.0 * current / peak, 2) if peak else 0.0,
+            "points": len(rows),
+            "peak": round(peak, 2) if peak is not None else None,
+        }
+
+    def resolution_averages(self, mode: str) -> dict[str, Any]:
+        with self._lock:
+            row = self.conn.execute(
+                """
+                SELECT AVG(CASE WHEN CAST(pnl AS REAL) > 0 THEN CAST(pnl AS REAL) END) AS avg_win,
+                       AVG(CASE WHEN CAST(pnl AS REAL) < 0 THEN CAST(pnl AS REAL) END) AS avg_loss,
+                       MAX(CAST(pnl AS REAL)) AS best, MIN(CAST(pnl AS REAL)) AS worst
+                FROM resolutions WHERE mode = ?
+                """,
+                (mode,),
+            ).fetchone()
+        return {key: (round(float(row[key]), 2) if row[key] is not None else None)
+                for key in ("avg_win", "avg_loss", "best", "worst")}
+
     def load_aggregates(self, mode: str) -> list[dict]:
         with self._lock:
             row = self.conn.execute(
@@ -784,6 +851,8 @@ class Ledger:
             "fee": str(row.get("fee", "")),
             "slippage": str(row.get("slippage", "")),
             "levels": row.get("levels", ""),
+            "decision_at": row.get("decision_at"),
+            "filled_at": row.get("filled_at"),
         }
 
     def _record_copy_details_locked(self, row: dict) -> None:
