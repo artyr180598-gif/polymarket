@@ -220,6 +220,8 @@ class BotConfig:
     dashboard_host: str = "0.0.0.0"
     dashboard_port: int = 8080
     dashboard_pin: str = ""
+    # Read-only token for monitoring (GET endpoints only, never actions).
+    audit_token: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     db_path: str = "data/polybot.db"
@@ -384,6 +386,7 @@ class BotConfig:
             dashboard_host=os.getenv("DASHBOARD_HOST", "0.0.0.0").strip() or "0.0.0.0",
             dashboard_port=_int("PORT", _int("DASHBOARD_PORT", 8080, 1, 65535), 1, 65535),
             dashboard_pin=os.getenv("DASHBOARD_PIN", "").strip(),
+            audit_token=os.getenv("AUDIT_TOKEN", "").strip(),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=str(os.getenv("TELEGRAM_CHAT_ID", "")).strip(),
             db_path=_strategy_db_path(strategy),

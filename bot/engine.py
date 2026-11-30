@@ -4817,8 +4817,11 @@ class TradingEngine:
                 and getattr(self, "_copy_scale_value", None) is None and self.running and uptime > 60):
             add("sizing", "warning", "коэффициент размера ещё не рассчитан (ждём баланс кошелька)")
         recent_errors = sum(1 for ts in self._error_times if now - ts <= 900)
-        add("errors", "warning" if recent_errors else "ok",
-            f"ошибок за 15 минут: {recent_errors}")
+        # One transient API hiccup (e.g. a Polymarket HTTP 500 that the next
+        # poll recovers from) is not a warning; repeated errors are.
+        add("errors", "warning" if recent_errors >= 3 else "ok",
+            f"ошибок за 15 минут: {recent_errors}"
+            + (" (единичный сбой API Polymarket, повтор прошёл)" if 0 < recent_errors < 3 else ""))
 
         if not copy_mode and self.running:
             live = [w for w in self.windows.values()
@@ -4876,10 +4879,15 @@ class TradingEngine:
         return {
             "markets_live": [w.slug for w in sorted(live, key=lambda w: w.end_ts)],
             "orders": [
-                {"outcome": o.outcome, "price": str(o.price), "remaining": str(o.remaining)}
-                for o in self.paper.open_orders()
+                {"outcome": o.outcome, "price": str(o.price), "remaining": str(o.remaining),
+                 "slug": next((w.slug for w in self.windows.values() if o.order_id in w.orders.values()), "")}
+                for o in sorted(self.paper.open_orders(), key=lambda o: (o.outcome, -o.price))
             ],
             "locked": str(self.portfolio.reserved),
+            "locked_resting": str(usdc(sum(
+                (self.portfolio.locks.get(o.order_id, _ZERO) for o in self.paper.open_orders()), _ZERO))),
+            "locked_cancelled": str(usdc(sum(
+                (self.portfolio.locks.get(o.order_id, _ZERO) for o in self.paper.ghosts.values()), _ZERO))),
             "last_fill_at": fills[0]["ts"] if fills else None,
             "fills_24h": fills_24h, "merges_24h": merges_24h, "results_24h": results_24h,
             "halt_reason": self.halt_reason,
