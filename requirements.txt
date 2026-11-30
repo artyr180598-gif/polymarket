@@ -1,6 +1,10 @@
-polymarket-client>=0.1.0
-fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-aiohttp>=3.10.0
-python-dotenv>=1.0.1
-pytest>=8.0.0
+# Pinned to the versions the test suite passed with (reproducible Docker builds).
+fastapi==0.165.0
+starlette==1.7.0
+pydantic==2.13.5
+uvicorn[standard]==0.54.0
+aiohttp==3.14.5
+python-dotenv==1.2.3
+pytest==9.1.1
+# Test client for the dashboard API tests.
+httpx==0.29.0

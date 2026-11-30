@@ -38,6 +38,11 @@ def _cfg(**overrides) -> BotConfig:
         copy_scale=0.1,
         copy_size_mode="scale",
         copy_delay_s=1,
+        # These tests pin other behaviour; the percentage capital limits have
+        # their own tests in test_risk_limits.py.
+        copy_max_trade_pct=0.0,
+        copy_max_market_pct=0.0,
+        copy_max_exposure_pct=0.0,
     )
     raw.update(overrides)
     return BotConfig(**raw)
@@ -193,6 +198,19 @@ class PositionImportTests(unittest.TestCase):
 
 
 class WalletFilterTests(unittest.TestCase):
+    def test_environment_defaults_match_paper_bankroll_asset_scope_and_pause(self) -> None:
+        with patch.dict(os.environ, {
+            "ENABLED_ASSETS": "BTC",
+            "BANKROLL_USD": "4500",
+            "AUTO_START": "false",
+            "TRADING_MODE": "live",
+        }, clear=False):
+            cfg = BotConfig.from_env(env_file="/dev/null")
+        self.assertEqual(cfg.enabled_assets, ["BTC"])
+        self.assertEqual(cfg.bankroll_usd, 4500.0)
+        self.assertFalse(cfg.auto_start)
+        self.assertEqual(cfg.trading_mode, "paper")
+
     def test_a_row_is_copied_only_when_its_own_wallet_matches(self) -> None:
         book = CopyBook()
         cfg = _cfg()
@@ -205,6 +223,49 @@ class WalletFilterTests(unittest.TestCase):
         self.assertIsNotNone(job)
         self.assertIsNone(book.observe(real, now=1_000_052, cfg=cfg))
         self.assertEqual(len(book.jobs), 1)
+
+    def test_empty_asset_allowlist_fails_closed_to_btc(self) -> None:
+        cfg = _cfg(enabled_assets=[])
+        book = CopyBook()
+        btc = book.observe(_buy("0xempty-btc"), now=1_000_050, cfg=cfg)
+        eth = book.observe(
+            _buy("0xempty-eth", slug="eth-updown-5m-1000000"),
+            now=1_000_050, cfg=cfg,
+        )
+        self.assertIsNotNone(btc)
+        self.assertIsNone(eth)
+
+    def test_asset_allowlist_filters_new_exposure_but_allows_closing_events(self) -> None:
+        book = CopyBook()
+        cfg = _cfg(enabled_assets=["BTC"])
+
+        btc_buy = book.observe(_buy("0xbtc", slug="btc-updown-5m-1000000"),
+                               now=1_000_050, cfg=cfg)
+        doge_buy = book.observe(_buy("0xdoge-buy", slug="doge-updown-5m-1000000"),
+                                now=1_000_050, cfg=cfg)
+        doge_sell = book.observe(_buy("0xdoge-sell", side="SELL",
+                                      slug="doge-updown-5m-1000000"),
+                                 now=1_000_050, cfg=cfg)
+        doge_split_row = _buy("0xdoge-split", slug="doge-updown-5m-1000000",
+                                  outcome="", size="0")
+        doge_split_row["type"] = "SPLIT"
+        doge_split_row["side"] = ""
+        doge_split = book.observe(doge_split_row, now=1_000_050, cfg=cfg)
+        doge_merge_row = _buy("0xdoge-merge", slug="doge-updown-5m-1000000",
+                              outcome="", size="12")
+        doge_merge_row["type"] = "MERGE"
+        doge_merge = book.observe(doge_merge_row, now=1_000_050, cfg=cfg)
+        doge_redeem_row = _buy("0xdoge-redeem", slug="doge-updown-5m-1000000",
+                               outcome="Up", size="0")
+        doge_redeem_row["type"] = "REDEEM"
+        doge_redeem = book.observe(doge_redeem_row, now=1_000_050, cfg=cfg)
+
+        self.assertIsNotNone(btc_buy)
+        self.assertIsNone(doge_buy)
+        self.assertIsNotNone(doge_sell)
+        self.assertIsNone(doge_split)
+        self.assertIsNotNone(doge_merge)
+        self.assertIsNotNone(doge_redeem)
 
     def test_distinct_fills_in_one_transaction_are_not_collapsed(self) -> None:
         book = CopyBook()
@@ -445,7 +506,7 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual((desired, carry), (Decimal("0"), Decimal("3.00")))
         self.assertEqual(engine.copy.sized[job.event_id][2], key)
 
-    def test_adaptive_carry_can_accumulate_only_within_same_transaction(self) -> None:
+    def test_adaptive_carry_never_crosses_distinct_fills_in_same_transaction(self) -> None:
         cfg = _cfg(copy_size_mode="adaptive")
         engine = TradingEngine(cfg)
         first = engine.copy.observe(_buy("0xsame-source", size="30"), now=1_000_050, cfg=cfg)
@@ -456,9 +517,9 @@ class ExecuteTests(unittest.TestCase):
         first_size, first_carry = engine._size_once(first, Decimal("0.10"), first_key, Decimal("5"))
         second_size, second_carry = engine._size_once(second, Decimal("0.10"), second_key, Decimal("5"))
 
-        self.assertEqual(first_key, second_key)
+        self.assertNotEqual(first_key, second_key)
         self.assertEqual((first_size, first_carry), (Decimal("0"), Decimal("3.00")))
-        self.assertEqual((second_size, second_carry), (Decimal("6.00"), Decimal("0.00")))
+        self.assertEqual((second_size, second_carry), (Decimal("0"), Decimal("3.00")))
 
     def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
@@ -1001,9 +1062,10 @@ class ExecuteTests(unittest.TestCase):
         job = engine.copy.observe(row, now=1_000_051, cfg=cfg)
         asyncio.run(engine._execute_copy(job, 1_000_052))
         recorded = engine.ledger.copies("paper")[0]
-        self.assertEqual(recorded["status"], "SKIPPED")
-        self.assertEqual(recorded["reason"], "exposure cap")
-        self.assertEqual(engine.portfolio.exposure_cost(), Decimal("0"))
+        # A split above the cap is reduced to the largest size that fits.
+        self.assertEqual(recorded["status"], "PARTIAL")
+        self.assertEqual(recorded["reason"], "capped by exposure cap")
+        self.assertLessEqual(engine.portfolio.exposure_cost(), Decimal("1"))
 
     def test_copy_is_rejected_if_market_closes_during_book_request(self) -> None:
         cfg = _cfg(copy_scale=0.1, bankroll_usd=100)
@@ -1056,8 +1118,12 @@ class ExecuteTests(unittest.TestCase):
         engine._book = book  # type: ignore[method-assign]
         asyncio.run(engine._execute_copy(job, 1_000_051))
         row = engine.ledger.copies("paper")[0]
-        self.assertEqual(row["status"], "SKIPPED")
-        self.assertEqual(row["reason"], "exposure cap")
+        # $1 cap at 0.50: reduced instead of dropped. The taker fee counts
+        # against the cap, so 2 shares ($1.035 with fee) do not fit; 1.95 do.
+        self.assertEqual(row["status"], "PARTIAL")
+        self.assertEqual(row["reason"], "capped by exposure cap")
+        self.assertEqual(Decimal(row["our_size"]), Decimal("1.95"))
+        self.assertLessEqual(engine.portfolio.exposure_cost(), Decimal("1"))
         report = engine.copies_report()
         self.assertEqual(len(report["copies"]), 1)
         self.assertIn("shadow_pnl", report)
@@ -1168,6 +1234,22 @@ class WalletApiTests(unittest.TestCase):
         rows = asyncio.run(engine._fetch_wallet_trades(taker_only=False))
         self.assertEqual([row["transaction_hash"] for row in rows], ["0xfresh", "0xolder"])
         self.assertEqual(len(engine._session.calls), 2)
+
+    def test_identical_rows_in_one_feed_page_keep_both_source_fills(self) -> None:
+        engine = TradingEngine(_cfg())
+        duplicate = _buy("0xidentical", size="10", price="0.40", ts=1_000_100)
+        engine._session = _FakeSession([
+            _FakeResponse({"data": [dict(duplicate), dict(duplicate)],
+                           "pagination": {"has_more": False, "next_cursor": None}}),
+        ])
+        rows = asyncio.run(engine._fetch_wallet_trades(taker_only=False))
+        self.assertEqual(len(rows), 2)
+        self.assertNotEqual(event_key(rows[0]), event_key(rows[1]))
+        first = engine.copy.observe(rows[0], now=1_000_110, cfg=engine.cfg)
+        second = engine.copy.observe(rows[1], now=1_000_111, cfg=engine.cfg)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(len(engine.copy.jobs), 2)
 
     def test_order_book_http_failure_is_not_reported_as_empty_book(self) -> None:
         engine = TradingEngine(_cfg())
@@ -1308,3 +1390,41 @@ def _wallet_trades_since(since: float) -> list[dict]:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceEventSizingIsolationTests(unittest.TestCase):
+    def test_adaptive_carry_key_never_crosses_distinct_fills_in_one_transaction(self) -> None:
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        first = engine.copy.observe(_buy("0xsame-tx", size="5"), now=1_000_050, cfg=engine.cfg)
+        second_row = _buy("0xsame-tx", size="5")
+        second_row["price"] = "0.71"
+        second_row["timestamp"] = 1_000_051
+        second = engine.copy.observe(second_row, now=1_000_051, cfg=engine.cfg)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(first.tx, second.tx)
+        self.assertNotEqual(first.event_id, second.event_id)
+        scale = Decimal("0.1")
+        first_key = engine._copy_size_key(first, scale)
+        second_key = engine._copy_size_key(second, scale)
+        self.assertNotEqual(first_key, second_key)
+
+    def test_adaptive_sizing_does_not_transfer_subminimum_remainder_to_next_event(self) -> None:
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        first = engine.copy.observe(_buy("0xsame-tx", size="5"), now=1_000_050, cfg=engine.cfg)
+        second_row = _buy("0xsame-tx", size="5")
+        second_row["price"] = "0.71"
+        second_row["timestamp"] = 1_000_051
+        second = engine.copy.observe(second_row, now=1_000_051, cfg=engine.cfg)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        scale = Decimal("0.1")
+        first_key = engine._copy_size_key(first, scale)
+        second_key = engine._copy_size_key(second, scale)
+        first_size, first_carry = engine._size_once(first, scale, first_key, Decimal("1"))
+        second_size, second_carry = engine._size_once(second, scale, second_key, Decimal("1"))
+        self.assertEqual(first_size, Decimal("0"))
+        self.assertEqual(second_size, Decimal("0"))
+        self.assertEqual(first_carry, Decimal("0.5"))
+        self.assertEqual(second_carry, Decimal("0.5"))
+        self.assertEqual(len(engine.copy.carry), 2)

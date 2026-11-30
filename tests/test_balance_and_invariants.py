@@ -33,13 +33,13 @@ def _cfg(**overrides) -> BotConfig:
 
 
 class BalanceTests(unittest.TestCase):
-    def test_the_default_paper_bank_is_1500(self) -> None:
+    def test_the_default_paper_bank_is_4500(self) -> None:
         with patch.dict(os.environ, {"STRATEGY": "copy_wallet", "BANKROLL_USD": ""}):
             cfg = BotConfig.from_env()
-        self.assertEqual(cfg.bankroll_usd, 1500.0)
+        self.assertEqual(cfg.bankroll_usd, 4500.0)
         with patch.dict(os.environ, {"STRATEGY": "maker_ladder", "BANKROLL_USD": ""}):
             cfg = BotConfig.from_env()
-        self.assertEqual(cfg.bankroll_usd, 1500.0)
+        self.assertEqual(cfg.bankroll_usd, 4500.0)
 
     def test_an_existing_ledger_keeps_the_balance_it_was_created_with(self) -> None:
         cfg = _cfg(bankroll_usd=2750)

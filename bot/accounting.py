@@ -17,6 +17,8 @@ Marks are caller-supplied (best bid). There is no hidden spot model here.
 from __future__ import annotations
 
 import time as _time
+import uuid as _uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
@@ -105,6 +107,108 @@ class Portfolio:
     markets: dict[str, MarketBook] = field(default_factory=dict)
     day_key: str = ""
     day_baseline: Decimal = _ZERO
+    # Uncommitted journal entries. The engine drains them into the SQLite
+    # ``journal`` table in the same transaction as the portfolio snapshot.
+    journal: list[dict] = field(default_factory=list, repr=False, compare=False)
+    journal_source: str = field(default="", repr=False, compare=False)
+
+    # ---- journal ---------------------------------------------------------
+
+    def _journal(self, op: str, *, slug: str = "", cash: Decimal = _ZERO,
+                 reserved: Decimal = _ZERO, realized: Decimal = _ZERO,
+                 fees: Decimal = _ZERO, gas: Decimal = _ZERO,
+                 lots: list[tuple[str, Decimal, Decimal, Decimal]] | None = None,
+                 initial: Decimal = _ZERO, **extra) -> None:
+        """Append one exact, replayable delta. ``lots``: (outcome, Δshares, Δcost, Δfees)."""
+        entry = {
+            "id": _uuid.uuid4().hex,
+            "ts": _time.time(),
+            "op": op,
+            "source": self.journal_source,
+            "slug": slug,
+            "cash": str(cash),
+            "reserved": str(reserved),
+            "realized": str(realized),
+            "fees": str(fees),
+            "gas": str(gas),
+            "initial": str(initial),
+            "lots": [[name, str(ds), str(dc), str(df)] for name, ds, dc, df in (lots or [])],
+        }
+        for key, value in extra.items():
+            entry[key] = str(value) if isinstance(value, Decimal) else value
+        self.journal.append(entry)
+
+    def take_journal(self) -> list[dict]:
+        entries, self.journal = self.journal, []
+        return entries
+
+    def restore_journal(self, entries: list[dict]) -> None:
+        """Put back entries whose commit failed, ahead of newer ones."""
+        self.journal = list(entries) + self.journal
+
+    @contextmanager
+    def source(self, name: str):
+        """Attribute every journal entry inside the block to ``name``."""
+        previous = self.journal_source
+        self.journal_source = str(name or "")
+        try:
+            yield
+        finally:
+            self.journal_source = previous
+
+    def opening_entry(self) -> dict:
+        """A full state snapshot used as the journal starting point."""
+        return {
+            "id": _uuid.uuid4().hex,
+            "ts": _time.time(),
+            "op": "OPENING",
+            "source": "snapshot",
+            "slug": "",
+            "initial_cash": str(self.initial_cash),
+            "cash": str(self.cash),
+            "reserved": str(self.reserved),
+            "realized": str(self.realized),
+            "fees": str(self.fees_paid),
+            "gas": str(self.gas_paid),
+            "positions": {
+                slug: {
+                    name: [str(lot.shares), str(lot.cost), str(lot.fees)]
+                    for name, lot in book.outcomes.items()
+                    if lot.shares or lot.cost or lot.fees
+                }
+                for slug, book in self.markets.items()
+            },
+        }
+
+    def check_invariants(self) -> list[str]:
+        """Return human-readable violations of the accounting identities.
+
+        Book-value identity (exact for every operation this class performs):
+            cash + reserved + Σ(lot.cost + lot.fees) = initial_cash + realized
+        """
+        problems: list[str] = []
+        tol = Decimal("0.000001")
+        if self.cash < -tol:
+            problems.append(f"свободные деньги отрицательные: {self.cash}")
+        if self.reserved < -tol:
+            problems.append(f"резерв отрицательный: {self.reserved}")
+        locked = usdc(sum(self.locks.values(), _ZERO))
+        if abs(locked - self.reserved) > tol:
+            problems.append(f"резерв {self.reserved} не равен сумме залогов {locked}")
+        held = _ZERO
+        for slug, book in self.markets.items():
+            for name, lot in book.outcomes.items():
+                if lot.shares < 0 or lot.cost < 0 or lot.fees < 0:
+                    problems.append(f"отрицательный лот {slug} {name}: {lot.shares} шт, {lot.cost}, {lot.fees}")
+                held += lot.cost + lot.fees
+        left = usdc(self.cash + self.reserved + held)
+        right = usdc(self.initial_cash + self.realized)
+        if abs(left - right) > tol:
+            problems.append(
+                f"баланс не сходится: деньги+резерв+стоимость позиций {left} ≠ "
+                f"старт+реализованный результат {right} (разница {usdc(left - right)})"
+            )
+        return problems
 
     def __post_init__(self) -> None:
         self.initial_cash = usdc(D(self.initial_cash))
@@ -159,6 +263,8 @@ class Portfolio:
         lot = book.lot(outcome)
         lot.shares = shares_q(lot.shares + qty)
         lot.cost = usdc(lot.cost + value)
+        self._journal("IMPORT", slug=slug, cash=-value, lots=[(outcome, qty, value, _ZERO)],
+                      condition_id=condition_id, asset=asset, timeframe=timeframe)
 
     def lock(self, order_id: str, amount: Decimal) -> bool:
         """Reserve collateral for a resting buy. Equity does not change."""
@@ -170,6 +276,7 @@ class Portfolio:
         self.cash = usdc(self.cash - amount)
         self.reserved = usdc(self.reserved + amount)
         self.locks[order_id] = amount
+        self._journal("LOCK", cash=-amount, reserved=amount, order_id=order_id)
         return True
 
     def unlock(self, order_id: str) -> Decimal:
@@ -178,6 +285,7 @@ class Portfolio:
             return _ZERO
         self.reserved = usdc(self.reserved - amount)
         self.cash = usdc(self.cash + amount)
+        self._journal("UNLOCK", cash=amount, reserved=-amount, order_id=order_id)
         return amount
 
     def buy_fill(
@@ -228,6 +336,10 @@ class Portfolio:
         lot.cost = usdc(lot.cost + notional)
         lot.fees = usdc(lot.fees + fee_usdc)
         self.fees_paid = usdc(self.fees_paid + fee_usdc)
+        self._journal("BUY", slug=slug, cash=-extra, reserved=-take_lock, fees=fee_usdc,
+                      lots=[(outcome, qty, notional, fee_usdc)], price=px,
+                      condition_id=condition_id, asset=asset, timeframe=timeframe,
+                      order_id=order_id)
         return spend
 
     def merge(self, slug: str, pairs: Decimal, gas: Decimal = _ZERO) -> Decimal:
@@ -248,12 +360,15 @@ class Portfolio:
         gas_usdc = usdc(D(gas))
         if gas_usdc > usdc(self.cash + qty):
             raise ValueError("not enough cash for gas")
-        taken = [_take(lot, qty) for lot in lots]
+        names = [name for name, lot in book.outcomes.items() if lot.shares > 0]
+        taken = [_take_exact(lot, qty) for lot in lots]
         self.cash = usdc(self.cash + qty - gas_usdc)  # qty complete sets × $1
         self.gas_paid = usdc(self.gas_paid + gas_usdc)
-        pnl = usdc(qty - sum((cost + fee for cost, fee in taken), _ZERO) - gas_usdc)
+        pnl = usdc(qty - sum((cost + fee for cost, fee, _removed in taken), _ZERO) - gas_usdc)
         self.realized = usdc(self.realized + pnl)
         book.realized = usdc(book.realized + pnl)
+        self._journal("MERGE", slug=slug, cash=usdc(qty - gas_usdc), realized=pnl, gas=gas_usdc,
+                      lots=[(name, -removed, -cost, -fee) for name, (cost, fee, removed) in zip(names, taken)])
         return pnl
 
     def sell_fill(
@@ -282,12 +397,14 @@ class Portfolio:
         fee_usdc = usdc(D(fee))
         if fee_usdc > usdc(self.cash + proceeds):
             raise ValueError("not enough cash for the sell fee")
-        cost, released_fee = _take(lot, qty)
+        cost, released_fee, removed = _take_exact(lot, qty)
         self.cash = usdc(self.cash + proceeds - fee_usdc)
         self.fees_paid = usdc(self.fees_paid + fee_usdc)
         pnl = usdc(proceeds - cost - released_fee - fee_usdc)
         self.realized = usdc(self.realized + pnl)
         book.realized = usdc(book.realized + pnl)
+        self._journal("SELL", slug=slug, cash=usdc(proceeds - fee_usdc), realized=pnl, fees=fee_usdc,
+                      lots=[(outcome, -removed, -cost, -released_fee)], price=px)
         return pnl
 
     def split(
@@ -329,6 +446,9 @@ class Portfolio:
         down.shares = shares_q(down.shares + qty)
         up.cost = usdc(up.cost + half)
         down.cost = usdc(down.cost + (cost - half))
+        self._journal("SPLIT", slug=slug, cash=-cost,
+                      lots=[(first, qty, half, _ZERO), (second, qty, usdc(cost - half), _ZERO)],
+                      condition_id=condition_id, asset=asset, timeframe=timeframe)
         return cost
 
     def redeem_outcome(self, slug: str, outcome: str, shares: Decimal, payout_per_share: Decimal, gas: Decimal = _ZERO) -> Decimal:
@@ -343,12 +463,14 @@ class Portfolio:
         payout = usdc(qty * rate)
         if gas_usdc > usdc(self.cash + payout):
             raise ValueError("not enough cash for redeem gas")
-        cost, fee = _take(lot, qty)
+        cost, fee, removed = _take_exact(lot, qty)
         pnl = usdc(payout - cost - fee - gas_usdc)
         self.cash = usdc(self.cash + payout - gas_usdc)
         self.gas_paid = usdc(self.gas_paid + gas_usdc)
         self.realized = usdc(self.realized + pnl)
         book.realized = usdc(book.realized + pnl)
+        self._journal("REDEEM", slug=slug, cash=usdc(payout - gas_usdc), realized=pnl, gas=gas_usdc,
+                      lots=[(outcome, -removed, -cost, -fee)], payout_per_share=rate)
         if book.open_shares() <= 0:
             book.closed = True
             book.closed_ts = _time.time()
@@ -365,6 +487,7 @@ class Portfolio:
         payout = _ZERO
         released_cost = _ZERO
         released_fees = _ZERO
+        lot_deltas: list[tuple[str, Decimal, Decimal, Decimal]] = []
         for name, lot in list(book.outcomes.items()):
             if lot.shares <= 0 and lot.cost <= 0 and lot.fees <= 0:
                 continue
@@ -372,6 +495,7 @@ class Portfolio:
                 payout += lot.shares  # $1 per share
             released_cost += lot.cost
             released_fees += lot.fees
+            lot_deltas.append((name, -lot.shares, -lot.cost, -lot.fees))
         payout = usdc(payout)
         gas_usdc = usdc(D(gas))
         if gas_usdc > usdc(self.cash + payout):
@@ -385,6 +509,8 @@ class Portfolio:
         pnl = usdc(payout - released_cost - released_fees - gas_usdc)
         self.realized = usdc(self.realized + pnl)
         book.realized = usdc(book.realized + pnl)
+        self._journal("SETTLE", slug=slug, cash=usdc(payout - gas_usdc), realized=pnl, gas=gas_usdc,
+                      lots=lot_deltas, winner=winner)
         book.resolved = True
         book.winner = winner
         book.closed = True
@@ -424,6 +550,25 @@ class Portfolio:
     def day_pnl(self, equity_now: Decimal) -> Decimal:
         return usdc(D(equity_now) - self.day_baseline)
 
+    def adjust_capital(self, amount: Decimal) -> Decimal:
+        """Add (or withdraw) virtual capital. Not income: realized is unchanged.
+
+        initial_cash and cash move together, so the book-value identity and
+        every PnL figure stay correct; return % is measured on the new base.
+        """
+        amount = usdc(D(amount))
+        if amount == 0:
+            return _ZERO
+        if self.cash + amount < 0:
+            raise ValueError("нельзя вывести больше свободных денег")
+        if self.initial_cash + amount <= 0:
+            raise ValueError("стартовый капитал должен остаться положительным")
+        self.cash = usdc(self.cash + amount)
+        self.initial_cash = usdc(self.initial_cash + amount)
+        self.day_baseline = usdc(self.day_baseline + amount)
+        self._journal("CAPITAL", cash=amount, initial=amount)
+        return amount
+
     def credit_income(self, kind: str, amount: Decimal) -> Decimal:
         """Book a rebate or liquidity reward as its own line.
 
@@ -433,8 +578,11 @@ class Portfolio:
         amount = usdc(D(amount))
         if amount == 0:
             return _ZERO
+        if kind not in ("maker_rebate", "taker_rebate", "reward"):
+            raise ValueError(f"unknown income kind {kind}")
         self.cash = usdc(self.cash + amount)
         self.realized = usdc(self.realized + amount)
+        self._journal("INCOME", cash=amount, realized=amount, kind=kind)
         if kind == "maker_rebate":
             self.maker_rebates = usdc(self.maker_rebates + amount)
         elif kind == "taker_rebate":
@@ -562,8 +710,19 @@ class Portfolio:
 
 def _take(lot: Lot, qty: Decimal) -> tuple[Decimal, Decimal]:
     """Remove ``qty`` shares and the matching fraction of cost and fees."""
+    cost, fee, _removed = _take_exact(lot, qty)
+    return cost, fee
+
+
+def _take_exact(lot: Lot, qty: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+    """Like ``_take`` but also returns the shares actually removed.
+
+    The final take sweeps sub-share dust, so the removed quantity can exceed
+    ``qty`` by up to one share quantum; the journal must record that exactly.
+    """
     if lot.shares <= 0:
-        return _ZERO, _ZERO
+        return _ZERO, _ZERO, _ZERO
+    before = lot.shares
     frac = qty / lot.shares
     cost = usdc(lot.cost * frac)
     fee = usdc(lot.fees * frac)
@@ -578,7 +737,7 @@ def _take(lot: Lot, qty: Decimal) -> tuple[Decimal, Decimal]:
         lot.shares = shares_q(lot.shares - qty)
         lot.cost = usdc(lot.cost - cost)
         lot.fees = usdc(lot.fees - fee)
-    return cost, fee
+    return cost, fee, before - lot.shares
 
 
 def _utc_day(now: datetime | None = None) -> str:

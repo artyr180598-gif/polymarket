@@ -73,7 +73,7 @@ class AuditExportTests(unittest.TestCase):
 
             self.assertEqual(exported["row_counts"], {
                 "fills": 1, "copies": 1, "merges": 1,
-                "resolutions": 1, "equity_points": 1,
+                "resolutions": 1, "equity_points": 1, "journal": 0,
             })
             self.assertEqual(before, after)
             self.assertEqual(len(exported["tables"]["fills"]), 1)

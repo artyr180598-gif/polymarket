@@ -32,13 +32,28 @@ def create_app(engine: TradingEngine, lifespan=None) -> FastAPI:
 
     @app.get("/api/health")
     async def health() -> dict:
+        # Liveness for the Railway healthcheck stays HTTP 200; the operational
+        # status (ok/waiting/warning/error/paused) is reported in the body.
+        try:
+            status = engine.health()["status"]
+        except Exception:  # noqa: BLE001
+            status = "unknown"
         return {
             "ok": True,
             "mode": engine.mode,
             "running": engine.running,
             "paused": engine.paused,
+            "status": status,
             "pin_required": bool(engine.cfg.dashboard_pin),
         }
+
+    @app.get("/api/health/details", dependencies=[Depends(verify_pin)])
+    async def health_details() -> JSONResponse:
+        return JSONResponse(engine.health())
+
+    @app.get("/api/statistics", dependencies=[Depends(verify_pin)])
+    async def statistics() -> JSONResponse:
+        return JSONResponse(engine.statistics())
 
     @app.get("/api/audit/export", dependencies=[Depends(verify_pin)])
     async def audit_export() -> JSONResponse:

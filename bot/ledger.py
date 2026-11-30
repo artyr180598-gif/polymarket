@@ -37,6 +37,8 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "execution_at": "REAL",
         "execution_lag_s": "REAL",
         "total_lag_s": "REAL",
+        "decision_at": "REAL",
+        "filled_at": "REAL",
     },
     "equity_points": {"realized": "TEXT NOT NULL DEFAULT '0'"},
 }
@@ -155,6 +157,38 @@ class Ledger:
                     slippage TEXT NOT NULL DEFAULT '',
                     levels TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS journal (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_id TEXT NOT NULL UNIQUE,
+                    ts REAL NOT NULL,
+                    mode TEXT NOT NULL,
+                    op TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    slug TEXT NOT NULL DEFAULT '',
+                    data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS journal_mode_seq ON journal(mode, seq);
+                CREATE TABLE IF NOT EXISTS copy_events (
+                    event_id TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    wallet TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL DEFAULT '',
+                    side TEXT NOT NULL DEFAULT '',
+                    slug TEXT NOT NULL DEFAULT '',
+                    outcome TEXT NOT NULL DEFAULT '',
+                    token_id TEXT NOT NULL DEFAULT '',
+                    tx TEXT NOT NULL DEFAULT '',
+                    wallet_size TEXT NOT NULL DEFAULT '',
+                    wallet_price TEXT NOT NULL DEFAULT '',
+                    trade_ts REAL NOT NULL DEFAULT 0,
+                    detected_at REAL NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    reason TEXT NOT NULL DEFAULT '',
+                    batch_id TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (mode, wallet, event_id)
+                );
+                CREATE INDEX IF NOT EXISTS copy_events_detected ON copy_events(mode, wallet, detected_at);
                 CREATE TABLE IF NOT EXISTS equity_points (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts REAL NOT NULL,
@@ -241,7 +275,7 @@ class Ledger:
             finally:
                 backup_conn.close()
 
-            tables = ("fills", "merges", "resolutions", "copies", "equity_points")
+            tables = ("fills", "merges", "resolutions", "copies", "equity_points", "journal", "copy_events")
             counts: dict[str, int] = {}
             try:
                 self.conn.execute("BEGIN IMMEDIATE")
@@ -253,11 +287,12 @@ class Ledger:
                     )
                     self.conn.execute(f"DELETE FROM {table} WHERE mode = ?", ("paper",))
                 self.conn.execute(
-                    "DELETE FROM kv WHERE k IN (?, ?, ?) "
+                    "DELETE FROM kv WHERE k IN (?, ?, ?, ?) "
                     "OR k LIKE 'copy:paper:%' "
                     "OR k LIKE 'copy_pending:paper:%' "
+                    "OR k LIKE 'copy_agg:paper:%' "
                     "OR k LIKE 'wallet_positions_imported:paper:%'",
-                    ("portfolio:paper", "copy:paper", "copy_pending:paper"),
+                    ("portfolio:paper", "copy:paper", "copy_pending:paper", "copy_agg:paper"),
                 )
                 reset_at = time.time()
                 self.conn.execute(
@@ -346,6 +381,137 @@ class Ledger:
             [row[name] for name in columns],
         )
 
+    def _write_journal_locked(self, mode: str, entries: list[dict] | None) -> None:
+        """Append journal entries inside the caller's open transaction."""
+        for entry in entries or []:
+            self.conn.execute(
+                "INSERT INTO journal(entry_id, ts, mode, op, source, slug, data) VALUES(?,?,?,?,?,?,?)",
+                (
+                    str(entry["id"]), float(entry.get("ts") or time.time()), mode,
+                    str(entry.get("op") or ""), str(entry.get("source") or ""),
+                    str(entry.get("slug") or ""), json.dumps(entry, ensure_ascii=False),
+                ),
+            )
+
+    # ---- copy event inbox ----------------------------------------------------
+    # One row per observed source event, inserted before the event can be
+    # executed. INSERT OR IGNORE makes observation idempotent across polls and
+    # restarts; ``status`` records the final fate of every event.
+
+    _EVENT_STATUSES = ("PENDING", "QUEUED", "EXECUTED", "PARTIAL", "SKIPPED", "FAILED")
+
+    def _insert_events_locked(self, mode: str, events: list[dict] | None) -> None:
+        now = time.time()
+        for event in events or []:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO copy_events(event_id, mode, wallet, kind, side, slug, outcome,
+                    token_id, tx, wallet_size, wallet_price, trade_ts, detected_at, status, updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?)
+                """,
+                (
+                    str(event["event_id"]), mode, self.scope_wallet, str(event.get("kind") or ""),
+                    str(event.get("side") or ""), str(event.get("slug") or ""),
+                    str(event.get("outcome") or ""), str(event.get("token_id") or ""),
+                    str(event.get("tx") or ""), str(event.get("wallet_size") or ""),
+                    str(event.get("wallet_price") or ""), float(event.get("trade_ts") or 0),
+                    float(event.get("detected_at") or now), now,
+                ),
+            )
+
+    def _set_event_status_locked(self, mode: str, event_id: str, status: str, reason: str = "",
+                                 batch_id: str = "") -> None:
+        if not event_id:
+            return
+        if status not in self._EVENT_STATUSES:
+            raise ValueError(f"unknown event status {status}")
+        self.conn.execute(
+            "UPDATE copy_events SET status = ?, reason = ?, batch_id = ?, updated_at = ? "
+            "WHERE mode = ? AND wallet = ? AND event_id = ?",
+            (status, str(reason or "")[:300], str(batch_id or ""), time.time(), mode,
+             self.scope_wallet, event_id),
+        )
+
+    def set_event_status(self, mode: str, event_id: str, status: str, reason: str = "",
+                         batch_id: str = "") -> None:
+        with self._lock, self.conn:
+            self._set_event_status_locked(mode, event_id, status, reason, batch_id)
+
+    def recent_event_ids(self, mode: str, limit: int = 20000) -> list[str]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT event_id FROM copy_events WHERE mode = ? AND wallet = ? "
+                "ORDER BY detected_at DESC, rowid DESC LIMIT ?",
+                (mode, self.scope_wallet, int(limit)),
+            ).fetchall()
+        return [str(row[0]) for row in reversed(rows)]
+
+    def event_fates(self, mode: str, since: float | None = None) -> dict[str, int]:
+        sql = "SELECT status, COUNT(*) FROM copy_events WHERE mode = ? AND wallet = ?"
+        args: list[Any] = [mode, self.scope_wallet]
+        if since is not None:
+            sql += " AND detected_at >= ?"
+            args.append(float(since))
+        sql += " GROUP BY status"
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    def events(self, mode: str, *, status: str | None = None, limit: int = 50,
+               since: float | None = None) -> list[dict]:
+        sql = "SELECT * FROM copy_events WHERE mode = ? AND wallet = ?"
+        args: list[Any] = [mode, self.scope_wallet]
+        if status:
+            sql += " AND status = ?"
+            args.append(status)
+        if since is not None:
+            sql += " AND detected_at >= ?"
+            args.append(float(since))
+        sql += " ORDER BY detected_at DESC, rowid DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        return [dict(row) for row in rows]
+
+    def skip_reasons(self, mode: str, since: float | None = None, limit: int = 8) -> list[tuple[str, int]]:
+        sql = ("SELECT reason, COUNT(*) AS n FROM copy_events WHERE mode = ? AND wallet = ? "
+               "AND status IN ('SKIPPED','FAILED')")
+        args: list[Any] = [mode, self.scope_wallet]
+        if since is not None:
+            sql += " AND detected_at >= ?"
+            args.append(float(since))
+        sql += " GROUP BY reason ORDER BY n DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        return [(str(row[0]), int(row[1])) for row in rows]
+
+    def append_journal(self, mode: str, entries: list[dict]) -> None:
+        with self._lock, self.conn:
+            self._write_journal_locked(mode, entries)
+
+    def journal_count(self, mode: str) -> int:
+        with self._lock:
+            row = self.conn.execute("SELECT COUNT(*) FROM journal WHERE mode = ?", (mode,)).fetchone()
+        return int(row[0])
+
+    def journal_entries(self, mode: str, after_seq: int = 0, limit: int | None = None) -> list[tuple[int, dict]]:
+        """(seq, entry) pairs in commit order, starting after ``after_seq``."""
+        sql = "SELECT seq, data FROM journal WHERE mode = ? AND seq > ? ORDER BY seq ASC"
+        args: list[Any] = [mode, int(after_seq)]
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(int(limit))
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        out: list[tuple[int, dict]] = []
+        for row in rows:
+            try:
+                out.append((int(row["seq"]), json.loads(row["data"])))
+            except (TypeError, ValueError):
+                out.append((int(row["seq"]), {"id": f"corrupt-{row['seq']}", "op": "CORRUPT"}))
+        return out
+
     def wallet_positions_imported(self, mode: str, wallet: str) -> bool:
         key = f"wallet_positions_imported:{mode}:{wallet.lower()}"
         with self._lock:
@@ -353,11 +519,13 @@ class Ledger:
         return bool(row)
 
     def save_wallet_positions_import(
-        self, mode: str, wallet: str, portfolio: dict, summary: dict[str, Any]
+        self, mode: str, wallet: str, portfolio: dict, summary: dict[str, Any],
+        journal: list[dict] | None = None,
     ) -> None:
         """Commit the opening portfolio and its import marker atomically."""
         key = f"wallet_positions_imported:{mode}:{wallet.lower()}"
         with self._lock, self.conn:
+            self._write_journal_locked(mode, journal)
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                 (f"portfolio:{mode}", json.dumps(portfolio, ensure_ascii=False)),
@@ -367,20 +535,30 @@ class Ledger:
                 (key, json.dumps(summary, ensure_ascii=False)),
             )
 
-    def save_portfolio(self, mode: str, blob: dict) -> None:
-        with self._lock:
+    def save_portfolio(self, mode: str, blob: dict, journal: list[dict] | None = None) -> None:
+        with self._lock, self.conn:
+            self._write_journal_locked(mode, journal)
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                 (f"portfolio:{mode}", json.dumps(blob)),
             )
-            self.conn.commit()
 
-    def save_copy_checkpoint(self, mode: str, portfolio: dict, copy: dict, pending: list[dict]) -> None:
-        """Commit related snapshots together, so a restart cannot mix generations."""
-        values = ((f"portfolio:{mode}", portfolio),
-                  (self._copy_key("copy", mode), copy),
-                  (self._copy_key("copy_pending", mode), pending))
+    def save_copy_checkpoint(
+        self, mode: str, portfolio: dict, copy: dict | None, pending: list[dict],
+        journal: list[dict] | None = None, events: list[dict] | None = None,
+    ) -> None:
+        """Commit related snapshots together, so a restart cannot mix generations.
+
+        ``copy`` None keeps the stored copy blob: the multi-megabyte seen-id
+        state is flushed on its own slower cadence.
+        """
+        values = [(f"portfolio:{mode}", portfolio),
+                  (self._copy_key("copy_pending", mode), pending)]
+        if copy is not None:
+            values.append((self._copy_key("copy", mode), copy))
         with self._lock, self.conn:
+            self._write_journal_locked(mode, journal)
+            self._insert_events_locked(mode, events)
             for key, value in values:
                 self.conn.execute(
                     "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
@@ -542,64 +720,167 @@ class Ledger:
             )
             self.conn.commit()
 
+    def load_settings(self) -> dict[str, Any]:
+        """Operator settings changed from Telegram; they override env defaults."""
+        with self._lock:
+            row = self.conn.execute("SELECT v FROM kv WHERE k = 'runtime_settings'").fetchone()
+        if not row:
+            return {}
+        try:
+            value = json.loads(row["v"])
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def save_settings(self, settings: dict[str, Any]) -> None:
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO kv(k, v) VALUES('runtime_settings', ?) "
+                "ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (json.dumps(settings, ensure_ascii=False),),
+            )
+
+    def max_drawdown(self, mode: str) -> dict[str, Any]:
+        """Largest peak-to-trough fall of recorded equity points."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT ts, equity FROM equity_points WHERE mode = ? ORDER BY id ASC", (mode,)
+            ).fetchall()
+        peak = None
+        worst = 0.0
+        worst_pct = 0.0
+        current = 0.0
+        for row in rows:
+            try:
+                value = float(row["equity"])
+            except (TypeError, ValueError):
+                continue
+            if peak is None or value > peak:
+                peak = value
+            fall = peak - value
+            if fall > worst:
+                worst = fall
+                worst_pct = 100.0 * fall / peak if peak else 0.0
+            current = fall
+        return {
+            "max_usd": round(worst, 2),
+            "max_pct": round(worst_pct, 2),
+            "current_usd": round(current, 2),
+            "current_pct": round(100.0 * current / peak, 2) if peak else 0.0,
+            "points": len(rows),
+            "peak": round(peak, 2) if peak is not None else None,
+        }
+
+    def resolution_averages(self, mode: str) -> dict[str, Any]:
+        with self._lock:
+            row = self.conn.execute(
+                """
+                SELECT AVG(CASE WHEN CAST(pnl AS REAL) > 0 THEN CAST(pnl AS REAL) END) AS avg_win,
+                       AVG(CASE WHEN CAST(pnl AS REAL) < 0 THEN CAST(pnl AS REAL) END) AS avg_loss,
+                       MAX(CAST(pnl AS REAL)) AS best, MIN(CAST(pnl AS REAL)) AS worst
+                FROM resolutions WHERE mode = ?
+                """,
+                (mode,),
+            ).fetchone()
+        return {key: (round(float(row[key]), 2) if row[key] is not None else None)
+                for key in ("avg_win", "avg_loss", "best", "worst")}
+
+    def load_aggregates(self, mode: str) -> list[dict]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT v FROM kv WHERE k = ?", (self._copy_key("copy_agg", mode),)
+            ).fetchone()
+        if not row:
+            return []
+        try:
+            value = json.loads(row["v"])
+        except (TypeError, ValueError):
+            return []
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+    def save_aggregation(self, mode: str, buckets: list[dict], pending: list[dict],
+                         fates: dict[str, tuple[str, str, str]]) -> None:
+        """Move events into aggregation buckets atomically with the queue."""
+        with self._lock, self.conn:
+            for event_id, fate in fates.items():
+                self._set_event_status_locked(mode, event_id, *fate)
+            for key, value in ((self._copy_key("copy_agg", mode), buckets),
+                               (self._copy_key("copy_pending", mode), pending)):
+                self.conn.execute(
+                    "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
+
     def record_copy(self, **row: Any) -> None:
         with self._lock, self.conn:
-            self._insert(
-                "copies",
-                {
-                    "ts": row.get("ts", time.time()),
-                    "mode": row["mode"],
-                    "wallet": self.scope_wallet,
-                    "slug": row["slug"],
-                    "tx": row.get("tx", ""),
-                    "event_id": row.get("event_id", ""),
-                    "wallet_ts": row.get("wallet_ts", 0),
-                    "detected_at": row.get("detected_at", 0),
-                    "lag_s": row.get("lag_s", 0),
-                    "execution_at": row.get("execution_at"),
-                    "execution_lag_s": row.get("execution_lag_s"),
-                    "total_lag_s": row.get("total_lag_s"),
-                    "side": row.get("side", ""),
-                    "outcome": row.get("outcome", ""),
-                    "wallet_size": str(row.get("wallet_size", "")),
-                    "wallet_price": str(row.get("wallet_price", "")),
-                    "scale": str(row.get("scale", "")),
-                    "scaled_size": str(row.get("scaled_size", "")),
-                    "carry": str(row.get("carry", "")),
-                    "status": row.get("status", ""),
-                    "reason": row.get("reason", ""),
-                    "our_size": str(row.get("our_size", "")),
-                    "our_price": str(row.get("our_price", "")),
-                    "fee": str(row.get("fee", "")),
-                    "slippage": str(row.get("slippage", "")),
-                    "levels": row.get("levels", ""),
-                },
-            )
-            for fill in row.get("detail_fills") or []:
-                detail = dict(fill)
-                detail.setdefault("wallet", self.scope_wallet)
-                self._insert("fills", detail)
-            if row.get("detail_merge"):
-                detail_merge = dict(row["detail_merge"])
-                detail_merge.setdefault("wallet", self.scope_wallet)
-                self._insert("merges", detail_merge)
-            if row.get("detail_resolution"):
-                winner = str(row["detail_resolution"].get("winner") or "").strip()
-                if not winner or winner.lower() in ("none", "null", "unknown"):
-                    raise ValueError(f"refusing copy resolution without a verified winner: {winner!r}")
-                self._insert("resolutions", row["detail_resolution"], """
-                    ON CONFLICT(mode, slug) DO UPDATE SET ts=excluded.ts,
-                    winner=excluded.winner, pnl=excluded.pnl, payout=excluded.payout,
-                    condition_id=excluded.condition_id
-                """)
-            checkpoint = row.get("checkpoint")
-            if checkpoint is not None:
-                for key, value in checkpoint.items():
-                    self.conn.execute(
-                        "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-                        (key, json.dumps(value, ensure_ascii=False)),
-                    )
-            self.conn.commit()
+            self._write_journal_locked(row["mode"], row.get("journal"))
+            fate = row.get("event_fate")
+            if fate:
+                self._set_event_status_locked(row["mode"], row.get("event_id", ""), *fate)
+            for member_id, member_fate in (row.get("member_fates") or {}).items():
+                self._set_event_status_locked(row["mode"], member_id, *member_fate)
+            for extra in row.get("extra_rows") or []:
+                self._insert("copies", self._copy_values({**extra, "mode": row["mode"]}))
+            self._insert("copies", self._copy_values(row))
+            self._record_copy_details_locked(row)
+
+    def _copy_values(self, row: dict) -> dict:
+        return {
+            "ts": row.get("ts", time.time()),
+            "mode": row["mode"],
+            "wallet": self.scope_wallet,
+            "slug": row["slug"],
+            "tx": row.get("tx", ""),
+            "event_id": row.get("event_id", ""),
+            "wallet_ts": row.get("wallet_ts", 0),
+            "detected_at": row.get("detected_at", 0),
+            "lag_s": row.get("lag_s", 0),
+            "execution_at": row.get("execution_at"),
+            "execution_lag_s": row.get("execution_lag_s"),
+            "total_lag_s": row.get("total_lag_s"),
+            "side": row.get("side", ""),
+            "outcome": row.get("outcome", ""),
+            "wallet_size": str(row.get("wallet_size", "")),
+            "wallet_price": str(row.get("wallet_price", "")),
+            "scale": str(row.get("scale", "")),
+            "scaled_size": str(row.get("scaled_size", "")),
+            "carry": str(row.get("carry", "")),
+            "status": row.get("status", ""),
+            "reason": row.get("reason", ""),
+            "our_size": str(row.get("our_size", "")),
+            "our_price": str(row.get("our_price", "")),
+            "fee": str(row.get("fee", "")),
+            "slippage": str(row.get("slippage", "")),
+            "levels": row.get("levels", ""),
+            "decision_at": row.get("decision_at"),
+            "filled_at": row.get("filled_at"),
+        }
+
+    def _record_copy_details_locked(self, row: dict) -> None:
+        for fill in row.get("detail_fills") or []:
+            detail = dict(fill)
+            detail.setdefault("wallet", self.scope_wallet)
+            self._insert("fills", detail)
+        if row.get("detail_merge"):
+            detail_merge = dict(row["detail_merge"])
+            detail_merge.setdefault("wallet", self.scope_wallet)
+            self._insert("merges", detail_merge)
+        if row.get("detail_resolution"):
+            winner = str(row["detail_resolution"].get("winner") or "").strip()
+            if not winner or winner.lower() in ("none", "null", "unknown"):
+                raise ValueError(f"refusing copy resolution without a verified winner: {winner!r}")
+            self._insert("resolutions", row["detail_resolution"], """
+                ON CONFLICT(mode, slug) DO UPDATE SET ts=excluded.ts,
+                winner=excluded.winner, pnl=excluded.pnl, payout=excluded.payout,
+                condition_id=excluded.condition_id
+            """)
+        checkpoint = row.get("checkpoint")
+        if checkpoint is not None:
+            for key, value in checkpoint.items():
+                self.conn.execute(
+                    "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
 
     def copied_redemptions(self, mode: str, slug: str) -> list[tuple[str, str]]:
         with self._lock:
@@ -660,6 +941,48 @@ class Ledger:
         with self._lock:
             rows = self.conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
+
+    def copies_filtered(self, mode: str, *, kind: str = "all", since: float | None = None,
+                        limit: int = 10, offset: int = 0) -> tuple[list[dict], int]:
+        """Newest-first copy rows for the history screen, plus the total count.
+
+        kind: all | exec | part | skip | err
+        """
+        where = " WHERE mode = ?"
+        args: list[Any] = [mode]
+        if self.scope_wallet:
+            where += " AND wallet = ?"
+            args.append(self.scope_wallet)
+        if since is not None:
+            where += " AND ts >= ?"
+            args.append(float(since))
+        if kind == "exec":
+            where += " AND status = 'FILLED'"
+        elif kind == "part":
+            where += " AND status = 'PARTIAL'"
+        elif kind == "skip":
+            where += " AND status = 'SKIPPED' AND reason NOT LIKE 'error:%'"
+        elif kind == "err":
+            where += " AND status = 'SKIPPED' AND reason LIKE 'error:%'"
+        with self._lock:
+            total = int(self.conn.execute(f"SELECT COUNT(*) FROM copies{where}", args).fetchone()[0])
+            rows = self.conn.execute(
+                f"SELECT * FROM copies{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*args, int(limit), int(offset)],
+            ).fetchall()
+        return [dict(r) for r in rows], total
+
+    def wallet_copy_counts(self, mode: str) -> dict[str, dict[str, int]]:
+        """Per source wallet: copied rows by status (statistics per wallet)."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT wallet, status, COUNT(*) FROM copies WHERE mode = ? GROUP BY wallet, status",
+                (mode,),
+            ).fetchall()
+        out: dict[str, dict[str, int]] = {}
+        for wallet, status, count in rows:
+            out.setdefault(str(wallet), {})[str(status)] = int(count)
+        return out
 
     def fills(self, mode: str, since: float | None = None, limit: int | None = None) -> list[dict]:
         """Every fill, oldest first. ``limit`` None means the whole table."""
@@ -754,7 +1077,7 @@ class Ledger:
         The export intentionally excludes credentials and unrelated kv values.
         A SQLite read transaction gives all journal tables one database snapshot.
         """
-        tables = ("fills", "copies", "merges", "resolutions", "equity_points")
+        tables = ("fills", "copies", "merges", "resolutions", "equity_points", "journal")
         with self._lock:
             self.conn.execute("BEGIN")
             try:
@@ -763,7 +1086,8 @@ class Ledger:
                 for table in tables:
                     rows[table] = [
                         dict(row) for row in self.conn.execute(
-                            f"SELECT * FROM {table} WHERE mode = ? ORDER BY id ASC", (mode,)
+                            f"SELECT * FROM {table} WHERE mode = ? ORDER BY "
+                            + ("seq" if table == "journal" else "id") + " ASC", (mode,)
                         ).fetchall()
                     ]
                     schema[table] = [

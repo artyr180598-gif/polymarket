@@ -7,7 +7,8 @@ docs/STRATEGY_ANALYSIS.md.
 Removed behaviour, not removed variables:
     STRATEGY_PRESET=lockin and hybrid were fictional overlays. They now log
     a warning and run the measured mo_money rules. See docs/STRATEGY_ANALYSIS.md.
-    DRY_RUN=true forces paper even when TRADING_MODE=live.
+    PAPER-only: TRADING_MODE=live is ignored. The codebase has no live
+    broker, no private-key settings and no order-signing dependency.
 """
 
 from __future__ import annotations
@@ -94,7 +95,7 @@ def _list(name: str, default: str) -> list[str]:
 class BotConfig:
     trading_mode: str = "paper"
     dry_run: bool = False
-    bankroll_usd: float = 1500.0
+    bankroll_usd: float = 4500.0
     strategy_preset: str = "mo_money"
     # copy_wallet mirrors the target account. maker_ladder is the old bot.
     strategy: str = "copy_wallet"
@@ -146,7 +147,27 @@ class BotConfig:
     # after the market closed. Allow this much lateness while the book is
     # still answerable, otherwise those trades would always be skipped.
     copy_late_grace_s: float = 5.0
-    enabled_assets: list[str] = field(default_factory=lambda: list(ASSETS))
+    # Capital limits for new BUY/SPLIT copies. Percentages are of conservative
+    # PAPER equity; 0 disables a limit. An order above a limit is reduced to
+    # fit (ADAPTIVE/SCALE/FIXED) or skipped (EXACT).
+    copy_max_trade_pct: float = 5.0
+    copy_max_trade_usd: float = 0.0
+    copy_max_market_pct: float = 15.0
+    copy_max_exposure_pct: float = 70.0
+    # Book and event quality guards.
+    copy_max_spread: float = 0.10
+    copy_max_book_age_s: float = 30.0
+    copy_max_event_age_s: float = 90.0
+    # Small-trade aggregation: below-minimum source fills of the same token,
+    # side and compatible price are combined for at most this many seconds.
+    copy_aggregate: bool = True
+    copy_agg_window_s: float = 30.0
+    copy_agg_max_events: int = 50
+    copy_agg_price_band: float = 0.03
+    # Telegram message for every copied fill (False = only important events).
+    notify_fills: bool = True
+    # Fail closed: new entries are BTC-only unless explicitly widened.
+    enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
     auto_start: bool = False
 
@@ -168,21 +189,12 @@ class BotConfig:
     # A taker row can hit the full tape before takerOnly=true. Wait this
     # long, then classify again, before a print can fill a bid.
     tape_settle_s: float = 6.0
-    onchain_gas_usd: float = 0.0
     # Kept so old Railway variables still parse. They never delete the ledger.
     paper_reset_once: bool = False
     paper_reset_id: str = ""
     paper_stats_since_ts: float = 0.0
     # Absolute paths of old ledger files to delete once at startup. Empty = do nothing.
     legacy_db_delete: list[str] = field(default_factory=list)
-
-    private_key: str = ""
-    wallet_address: str = ""
-    relayer_api_key: str = ""
-    relayer_api_key_address: str = ""
-    builder_api_key: str = ""
-    builder_secret: str = ""
-    builder_passphrase: str = ""
 
     dashboard_host: str = "0.0.0.0"
     dashboard_port: int = 8080
@@ -206,17 +218,6 @@ class BotConfig:
         return self.trading_mode == "live" and not self.dry_run
 
     @property
-    def has_live_credentials(self) -> bool:
-        return bool(self.private_key and self.wallet_address)
-
-    @property
-    def has_gasless_relayer(self) -> bool:
-        return bool(
-            (self.relayer_api_key and self.relayer_api_key_address)
-            or (self.builder_api_key and self.builder_secret and self.builder_passphrase)
-        )
-
-    @property
     def copy_window_cap(self) -> float:
         """Per-window cap used by the copier. 0 disables the cap."""
         return self.copy_window_cap_usd
@@ -234,9 +235,12 @@ class BotConfig:
         mode = "paper"
         preset = os.getenv("STRATEGY_PRESET", "mo_money").strip().lower() or "mo_money"
         strategy = "copy_wallet"
-        # Copy mode discovers markets from the target wallet feed, so this list
-        # is informational/dashboard metadata, not a trading allowlist.
-        assets = list(ASSETS)
+        # Copy mode still follows the target wallet, but only inside the
+        # operator's explicit asset allowlist. Default to BTC for this PAPER
+        # deployment; invalid/empty input fails closed to BTC.
+        assets = [a.upper() for a in _list("ENABLED_ASSETS", "BTC") if a.upper() in ASSETS]
+        if not assets:
+            assets = ["BTC"]
         frames = [t.lower() for t in _list("ENABLED_TIMEFRAMES", "5m,15m,1h,4h") if t.lower() in TIMEFRAMES]
         if not frames:
             frames = ["5m", "15m", "1h", "4h"]
@@ -252,11 +256,11 @@ class BotConfig:
             part.lower()
             for part in _list("COPY_SLUG_PREFIXES", "") + _list("COPY_MARKETS", "")
         ]
-        # The demo bank is $1500 unless the operator sets BANKROLL_USD. A
+        # The demo bank is $4500 unless the operator sets BANKROLL_USD. A
         # fresh copy account runs on exactly that balance; an existing ledger
         # keeps the initial cash it was created with, so this default never
         # rewrites a running account.
-        bankroll_default = "1500"
+        bankroll_default = "4500"
         return cls(
             trading_mode=mode,
             dry_run=_flag("DRY_RUN", "false"),
@@ -293,9 +297,22 @@ class BotConfig:
             copy_max_attempts=_int("COPY_MAX_ATTEMPTS", 5, 1, 50),
             copy_seen_limit=_int("COPY_SEEN_LIMIT", 20000, 1000, 500000),
             copy_late_grace_s=_float("COPY_LATE_GRACE_S", 5.0, 0.0, 120.0),
+            copy_max_trade_pct=_float("COPY_MAX_TRADE_PCT", 5.0, 0.0, 100.0),
+            copy_max_trade_usd=_float("COPY_MAX_TRADE_USD", 0.0, 0.0),
+            copy_max_market_pct=_float("COPY_MAX_MARKET_PCT", 15.0, 0.0, 100.0),
+            copy_max_exposure_pct=_float("COPY_MAX_EXPOSURE_PCT", 70.0, 0.0, 100.0),
+            copy_max_spread=_float("COPY_MAX_SPREAD", 0.10, 0.0, 1.0),
+            copy_max_book_age_s=_float("COPY_MAX_BOOK_AGE_S", 30.0, 0.0, 3600.0),
+            copy_max_event_age_s=_float("COPY_MAX_EVENT_AGE_S", 90.0, 0.0, 86400.0),
+            copy_aggregate=_flag("COPY_AGGREGATE", "true"),
+            copy_agg_window_s=_float("COPY_AGG_WINDOW_S", 30.0, 1.0, 600.0),
+            copy_agg_max_events=_int("COPY_AGG_MAX_EVENTS", 50, 2, 1000),
+            copy_agg_price_band=_float("COPY_AGG_PRICE_BAND", 0.03, 0.0, 0.5),
+            notify_fills=_flag("NOTIFY_FILLS", "true"),
             enabled_assets=assets,
             enabled_timeframes=frames,
-            auto_start=_flag("AUTO_START", "false"),
+            # Explicit operator resume is required after every restart.
+            auto_start=False,
             order_clip_usd=_float("ORDER_CLIP_USD", 16.0, 1.0),
             max_window_risk_usd=_float("MAX_WINDOW_RISK_USD", 80.0, 5.0),
             max_total_exposure_usd=_float("MAX_TOTAL_EXPOSURE_USD", 640.0, 10.0),
@@ -307,18 +324,10 @@ class BotConfig:
             ladder_step=_float("LADDER_STEP", 0.01, 0.001),
             rung_shares=_float("RUNG_SHARES", 10.0, 1.0),
             tape_settle_s=_float("TAPE_SETTLE_S", 6.0, 0.0),
-            onchain_gas_usd=_float("ONCHAIN_GAS_USD", 0.0, 0.0),
             paper_reset_once=_flag("PAPER_RESET_ONCE", "false"),
             paper_reset_id=os.getenv("PAPER_RESET_ID", "").strip(),
             paper_stats_since_ts=_optional_float("PAPER_STATS_SINCE_TS"),
             legacy_db_delete=_list("LEGACY_DB_DELETE", ""),
-            private_key=os.getenv("POLYMARKET_PRIVATE_KEY", "").strip(),
-            wallet_address=os.getenv("POLYMARKET_WALLET_ADDRESS", "").strip(),
-            relayer_api_key=os.getenv("POLYMARKET_RELAYER_API_KEY", "").strip(),
-            relayer_api_key_address=os.getenv("POLYMARKET_RELAYER_API_KEY_ADDRESS", "").strip(),
-            builder_api_key=os.getenv("POLYMARKET_BUILDER_API_KEY", "").strip(),
-            builder_secret=os.getenv("POLYMARKET_BUILDER_SECRET", "").strip(),
-            builder_passphrase=os.getenv("POLYMARKET_BUILDER_PASSPHRASE", "").strip(),
             dashboard_host=os.getenv("DASHBOARD_HOST", "0.0.0.0").strip() or "0.0.0.0",
             dashboard_port=_int("PORT", _int("DASHBOARD_PORT", 8080, 1, 65535), 1, 65535),
             dashboard_pin=os.getenv("DASHBOARD_PIN", "").strip(),

@@ -144,6 +144,8 @@ class OldLedgerMigrationTests(unittest.TestCase):
                 "copies.execution_at",
                 "copies.execution_lag_s",
                 "copies.total_lag_s",
+                "copies.decision_at",
+                "copies.filled_at",
             ],
         )
         for table, column in (

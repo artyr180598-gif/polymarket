@@ -1,4 +1,4 @@
-"""All-market, 1:1 wallet copying: coverage, seeding, sizing and settlement."""
+"""BTC-scoped PAPER wallet copying: coverage, seeding, sizing and settlement."""
 
 from __future__ import annotations
 
@@ -88,27 +88,31 @@ def _window(engine: TradingEngine, **overrides) -> Window:
 
 
 class MarketCoverageTests(unittest.TestCase):
-    def test_new_trades_follow_wallet_across_assets_and_market_types(self) -> None:
+    def test_new_trades_follow_wallet_only_inside_configured_asset_scope(self) -> None:
         book = CopyBook()
-        # Even a stale BTC-only dashboard setting must not filter wallet rows.
         cfg = _cfg(enabled_assets=["BTC"])
-        slugs = (
-            "btc-updown-5m-1000000",
+        btc = book.observe(
+            _row("0xwallet-btc", slug="btc-updown-5m-1000000"),
+            now=1_000_050,
+            cfg=cfg,
+        )
+        for index, slug in enumerate((
             "eth-updown-1h-1000000",
             "sol-updown-15m-1000000",
             "xrp-updown-5m-1000000",
             "doge-updown-4h-1000000",
             "bnb-updown-1h-1000000",
             "will-the-fed-cut-rates-in-december",
-        )
-        for index, slug in enumerate(slugs):
+        )):
             job = book.observe(
-                _row(f"0xwallet-{index}", slug=slug, outcome="Up" if "updown" in slug else "Yes"),
+                _row(f"0xwallet-other-{index}", slug=slug,
+                     outcome="Up" if "updown" in slug else "Yes"),
                 now=1_000_050,
                 cfg=cfg,
             )
-            self.assertIsNotNone(job, slug)
-        self.assertEqual(len(book.jobs), len(slugs))
+            self.assertIsNone(job, slug)
+        self.assertIsNotNone(btc)
+        self.assertEqual(len(book.jobs), 1)
 
     def test_sell_and_wallet_management_events_are_not_asset_filtered(self) -> None:
         cfg = _cfg(enabled_assets=["BTC"])
@@ -136,9 +140,9 @@ class MarketCoverageTests(unittest.TestCase):
         self.assertIsNotNone(sell)
         self.assertIsNotNone(merge)
         self.assertIsNotNone(redeem)
-        self.assertIsNotNone(split)
+        self.assertIsNone(split)
 
-    def test_restored_non_btc_pending_trade_can_execute(self) -> None:
+    def test_restored_non_btc_pending_trade_is_filtered_before_execution(self) -> None:
         cfg = _cfg(enabled_assets=["BTC"])
         book = CopyBook()
         job = book.observe(
@@ -146,30 +150,37 @@ class MarketCoverageTests(unittest.TestCase):
             now=1_000_050,
             cfg=cfg,
         )
-        self.assertIsNotNone(job)
-        engine = TradingEngine(cfg)
-        engine.copy = book
-        window = _window(
-            engine,
-            slug="eth-updown-5m-1000000",
-            asset="ETH",
-            tokens={"Up": "tok-Up", "Down": "tok-Down"},
+        self.assertIsNone(job)
+        self.assertEqual(book.jobs, [])
+
+    def test_restored_non_btc_pending_job_is_skipped_before_book_access(self) -> None:
+        source_cfg = _cfg(enabled_assets=["ETH"])
+        source_book = CopyBook()
+        source_job = source_book.observe(
+            _row("0xrestored-eth", slug="eth-updown-5m-1000000"),
+            now=1_000_050, cfg=source_cfg,
         )
+        self.assertIsNotNone(source_job)
 
-        async def ensure_window(*_args, **_kwargs):
-            return window
+        cfg = _cfg(enabled_assets=["BTC"])
+        engine = TradingEngine(cfg)
+        engine.copy.restore_pending([source_job.to_dict()])
 
-        async def market_book(_token: str):
-            return [], [{"price": "0.70", "size": "100"}]
+        async def unexpected_window_request(*_args, **_kwargs):
+            raise AssertionError("out-of-scope pending job reached market lookup")
 
-        engine._ensure_window = ensure_window  # type: ignore[method-assign]
-        engine._book = market_book  # type: ignore[method-assign]
-        asyncio.run(engine._execute_copy(job, 1_000_051))
+        engine._ensure_window = unexpected_window_request  # type: ignore[method-assign]
+        restored = engine.copy.jobs[0]
+        asyncio.run(engine._execute_copy(restored, 1_000_051))
+
+        self.assertTrue(restored.done)
         rows = engine.ledger.copies("paper")
-        self.assertTrue(job.done)
-        self.assertEqual(rows[0]["status"], "FILLED")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "SKIPPED")
+        self.assertIn("asset scope", rows[0]["reason"])
+        self.assertNotIn("eth-updown-5m-1000000", engine.portfolio.markets)
 
-    def test_environment_cannot_enable_live_but_copy_includes_all_assets(self) -> None:
+    def test_environment_cannot_enable_live_and_copy_uses_btc_scope(self) -> None:
         with patch.dict(os.environ, {
             "TRADING_MODE": "live",
             "STRATEGY": "maker_ladder",
@@ -179,8 +190,8 @@ class MarketCoverageTests(unittest.TestCase):
             config = BotConfig.from_env()
         self.assertEqual(config.trading_mode, "paper")
         self.assertEqual(config.strategy, "copy_wallet")
-        self.assertEqual(config.enabled_assets, ["BTC", "ETH", "SOL", "XRP", "DOGE", "BNB"])
-        self.assertTrue(config.auto_start)
+        self.assertEqual(config.enabled_assets, ["BTC"])
+        self.assertFalse(config.auto_start)
 
     def test_scope_filter_is_optional(self) -> None:
         cfg = _cfg(copy_slug_prefixes=["eth-updown"], enabled_assets=["ETH"])

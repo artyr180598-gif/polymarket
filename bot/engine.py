@@ -4,7 +4,7 @@ The loop is deliberately boring:
 
 1. Find the current and next window for each enabled asset and timeframe.
 2. Rest post-only bids from strategy.plan_quotes.
-3. Apply fills (paper queue, or live size_matched) to the portfolio.
+3. Apply paper fills to the portfolio (PAPER only; no live broker exists).
 4. Merge a matched pair as soon as it exists. PnL equals holding both to
    resolution; cash comes back immediately.
 5. After Polymarket officially resolves the market, redeem. Official means
@@ -30,10 +30,12 @@ from typing import Any, Callable
 import aiohttp
 
 from .accounting import D, Portfolio, floor_to_step, shares_q, usdc
+from .aggregator import Aggregator, AggBucket, allocate
 from .books import maker_buy_rows, parse_levels, touch
 from .config import BotConfig
 from .copy_wallet import (
     CopyBook,
+    copy_event_in_scope,
     event_key,
     fee_for_lifts,
     is_target_wallet,
@@ -43,9 +45,10 @@ from .copy_wallet import (
     walk_book,
     wallet_of,
 )
-from .execution import Fill, LiveBroker, PaperBroker, Resting
+from .execution import Fill, PaperBroker, Resting
 from .fees import fallback_taker_fee_rate, fee_regime_label
 from .ledger import Ledger
+from .risk import REASON_CASH, buy_budget, clip_levels, spread_of
 from .wallet_profiles import WalletProfileStore
 from .strategy import in_entry_window, plan_quotes
 
@@ -63,6 +66,66 @@ DATA_API = "https://data-api.polymarket.com"
 TRADE_ENDPOINTS = (f"{DATA_API}/v2/trades",)
 ACTIVITY_ENDPOINTS = (f"{DATA_API}/v2/activity",)
 POSITIONS_ENDPOINT = f"{DATA_API}/v2/positions"
+
+
+# Settings an operator may change from Telegram. Values are validated here
+# and persisted in the ledger; env variables remain the defaults.
+SETTINGS_SPEC: dict[str, tuple] = {
+    "copy_size_mode": ("choice", ("adaptive", "scale", "fixed", "exact")),
+    "copy_scale": ("float", 0.0001, 10.0),
+    "copy_shares": ("float", 1.0, 100000.0),
+    "copy_adaptive_utilization": ("float", 0.10, 1.0),
+    "copy_max_trade_pct": ("float", 0.0, 100.0),
+    "copy_max_market_pct": ("float", 0.0, 100.0),
+    "copy_max_exposure_pct": ("float", 0.0, 100.0),
+    "copy_max_slip": ("float", 0.0, 0.50),
+    "copy_aggregate": ("bool",),
+    "notify_fills": ("bool",),
+    "enabled_assets": ("assets",),
+}
+
+
+def validate_setting(key: str, value: Any) -> Any:
+    """Return the normalized value or raise ValueError with a Russian message."""
+    from .config import ASSETS
+
+    spec = SETTINGS_SPEC.get(key)
+    if spec is None:
+        raise ValueError(f"Неизвестная настройка: {key}")
+    kind = spec[0]
+    if kind == "choice":
+        text = str(value or "").strip().lower()
+        if text not in spec[1]:
+            raise ValueError("Допустимые значения: " + ", ".join(spec[1]))
+        return text
+    if kind == "float":
+        try:
+            number = float(str(value).replace(",", ".").replace("%", "").strip())
+        except (TypeError, ValueError):
+            raise ValueError("Нужно число") from None
+        if not math.isfinite(number) or number < spec[1] or number > spec[2]:
+            raise ValueError(f"Допустимо от {spec[1]:g} до {spec[2]:g}")
+        return number
+    if kind == "bool":
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if text in ("1", "true", "yes", "on", "да", "вкл"):
+            return True
+        if text in ("0", "false", "no", "off", "нет", "выкл"):
+            return False
+        raise ValueError("Нужно да/нет")
+    if kind == "assets":
+        items = value if isinstance(value, (list, tuple)) else str(value).replace(" ", ",").split(",")
+        picked = []
+        for item in items:
+            name = str(item).strip().upper()
+            if name and name in ASSETS and name not in picked:
+                picked.append(name)
+        if not picked:
+            raise ValueError("Нужен хотя бы один актив из: " + ", ".join(ASSETS))
+        return picked
+    raise ValueError(f"Неизвестный тип настройки {kind}")
 
 
 class OrderBookNotFound(RuntimeError):
@@ -113,9 +176,11 @@ def _size_mode_text(cfg) -> str:
 
 def _scope_text(cfg) -> str:
     prefixes = list(getattr(cfg, "copy_slug_prefixes", []) or [])
+    assets = list(getattr(cfg, "enabled_assets", []) or [])
+    scope = "активы: " + ", ".join(assets) if assets else "все активы"
     if not prefixes:
-        return "все рынки и активы целевого кошелька"
-    return "все активы; дополнительные фильтры рынков: " + ", ".join(prefixes)
+        return f"{scope}; рынки целевого кошелька"
+    return f"{scope}; фильтры рынков: " + ", ".join(prefixes)
 
 
 def _strategy_lines(cfg) -> list[str]:
@@ -126,7 +191,7 @@ def _strategy_lines(cfg) -> list[str]:
             f"{_size_mode_text(cfg)}. {_scope_text(cfg)}.",
             f"Допуск цены {cfg.copy_max_slip:g}: покупка до цены кошелька плюс допуск, продажа до цены минус допуск; тейкерская комиссия списывается.",
             "Это PAPER-копия после публичного исполнения: наши сделки проходят как TAKER. Maker-очередь кошелька из публичной ленты не видна.",
-            "Копируются все наблюдаемые TRADE, SPLIT, MERGE и REDEEM целевого кошелька во всех активах и рынках.",
+            "Новые BUY и SPLIT копируются только в разрешённых активах; SELL, MERGE и REDEEM могут закрывать ранее импортированные позиции других активов.",
             "Недобранный остаток пишется как PARTIAL или SKIPPED. Теневой PnL считается с начала наблюдения и не включает позиции, открытые до старта бота.",
         ]
     return [
@@ -328,12 +393,22 @@ class TradingEngine:
         self.ledger = Ledger(cfg.db_path, acquire_process_lock=bool(cfg.paper_reset_id), scope_wallet=cfg.copy_wallet if cfg.strategy == "copy_wallet" else "")
         # A reset request is a one-time, idempotent operation. The full DB is
         # backed up before PAPER rows and snapshots are cleared.
-        # copy_wallet never sends a live order, even if TRADING_MODE=live.
-        self.mode = "paper" if (not cfg.live_requested or cfg.strategy == "copy_wallet") else "live"
+        # PAPER-only architecture: there is no live broker in this codebase.
+        self.mode = "paper"
+        self._reset_error = ""
         if self.mode == "paper" and cfg.strategy == "copy_wallet" and cfg.paper_reset_id:
             try:
-                reset = self.ledger.backup_and_reset_paper_history(cfg.paper_reset_id)
-                if reset["reset"]:
+                try:
+                    reset = self.ledger.backup_and_reset_paper_history(cfg.paper_reset_id)
+                except Exception as exc:  # noqa: BLE001
+                    # Fail safe: no backup, no reset. Keep the existing history,
+                    # stay paused and tell the operator instead of crash-looping.
+                    self._reset_error = f"{type(exc).__name__}: {exc}"
+                    log.error("PAPER_HISTORY_RESET not applied (history kept): %s", self._reset_error)
+                    reset = {"reset": False, "failed": True}
+                if reset.get("failed"):
+                    pass
+                elif reset["reset"]:
                     log.info(
                         "PAPER_HISTORY_RESET complete backup=%s cleared=%s reset_id=%s",
                         reset["backup_path"], reset["counts"], cfg.paper_reset_id,
@@ -342,6 +417,7 @@ class TradingEngine:
                     log.info("PAPER_HISTORY_RESET already applied reset_id=%s", cfg.paper_reset_id)
             finally:
                 self.ledger.release_process_lock()
+        self._apply_runtime_settings()
         self._copy_seed_after_ts = self.ledger.paper_history_reset_at()
         self._copy_reset_after_ts = self._copy_seed_after_ts
         saved = self.ledger.load_portfolio(self.mode)
@@ -386,14 +462,28 @@ class TradingEngine:
         if stored_copy is not None:
             self.copy = CopyBook.from_dict(stored_copy)
         self._copy_seed_after_ts = max(self._copy_seed_after_ts, self.copy.seed_cutoff)
+        self._merge_inbox_seen()
+        self._copy_meta_saved = self._copy_meta_sig()
         for event_id in self.ledger.applied_events(self.mode):
             self.copy.mark_applied(event_id)
         self._restored_pending = self.copy.restore_pending(
             self.ledger.load_copy_pending(self.mode)
         )
+        # Below-minimum source fills waiting to be combined (persisted).
+        self.aggregator = Aggregator.from_list(self.ledger.load_aggregates(self.mode))
+        held_in_buckets = {m.event_id for b in self.aggregator.buckets for m in b.members}
+        if held_in_buckets:
+            # A crash between bucket save and queue save must not run an event twice.
+            for job in self.copy.jobs:
+                if job.event_id in held_in_buckets:
+                    job.done = True
         self._copy_dirty = False
+        self._accounting_check: dict[str, Any] = {}
+        self._replay = None
+        self._replay_seq = 0
+        self._last_accounting_check = 0.0
+        self._ensure_journal_opening()
         self.paper = PaperBroker(self.portfolio)
-        self.live = LiveBroker(cfg)
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -422,6 +512,7 @@ class TradingEngine:
         self.paused = self.manual_pause or not cfg.auto_start
         self.halt_reason = ""
         self.errors: list[str] = []
+        self._error_times: list[float] = []
         self.events: list[str] = []
         self._tasks: list[asyncio.Task] = []
         self._session: aiohttp.ClientSession | None = None
@@ -433,9 +524,6 @@ class TradingEngine:
         self._copy_scale_retry_at = 0.0
         self._copy_scale_updated_at = 0.0
         self._feed_endpoint: dict[str, str] = {}
-        self._live_prices: dict[str, Decimal] = {}
-        self._live_left: dict[str, Decimal] = {}
-        self._live_original: dict[str, Decimal] = {}
         self._stuck_noted: set[str] = set()
         self._resolution_conflict: set[str] = set()
         self._stale_tape: set[str] = set()
@@ -443,6 +531,12 @@ class TradingEngine:
         # same book several times and from hammering Gamma when a market is
         # not published yet.
         self._book_cache: dict[str, tuple[list, list, float]] = {}
+        # token -> server timestamp / min_order_size / tick_size of the last book.
+        self._book_meta: dict[str, dict[str, Any]] = {}
+        self._last_book_ok = 0.0
+        self._last_db_ok = 0.0
+        self._last_db_error = 0.0
+        self._started_at = time.time()
         self._book_tasks: dict[str, asyncio.Task] = {}
         self._meta_retry_at: dict[str, float] = {}
         self._note_last: dict[str, float] = {}
@@ -488,11 +582,65 @@ class TradingEngine:
             address, "adaptive", self.cfg.bankroll_usd
         )
 
+    def _apply_runtime_settings(self) -> None:
+        try:
+            saved = self.ledger.load_settings()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("runtime settings: %s", exc)
+            return
+        for key, value in saved.items():
+            try:
+                setattr(self.cfg, key, validate_setting(key, value))
+            except ValueError as exc:
+                log.warning("ignored saved setting %s=%r: %s", key, value, exc)
+        if self.cfg.copy_size_mode == "adaptive":
+            self.cfg.copy_scale_auto = True
+        elif self.cfg.copy_size_mode == "scale" and "copy_scale" in saved:
+            self.cfg.copy_scale_auto = False
+
+    def settings(self) -> dict[str, Any]:
+        return {key: getattr(self.cfg, key) for key in SETTINGS_SPEC}
+
+    def update_setting(self, key: str, value: Any) -> Any:
+        """Validate, apply and persist one operator setting. Returns the stored value."""
+        normalized = validate_setting(key, value)
+        if key == "copy_size_mode":
+            self.set_copy_size_mode(normalized)
+            return normalized
+        saved = self.ledger.load_settings()
+        saved[key] = normalized
+        self.ledger.save_settings(saved)
+        setattr(self.cfg, key, normalized)
+        if key == "copy_scale" and self.cfg.copy_size_mode == "scale":
+            self.cfg.copy_scale_auto = False
+        if key in ("copy_scale", "copy_adaptive_utilization"):
+            self._copy_scale_value = None
+            self._copy_scale_updated_at = 0.0
+        self._note("INFO", f"Настройка изменена: {key} = {normalized}")
+        return normalized
+
+    def adjust_capital(self, amount: Decimal | str | float) -> Decimal:
+        """Add or withdraw virtual capital through the journal (not income)."""
+        with self.portfolio.source("operator:capital"):
+            applied = self.portfolio.adjust_capital(D(str(amount)))
+        self._persist(copy=False)
+        self._copy_scale_value = None
+        self._copy_scale_updated_at = 0.0
+        self._note("INFO", f"Виртуальный капитал изменён на ${applied}. Новый старт: ${self.portfolio.initial_cash}", notify=True)
+        return applied
+
     def set_copy_size_mode(self, mode: str) -> int:
-        if mode not in ("adaptive", "exact"):
-            raise ValueError("Доступны режимы ADAPTIVE и EXACT.")
+        mode = str(mode or "").strip().lower()
+        if mode not in ("adaptive", "scale", "fixed", "exact"):
+            raise ValueError("Доступны режимы ADAPTIVE, SCALE, FIXED и EXACT.")
         self.cfg.copy_size_mode = mode
         self.cfg.copy_scale_auto = mode == "adaptive"
+        try:
+            saved = self.ledger.load_settings()
+            saved["copy_size_mode"] = mode
+            self.ledger.save_settings(saved)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("save size mode: %s", exc)
         self._copy_scale_value = None
         self._copy_scale_updated_at = 0.0
         self._copy_scale_retry_at = 0.0
@@ -503,7 +651,12 @@ class TradingEngine:
         )
         self._note(
             "INFO",
-            "Режим размера сделок: " + ("ADAPTIVE (с резервом 30%)" if mode == "adaptive" else "EXACT (строго 1:1)"),
+            "Режим размера сделок: " + {
+                "adaptive": "ADAPTIVE (от баланса, с резервом)",
+                "scale": f"SCALE (коэффициент {self.cfg.copy_scale:g})",
+                "fixed": f"FIXED ({self.cfg.copy_shares:g} шт.)",
+                "exact": "EXACT (строго 1:1)",
+            }[mode],
             notify=False,
         )
         return open_positions
@@ -617,6 +770,8 @@ class TradingEngine:
         if level == "ERROR":
             self.errors.append(line)
             self.errors = self.errors[-40:]
+            self._error_times.append(time.time())
+            self._error_times = self._error_times[-200:]
             log.error("%s", msg)
         else:
             log.info("%s", msg)
@@ -712,30 +867,149 @@ class TradingEngine:
         """
         if self.cfg.strategy == "copy_wallet" and self.cfg.copy_import_positions and not self._copy_positions_ready:
             return
+        blob = self._portfolio_blob()
+        entries = self.portfolio.take_journal()
         try:
-            self.ledger.save_portfolio(
-                self.mode,
-                {
-                    "portfolio": self.portfolio.to_dict(),
-                    "consecutive_losses": self.consecutive_losses,
-                    "manual_pause": self.manual_pause,
-                    "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-                    "copy_snapshot_at": self._copy_snapshot_at,
-                    "marks": [
-                        {
-                            "slug": slug,
-                            "outcome": outcome,
-                            "best_bid": str(price),
-                            "updated_at": self.mark_updated_at.get((slug, outcome), 0.0),
-                        }
-                        for (slug, outcome), price in self.marks.items()
-                    ],
-                },
-            )
+            self.ledger.save_portfolio(self.mode, blob, journal=entries)
         except Exception as exc:  # noqa: BLE001
+            # Keep the journal entries: the next successful snapshot write
+            # commits them together with the state they describe.
+            self.portfolio.restore_journal(entries)
             log.warning("persist: %s", exc)
         if copy:
             self._persist_copy()
+
+    def _portfolio_blob(self) -> dict:
+        """The one portfolio snapshot shape every checkpoint writes."""
+        return {
+            "portfolio": self.portfolio.to_dict(),
+            "consecutive_losses": self.consecutive_losses,
+            "manual_pause": self.manual_pause,
+            "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
+            "copy_snapshot_at": self._copy_snapshot_at,
+            "marks": [
+                {
+                    "slug": slug,
+                    "outcome": outcome,
+                    "best_bid": str(price),
+                    "updated_at": self.mark_updated_at.get((slug, outcome), 0.0),
+                }
+                for (slug, outcome), price in self.marks.items()
+            ],
+        }
+
+    def _ensure_journal_opening(self) -> None:
+        """Start the journal from the current state on databases that predate it.
+
+        Non-destructive migration: existing rows and snapshots are untouched;
+        the OPENING entry records the state the replay starts from.
+        """
+        try:
+            if self.ledger.journal_count(self.mode) == 0:
+                self.ledger.append_journal(self.mode, [self.portfolio.opening_entry()])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("journal opening: %s", exc)
+
+    def verify_accounting(self, *, full: bool = False) -> dict[str, Any]:
+        """Check invariants and replay the journal against the live state.
+
+        The replay is incremental: committed entries are applied once and the
+        running totals are kept. ``full`` rebuilds it from the first entry.
+        Uncommitted entries are compared on a throwaway copy.
+        """
+        import copy as _copy
+
+        from .journal import JournalReplay
+
+        problems = self.portfolio.check_invariants()
+        if full or self._replay is None:
+            self._replay = JournalReplay()
+            self._replay_seq = 0
+        try:
+            for seq, entry in self.ledger.journal_entries(self.mode, after_seq=self._replay_seq):
+                self._replay.apply(entry)
+                self._replay_seq = seq
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"журнал не прочитан: {exc}")
+        replay = self._replay
+        if self.portfolio.journal:
+            replay = _copy.deepcopy(self._replay)
+            replay.extend(self.portfolio.journal)
+        problems.extend(replay.compare(self.portfolio))
+        result = {
+            "ok": not problems,
+            "problems": problems,
+            "journal_entries": replay.entries,
+            "journal_last_seq": self._replay_seq,
+            "by_op": dict(replay.by_op),
+            "checked_at": time.time(),
+        }
+        previous_ok = bool(self._accounting_check.get("ok", True))
+        self._accounting_check = result
+        if problems and previous_ok:
+            self._note(
+                "ERROR",
+                "Проверка учёта нашла расхождение: " + "; ".join(problems[:3]),
+                notify=True,
+            )
+        return result
+
+    def _merge_inbox_seen(self) -> None:
+        """Every event in the inbox was observed: never treat it as new again."""
+        try:
+            ids = self.ledger.recent_event_ids(self.mode, int(self.cfg.copy_seen_limit))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("inbox seen ids: %s", exc)
+            return
+        for event_id in ids:
+            if event_id not in self.copy._seen:
+                self.copy._seen.add(event_id)
+                self.copy.seen_tx.append(event_id)
+        limit = int(self.cfg.copy_seen_limit)
+        if len(self.copy.seen_tx) > limit:
+            drop = self.copy.seen_tx[:-limit]
+            self.copy.seen_tx = self.copy.seen_tx[-limit:]
+            keep = set(self.copy.seen_tx)
+            for old in drop:
+                if old not in keep:
+                    self.copy._seen.discard(old)
+
+    def _copy_meta_sig(self) -> str:
+        """Fields of the copy blob that must be durable immediately when they change."""
+        return json.dumps([
+            bool(self.copy.seeded), bool(self.copy.seeded_activity), float(self.copy.seed_cutoff),
+            sorted(self.copy.feed_catchup.items()), sorted(self.copy.feed_cursor.items()),
+        ])
+
+    def _copy_checkpoint(self, *, with_copy_blob: bool, events: list[dict] | None = None) -> None:
+        """Durably save portfolio + pending queue + new inbox rows in one transaction.
+
+        The multi-megabyte copy blob (seen ids, shadow book) is only included
+        when its seed/cursor state changed; otherwise it is flushed on the
+        slower ``_persist_copy`` cadence, because observed events are already
+        durable in the ``copy_events`` inbox.
+
+        Raises on failure: callers must not execute events SQLite could not save.
+        """
+        blob = self._portfolio_blob()
+        entries = self.portfolio.take_journal()
+        sig = self._copy_meta_sig()
+        include_blob = with_copy_blob or sig != self._copy_meta_saved
+        try:
+            self.ledger.save_copy_checkpoint(
+                self.mode, blob,
+                self._copy_state_blob() if include_blob else None,
+                self.copy.pending_rows(), journal=entries, events=events,
+            )
+        except Exception:
+            self.portfolio.restore_journal(entries)
+            raise
+        if include_blob:
+            self._copy_meta_saved = sig
+            self._last_copy_persist = time.monotonic()
+            self._copy_dirty = False
+        else:
+            self._copy_dirty = True
 
     def _copy_state_blob(self) -> dict:
         blob = self.copy.to_dict()
@@ -791,6 +1065,7 @@ class TradingEngine:
         )
         self._session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=12, connect=5),
+            trust_env=True,  # honour standard HTTPS_PROXY / SSL_CERT_FILE if set
             connector=connector,
             headers={"User-Agent": "PolyBot/2 copy-wallet"},
         )
@@ -834,46 +1109,42 @@ class TradingEngine:
                     )
         if self._preset_note:
             self._note("INFO", self._preset_note, notify=True)
-        if self.cfg.live_requested and self.cfg.strategy != "copy_wallet":
-            if not self.cfg.has_live_credentials:
-                self.paused = True
-                self._note("ERROR", "LIVE без POLYMARKET_PRIVATE_KEY и POLYMARKET_WALLET_ADDRESS. Торговля остановлена.", notify=True)
-            else:
-                ok = await self.live.start()
-                if not ok:
-                    self.paused = True
-                    self.mode = "live"
-                    self._note("ERROR", self.live.block_reason or "LIVE не запустился", notify=True)
-                else:
-                    bal = await self.live.collateral_usdc()
-                    self._note("INFO", f"LIVE кошелёк. Свободный залог на бирже: {bal if bal is not None else 'не прочитан'}", notify=True)
-                    if bal is not None and self.portfolio.cash == self.portfolio.initial_cash and not self.portfolio.markets:
-                        # First boot: mirror the free collateral. Later boots keep the ledger.
-                        self.portfolio = Portfolio(initial_cash=bal, cash=bal)
-                        self.paper = PaperBroker(self.portfolio)
-                        self._persist()
-        else:
-            self.mode = "paper"
-            self._release_stale_paper_locks()
-            if self.cfg.strategy == "copy_wallet" and self.cfg.live_requested:
-                self._note(
-                    "ERROR",
-                    "copy_wallet только бумажный. LIVE не включается.",
-                    notify=True,
-                )
-            why = "DRY_RUN" if self.cfg.dry_run else "paper"
-            name = "copy-wallet" if self.cfg.strategy == "copy_wallet" else "мейкер"
+        if self._reset_error:
+            self.paused = True
+            self.manual_pause = True
             self._note(
-                "INFO",
-                f"{why}: банк ${self.portfolio.cash} · {name} · "
-                + (
-                    _scope_text(self.cfg)
-                    if self.cfg.strategy == "copy_wallet"
-                    else f"{','.join(self.cfg.enabled_assets)} {','.join(self.cfg.enabled_timeframes)}"
-                )
-                + (" · без SELL" if self.cfg.strategy != "copy_wallet" else ""),
+                "ERROR",
+                "Сброс истории НЕ выполнен, старая история сохранена без изменений: "
+                + self._reset_error,
                 notify=True,
             )
+        self.mode = "paper"
+        self._release_stale_paper_locks()
+        check = self.verify_accounting(full=True)
+        if check["ok"]:
+            self._note(
+                "INFO",
+                f"Проверка учёта после старта: всё сходится ({check['journal_entries']} записей журнала).",
+            )
+        if self.cfg.live_requested:
+            self._note(
+                "ERROR",
+                "LIVE запрошен в настройках, но бот работает только в PAPER. Реальные ордера невозможны.",
+                notify=True,
+            )
+        why = "DRY_RUN" if self.cfg.dry_run else "paper"
+        name = "copy-wallet" if self.cfg.strategy == "copy_wallet" else "мейкер"
+        self._note(
+            "INFO",
+            f"{why}: банк ${self.portfolio.cash} · {name} · "
+            + (
+                _scope_text(self.cfg)
+                if self.cfg.strategy == "copy_wallet"
+                else f"{','.join(self.cfg.enabled_assets)} {','.join(self.cfg.enabled_timeframes)}"
+            )
+            + (" · без SELL" if self.cfg.strategy != "copy_wallet" else ""),
+            notify=True,
+        )
         self.running = True
         self._tasks = [
             asyncio.create_task(self._discover_loop(), name="discover"),
@@ -893,8 +1164,6 @@ class TradingEngine:
         self._cancel_all()
         self._persist()
         self._persist_copy(force=True)
-        if self.mode == "live":
-            await self.live.close()
         if self._session is not None:
             await self._session.close()
             self._session = None
@@ -914,9 +1183,6 @@ class TradingEngine:
     def resume(self) -> None:
         if self.cfg.strategy == "copy_wallet" and not self._copy_positions_ready:
             self._note("ERROR", "Возобновление отклонено: не завершён импорт открытых позиций кошелька.", notify=True)
-            return
-        if self.cfg.strategy != "copy_wallet" and self.cfg.live_requested and not self.live.ready:
-            self._note("ERROR", self.live.block_reason or "LIVE не готов, резюме отклонено", notify=True)
             return
         # Resume clears the loss streak (that is what the button says), but it
         # is not an override for the daily-loss stop.
@@ -950,14 +1216,15 @@ class TradingEngine:
             self.cfg.max_window_risk_usd = max(5.0, float(max_window_risk_usd))
         if max_daily_loss_usd is not None:
             self.cfg.max_daily_loss_usd = max(5.0, float(max_daily_loss_usd))
-        if self.cfg.strategy == "copy_wallet":
-            # Copy markets are discovered from the wallet feed; keep all known
-            # assets visible and do not use dashboard selection as a copy filter.
+        if enabled_assets is not None:
             from .config import ASSETS
-            self.cfg.enabled_assets = list(ASSETS)
-        elif enabled_assets:
-            from .config import ASSETS
-            self.cfg.enabled_assets = [a.upper() for a in enabled_assets if a.upper() in ASSETS] or self.cfg.enabled_assets
+            selected = [
+                str(asset).strip().upper()
+                for asset in enabled_assets
+                if str(asset).strip().upper() in ASSETS
+            ]
+            if selected:
+                self.cfg.enabled_assets = selected
         self._note("INFO", "Лимиты обновлены", notify=False)
 
     async def emergency_kill(self) -> dict[str, Any]:
@@ -984,16 +1251,8 @@ class TradingEngine:
         return {"merged_pnl": float(merged)}
 
     def _cancel_all(self) -> None:
-        if self.mode == "paper":
-            self.paper.cancel_all()
+        self.paper.cancel_all()
         for window in self.windows.values():
-            for order_id in list(window.orders.values()):
-                if self.mode == "live":
-                    asyncio.get_running_loop().create_task(self.live.cancel(order_id))
-                    self.portfolio.unlock(order_id)
-                    self._live_prices.pop(order_id, None)
-                    self._live_left.pop(order_id, None)
-                    self._live_original.pop(order_id, None)
             window.orders.clear()
 
     async def _discover_loop(self) -> None:
@@ -1020,8 +1279,8 @@ class TradingEngine:
     async def _discover(self) -> None:
         await self._recover_open_books()
         if self.cfg.strategy == "copy_wallet":
-            # Every market is created on demand from the target wallet feed.
-            # No asset or timeframe allowlist is applied in copy mode.
+            # Markets are created on demand from the target wallet feed,
+            # while CopyBook enforces the configured asset allowlist.
             return
         now = time.time()
         for asset in self.cfg.enabled_assets:
@@ -1309,6 +1568,13 @@ class TradingEngine:
                     # A schema error will not heal in 120 ms; fail fast.
                     raise ValueError("order book response has an invalid shape")
                 # A valid empty book is [], []; transport/API failures are raised.
+                self._last_book_ok = time.time()
+                self._book_meta[token_id] = {
+                    "timestamp": payload.get("timestamp"),
+                    "min_order_size": payload.get("min_order_size"),
+                    "tick_size": payload.get("tick_size"),
+                    "received_at": time.time(),
+                }
                 return payload["bids"], payload["asks"]
             except (ValueError, OrderBookNotFound):
                 raise
@@ -1601,13 +1867,7 @@ class TradingEngine:
             # or the first request fails. Late pages cannot replay old history.
             self._copy_seed_after_ts = float(int(now))
             self.copy.seed_cutoff = self._copy_seed_after_ts
-            self.ledger.save_copy_checkpoint(
-                self.mode,
-                {"portfolio": self.portfolio.to_dict(), "consecutive_losses": self.consecutive_losses,
-                 "manual_pause": self.manual_pause, "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-                 "copy_snapshot_at": self._copy_snapshot_at},
-                self._copy_state_blob(), self.copy.pending_rows(),
-            )
+            self._copy_checkpoint(with_copy_blob=True)
         monotonic_now = time.monotonic()
         # One complete trade feed is enough: takerOnly=false includes
         # maker and taker fills. Polling both views duplicates requests and
@@ -1684,25 +1944,21 @@ class TradingEngine:
         incoming = self._copy_rows_after_reset(incoming)
 
         # Chronological order matters: the wallet's later fill may sell what
-        # its earlier fill bought, and the carry must follow the same order.
+        # its earlier fill bought. Sizing carry is event-scoped and is never
+        # transferred between these independent source fills.
         incoming.sort(key=self._copy_event_order)
         queued = 0
+        observed: list[dict] = []
         for row in incoming:
             job = self.copy.observe(row, now=now, cfg=self.cfg)
             if job is not None:
                 self._copy_last_seen_at = now
                 self.copy.bump("observed")
                 queued += 1
-        # Persist the seed, cursors, seen IDs and queue together before execution.
-        # Do not execute if SQLite cannot durably save the observed events.
-        self.ledger.save_copy_checkpoint(
-            self.mode,
-            {"portfolio": self.portfolio.to_dict(), "consecutive_losses": self.consecutive_losses,
-             "manual_pause": self.manual_pause, "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-             "copy_snapshot_at": self._copy_snapshot_at},
-            self._copy_state_blob(), self.copy.pending_rows(),
-        )
-        self._last_copy_persist = time.monotonic()
+                observed.append(job.to_dict())
+        # Persist new inbox rows, cursors and the queue together before
+        # execution. Do not execute if SQLite cannot durably save them.
+        self._copy_checkpoint(with_copy_blob=False, events=observed)
 
         # A market that never publishes metadata must not sit in the queue forever.
         for job in list(self.copy.jobs):
@@ -1715,6 +1971,8 @@ class TradingEngine:
             reason = "paused" if self.paused else (self.halt_reason or "halt")
             for job in self.copy.due(now):
                 await self._skip_copy(job, reason, now)
+            for bucket in list(self.aggregator.buckets):
+                await self._finish_bucket(bucket, now, skip_reason=reason)
             self._persist(copy=True)
             return
 
@@ -1739,6 +1997,9 @@ class TradingEngine:
                     self.paper.portfolio = self.portfolio
                     self.copy = CopyBook.from_dict(copy_saved)
                     self.copy.restore_pending(self.ledger.load_copy_pending(self.mode))
+                    self._merge_inbox_seen()
+                    for event_id in self.ledger.applied_events(self.mode):
+                        self.copy.mark_applied(event_id)
                     # Resolution flags may have been changed before the failed commit.
                     for slug, win in self.windows.items():
                         restored_book = self.portfolio.markets.get(slug)
@@ -1769,6 +2030,7 @@ class TradingEngine:
                     f"Медленное исполнение копии {job.slug}: {time.monotonic() - started:.1f} с",
                     30,
                 )
+        await self._flush_aggregates(self._clock())
         self.copy.prune()
         self._book_cache = {
             token: item for token, item in self._book_cache.items()
@@ -1779,11 +2041,32 @@ class TradingEngine:
     async def _execute_copy(self, job, now: float) -> None:
         if job.done:
             return
-        if self.copy.was_applied(job.event_id):
+        # A deployment may restore jobs observed by an older, broader build.
+        # Re-check the active allowlist before any metadata/book request or fill.
+        # Closing and settlement events remain allowed outside the new-entry scope.
+        if not copy_event_in_scope(
+            job.slug, job.kind, job.side,
+            getattr(self.cfg, "enabled_assets", None),
+            getattr(self.cfg, "copy_slug_prefixes", None),
+        ):
+            await self._skip_copy(job, "asset scope (restored pending event)", now)
+            return
+        if self.copy.was_applied(job.event_id) or self.aggregator.holds(job.event_id):
             # The fill landed before a restart but the job row survived. Never
             # apply the same wallet event twice.
             job.done = True
             return
+        # Keep the wallet's order: a pending small-trade bucket on the other
+        # side of this token (or any bucket of a market being merged/redeemed)
+        # is settled before this event moves inventory.
+        for bucket in self.aggregator.conflicting(
+            token_id=job.token_id, slug=job.slug, kind=job.kind, side=job.side,
+        ):
+            await self._execute_aggregate(
+                bucket, now, final=True,
+                final_reason=("superseded by wallet settlement" if job.kind in ("MERGE", "REDEEM", "SPLIT")
+                              else "superseded by opposite wallet action"),
+            )
         # Ask the book and the metadata at the same time. Two sequential
         # round trips would put the fill a full RTT behind the wallet for no
         # reason: the token id is already in the wallet row.
@@ -1855,6 +2138,296 @@ class TradingEngine:
             # what gets the slower cadence.
             self._persist(copy=False)
 
+    # ---- small-trade aggregation ------------------------------------------
+
+    def _can_aggregate(self, job) -> bool:
+        return (
+            bool(getattr(self.cfg, "copy_aggregate", False))
+            and self.cfg.copy_size_mode in ("adaptive", "scale")
+            and job.kind == "TRADE" and job.side in ("BUY", "SELL") and bool(job.token_id)
+        )
+
+    def _save_aggregation(self, fates: dict[str, tuple[str, str, str]]) -> None:
+        self.ledger.save_aggregation(
+            self.mode, self.aggregator.to_list(), self.copy.pending_rows(), fates,
+        )
+
+    async def _aggregate_job(self, job, scale: Decimal, now: float) -> None:
+        """Move a below-minimum event into a compatible bucket (durably)."""
+        bucket = self.aggregator.add(
+            job=job, scale=scale, mode=self.cfg.copy_size_mode,
+            band=D(str(getattr(self.cfg, "copy_agg_price_band", 0.03))),
+            max_events=int(getattr(self.cfg, "copy_agg_max_events", 50)),
+            now=self._clock(),
+        )
+        job.done = True
+        self.copy.bump("aggregated")
+        try:
+            self._save_aggregation({job.event_id: ("QUEUED", "waiting to combine with similar small trades", bucket.batch_id)})
+        except Exception:
+            # Not durable: undo so the event stays in the normal queue.
+            for member in list(bucket.members):
+                if member.event_id == job.event_id:
+                    bucket.members.remove(member)
+            if not bucket.members:
+                self.aggregator.remove(bucket)
+            job.done = False
+            raise
+        log.info(
+            "AGGREGATE %s %s %s id=%s → %s (%d events, target %s)",
+            job.slug, job.side, job.outcome, job.event_id[-12:], bucket.batch_id,
+            len(bucket.members), bucket.total(),
+        )
+
+    async def _flush_aggregates(self, now: float) -> None:
+        window_s = float(getattr(self.cfg, "copy_agg_window_s", 30.0))
+        for bucket in list(self.aggregator.buckets):
+            expired = now - bucket.opened_at >= window_s
+            full = len(bucket.members) >= int(getattr(self.cfg, "copy_agg_max_events", 50))
+            try:
+                await self._execute_aggregate(
+                    bucket, now, final=expired or full,
+                    final_reason="aggregate below minimum after "
+                    + (f"{len(bucket.members)} events" if full else f"{window_s:g}s"),
+                )
+            except asyncio.CancelledError:
+                raise
+            except sqlite3.Error:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                bucket.attempts += 1
+                self._note_once(f"agg:{bucket.batch_id}", "ERROR", f"Объединение мелких сделок {bucket.slug}: {exc}", 15)
+                if bucket.attempts >= int(self.cfg.copy_max_attempts):
+                    await self._finish_bucket(bucket, now, skip_reason=f"error: {exc}")
+
+    async def _execute_aggregate(self, bucket: AggBucket, now: float, *, final: bool,
+                                 final_reason: str) -> bool:
+        """Try to execute a bucket. Returns True when the bucket is finished."""
+        if bucket not in self.aggregator.buckets:
+            return True
+        window = self.windows.get(bucket.slug)
+        if window is None:
+            window = await self._ensure_window(
+                bucket.slug, condition_id=bucket.condition_id, token_id=bucket.token_id,
+                outcome=bucket.outcome,
+            )
+        if window is None:
+            if final:
+                await self._finish_bucket(bucket, now, skip_reason="window unknown")
+                return True
+            return False
+        clock = self._clock()
+        if self.paused or self.halt_reason:
+            await self._finish_bucket(bucket, now, skip_reason="paused" if self.paused else self.halt_reason)
+            return True
+        if window.end_ts > 0 and clock >= window.end_ts + float(self.cfg.copy_late_grace_s):
+            await self._finish_bucket(bucket, now, skip_reason="market closed")
+            return True
+        max_age = float(getattr(self.cfg, "copy_max_event_age_s", 0) or 0)
+        if max_age > 0:
+            stale = [m for m in bucket.members if m.trade_ts and clock - m.trade_ts > max_age]
+            if stale:
+                await self._finish_bucket(bucket, now, skip_reason="stale event", only=stale)
+                if bucket not in self.aggregator.buckets:
+                    return True
+        min_shares = max(window.min_shares, D("0.01"))
+        desired = floor_to_step(bucket.total(), D("0.01"))
+        want = desired
+        if bucket.side == "SELL":
+            want = min(desired, floor_to_step(self._held_shares(bucket.slug, bucket.outcome), D("0.01")))
+            if want <= 0 and self._held_shares(bucket.slug, bucket.outcome) <= 0:
+                await self._finish_bucket(bucket, now, skip_reason="no inventory")
+                return True
+        if want < min_shares:
+            if final:
+                await self._finish_bucket(bucket, now, skip_reason=final_reason)
+                return True
+            return False
+        try:
+            bids, asks = await self._book_for(bucket.token_id)
+        except OrderBookNotFound as exc:
+            await self._finish_bucket(bucket, now, skip_reason=str(exc))
+            return True
+        if not bids and not asks:
+            if final:
+                await self._finish_bucket(bucket, now, skip_reason="empty book")
+                return True
+            return False
+        taken, why = walk_book(
+            bucket.side, bids, asks, want, bucket.limit_reference(), D(str(self.cfg.copy_max_slip)),
+        )
+        if not taken:
+            await self._finish_bucket(bucket, now, skip_reason=why or "book worse than wallet")
+            return True
+        quality = self._book_quality_reason(bucket.token_id, bids, asks)
+        if quality:
+            await self._finish_bucket(bucket, now, skip_reason=quality)
+            return True
+        fee_rate, fee_exp = window.fee_rate, window.fee_exponent
+        note = ""
+        if bucket.side == "BUY":
+            fee = fee_for_lifts(taken, fee_rate, fee_exp)
+            cost = sum((usdc(px * sz) for px, sz in taken), _ZERO)
+            budget = self._buy_budget(bucket.slug)
+            if usdc(cost + fee) > budget.amount + Decimal("0.0000005"):
+                clipped = clip_levels(taken, budget.amount, fee_rate, fee_exp)
+                if sum((sz for _px, sz in clipped), _ZERO) < min_shares:
+                    await self._finish_bucket(bucket, now, skip_reason=budget.binding)
+                    return True
+                taken = clipped
+                note = f"capped by {budget.binding}"
+        applied: list[tuple[Decimal, Decimal]] = []
+        detail_fills: list[dict] = []
+        applied_fee = _ZERO
+        fill_error = ""
+        with self.portfolio.source(bucket.batch_id):
+            for index, (px, sz) in enumerate(taken):
+                level_fee = fee_for_lifts([(px, sz)], fee_rate, fee_exp)
+                kwargs = dict(slug=window.slug, condition_id=window.condition_id,
+                              asset=window.asset, timeframe=window.timeframe,
+                              outcome=bucket.outcome, shares=sz, price=px, fee=level_fee)
+                try:
+                    if bucket.side == "SELL":
+                        self.portfolio.sell_fill(**kwargs)
+                    else:
+                        self.portfolio.buy_fill(**kwargs, order_id=f"{bucket.batch_id}-{index}")
+                except ValueError as exc:
+                    fill_error = str(exc)
+                    break
+                applied.append((px, sz))
+                applied_fee += level_fee
+                detail_fills.append({
+                    "ts": time.time(), "mode": self.mode, "slug": window.slug,
+                    "condition_id": window.condition_id, "asset": window.asset,
+                    "timeframe": window.timeframe, "outcome": bucket.outcome, "role": "TAKER",
+                    "shares": str(sz), "price": str(px), "notional": str(usdc(sz * px)),
+                    "fee": str(level_fee), "order_id": bucket.batch_id,
+                    "placed_at": str(bucket.opened_at), "queue_ahead": "",
+                    "book": json.dumps({"batch_id": bucket.batch_id,
+                                        "members": [m.event_id for m in bucket.members]}),
+                })
+        if not applied:
+            await self._finish_bucket(bucket, now, skip_reason=fill_error or "fill rejected")
+            return True
+        self._consume_cached_book(bucket.token_id, bucket.side, applied)
+        best_bid = max((px for px, _sz in parse_levels(bids)), default=None)
+        if best_bid is not None:
+            self._set_mark(bucket.slug, bucket.outcome, best_bid)
+        got = sum((sz for _px, sz in applied), _ZERO)
+        partial = bool(note) or bool(fill_error) or got + Decimal("0.000001") < desired
+        reasons = [r for r in (note, f"fill rejected: {fill_error}" if fill_error else "") if r]
+        if not reasons and got + Decimal("0.000001") < desired:
+            reasons.append("book shorter than the scaled size" if bucket.side == "BUY" else "capped at holdings")
+        await self._finish_bucket(
+            bucket, now, levels=applied, fee=applied_fee, partial=partial,
+            note="; ".join(reasons), detail_fills=detail_fills,
+        )
+        return True
+
+    async def _finish_bucket(self, bucket: AggBucket, now: float, *, skip_reason: str = "",
+                             only: list | None = None, levels: list | None = None,
+                             fee: Decimal = _ZERO, partial: bool = False, note: str = "",
+                             detail_fills: list | None = None) -> None:
+        """Write one ledger row per member and the bucket's removal in one transaction."""
+        members = list(only) if only is not None else list(bucket.members)
+        if not members:
+            return
+        levels = levels or []
+        got = sum((sz for _px, sz in levels), _ZERO)
+        cost = sum((usdc(px * sz) for px, sz in levels), _ZERO)
+        shares_split = allocate([m.target for m in members], got, cost, fee) if levels else []
+        size = len(bucket.members)
+        rows: list[dict] = []
+        fates: dict[str, tuple[str, str, str]] = {}
+        finished_at = float(now)
+        for index, member in enumerate(members):
+            if levels:
+                m_shares, m_cost, m_fee = shares_split[index]
+                status = "PARTIAL" if partial else "FILLED"
+                reason = f"aggregated {bucket.batch_id} ({size} events)" + (f"; {note}" if note else "")
+                our_price = (m_cost / m_shares) if m_shares > 0 else _ZERO
+                if m_shares <= 0:
+                    status = "SKIPPED"
+                    reason = f"aggregated {bucket.batch_id}: share rounded to zero"
+            else:
+                m_shares = m_cost = m_fee = _ZERO
+                our_price = _ZERO
+                status = "SKIPPED"
+                reason = skip_reason or "aggregate not executed"
+            detection = max(0.0, member.detected_at - member.trade_ts) if member.trade_ts else 0.0
+            self._copy_latency_samples.append({
+                "detection": detection,
+                "execution": max(0.0, finished_at - member.detected_at),
+                "total": max(0.0, finished_at - member.trade_ts) if member.trade_ts else 0.0,
+            })
+            rows.append({
+                "slug": bucket.slug, "tx": member.tx, "event_id": member.event_id,
+                "wallet_ts": member.trade_ts, "detected_at": member.detected_at,
+                "lag_s": detection, "execution_at": finished_at,
+                "execution_lag_s": max(0.0, finished_at - member.detected_at),
+                "total_lag_s": max(0.0, finished_at - member.trade_ts) if member.trade_ts else 0.0,
+                "side": bucket.side, "outcome": bucket.outcome,
+                "wallet_size": member.wallet_size, "wallet_price": member.wallet_price,
+                "scale": member.scale, "scaled_size": member.target,
+                "carry": member.target - m_shares, "status": status, "reason": reason,
+                "our_size": m_shares, "our_price": our_price, "fee": m_fee,
+                "slippage": slippage(bucket.side, our_price, member.wallet_price) if m_shares > 0 else _ZERO,
+                "levels": json.dumps([[str(px), str(sz)] for px, sz in levels]),
+            })
+            fates[member.event_id] = (
+                {"FILLED": "EXECUTED", "PARTIAL": "PARTIAL"}.get(status, "FAILED" if reason.startswith("error:") else "SKIPPED"),
+                reason, bucket.batch_id,
+            )
+        if len(self._copy_latency_samples) > 1000:
+            del self._copy_latency_samples[:-1000]
+        remaining = [m for m in bucket.members if m not in members]
+        before = list(bucket.members)
+        bucket.members = remaining
+        if not remaining:
+            self.aggregator.remove(bucket)
+        checkpoint = {
+            f"portfolio:{self.mode}": self._portfolio_blob(),
+            f"copy_pending:{self.mode}:{self.cfg.copy_wallet.lower()}": self.copy.pending_rows(),
+            f"copy_agg:{self.mode}:{self.cfg.copy_wallet.lower()}": self.aggregator.to_list(),
+        }
+        entries = self.portfolio.take_journal()
+        last = rows[-1]
+        try:
+            self.ledger.record_copy(
+                mode=self.mode, journal=entries, extra_rows=rows[:-1], member_fates=fates,
+                checkpoint=checkpoint, detail_fills=detail_fills or [], **last,
+            )
+        except Exception:
+            self.portfolio.restore_journal(entries)
+            bucket.members = before
+            if bucket not in self.aggregator.buckets:
+                self.aggregator.buckets.append(bucket)
+            raise
+        for row in rows:
+            if row["status"] in ("FILLED", "PARTIAL"):
+                self.copy.mark_applied(row["event_id"])
+                self.copy.bump("partial" if row["status"] == "PARTIAL" else "filled")
+            else:
+                self.copy.bump("skipped")
+        self._copy_dirty = True
+        if levels:
+            asset, timeframe = _asset_timeframe(bucket.slug)
+            direction = "ПОКУПКА" if bucket.side == "BUY" else "ПРОДАЖА"
+            word = "СКОПИРОВАНО (объединено)" if not partial else "СКОПИРОВАНО ЧАСТИЧНО (объединено)"
+            self._note(
+                "INFO",
+                f"{word} · {direction} {bucket.outcome} {asset} {timeframe} · {got} шт. × "
+                f"{(cost / got).quantize(Decimal('0.0001')) if got else 0} = ${cost} · "
+                f"{len(members)} мелких сделок кошелька · комиссия ${usdc(fee)}",
+                notify=bool(getattr(self.cfg, "notify_fills", True)),
+            )
+        else:
+            self._note_once(
+                f"agg-skip:{bucket.batch_id}:{skip_reason}", "INFO",
+                f"SKIPPED {bucket.slug} {bucket.side} {bucket.outcome} {len(members)} мелких сделок "
+                f"({bucket.batch_id}): {skip_reason}", 10,
+            )
+
     def _within_copy_band(self, job, window: Window | None) -> str:
         """Empty when this event may be copied; otherwise the skip reason."""
         if job.kind == "TRADE":
@@ -1881,6 +2454,10 @@ class TradingEngine:
         if reason:
             await self._skip_copy(job, reason, now, scale=scale)
             return
+        max_age = float(getattr(self.cfg, "copy_max_event_age_s", 0) or 0)
+        if max_age > 0 and job.trade_ts and self._clock() - job.trade_ts > max_age:
+            await self._skip_copy(job, "stale event", now, scale=scale)
+            return
         # Resolved markets no longer have a CLOB order book (the API returns
         # 404). Reject stale prints before spending a network round trip; the
         # same condition is checked again after the book await for race safety.
@@ -1899,8 +2476,18 @@ class TradingEngine:
         key = self._copy_size_key(job, scale)
         desired, carry = self._size_once(job, scale, key, min_shares)
         if desired <= 0:
+            if self._can_aggregate(job):
+                if job.side == "SELL" and self._held_shares(job.slug, job.outcome) <= 0:
+                    await self._record_copy(
+                        job, now, scale, status="SKIPPED", reason="no inventory",
+                        scaled=job.wallet_size * scale, carry=carry,
+                    )
+                    job.done = True
+                    return
+                await self._aggregate_job(job, scale, now)
+                return
             await self._record_copy(
-                job, now, scale, status="SKIPPED", reason="below minimum; carry isolated to this source transaction",
+                job, now, scale, status="SKIPPED", reason="below minimum",
                 scaled=job.wallet_size * scale, carry=carry,
             )
             job.done = True
@@ -1962,6 +2549,9 @@ class TradingEngine:
             if end and execution_now > end + 30:
                 await self._skip_copy(job, "empty book", execution_now, scale=scale)
             return
+        meta_min = self._book_min_shares(job.token_id)
+        if meta_min is not None and meta_min > 0:
+            window.min_shares = meta_min
         # Re-read inventory after the network await. A concurrent resolution
         # may have settled this window meanwhile.
         if job.side == "SELL":
@@ -1992,6 +2582,16 @@ class TradingEngine:
             )
             job.done = True
             return
+        # Only a book that could fill this copy is judged on quality, so a
+        # worse-than-slip book keeps its more specific reason.
+        quality = self._book_quality_reason(job.token_id, bids, asks)
+        if quality:
+            await self._record_copy(
+                job, now, scale, status="SKIPPED", reason=quality,
+                scaled=desired, carry=carry,
+            )
+            job.done = True
+            return
         available = sum((sz for _px, sz in taken), _ZERO)
         if self.cfg.copy_size_mode == "exact" and available < desired:
             await self._record_copy(
@@ -2003,8 +2603,25 @@ class TradingEngine:
             return
         fee = fee_for_lifts(taken, fee_rate, fee_exp)
         cost = sum((usdc(px * sz) for px, sz in taken), _ZERO)
-        spend = max(_ZERO, fee - cost) if job.side == "SELL" else usdc(cost + fee)
-        blocked = self._copy_block_reason(job.slug, spend, cost if job.side == "BUY" else _ZERO)
+        limit_note = ""
+        blocked = self.halt_reason or ""
+        if not blocked and job.side == "BUY":
+            budget = self._buy_budget(job.slug)
+            spend = usdc(cost + fee)
+            if spend > budget.amount + Decimal("0.0000005"):
+                clipped = (
+                    [] if self.cfg.copy_size_mode == "exact"
+                    else clip_levels(taken, budget.amount, fee_rate, fee_exp)
+                )
+                if sum((sz for _px, sz in clipped), _ZERO) < max(window.min_shares, Decimal("0.01")):
+                    blocked = budget.binding
+                else:
+                    taken = clipped
+                    limit_note = f"capped by {budget.binding}"
+        elif not blocked:
+            spend = max(_ZERO, fee - cost)
+            if spend > self.portfolio.cash + Decimal("0.0000005"):
+                blocked = REASON_CASH
         if blocked:
             await self._record_copy(
                 job, now, scale, status="SKIPPED", reason=blocked,
@@ -2035,6 +2652,7 @@ class TradingEngine:
         detail_fills: list[dict] = []
         applied_fee = _ZERO
         fill_error = ""
+        job.decided_at = self._clock()
         for index, (px, sz) in enumerate(taken):
             level_fee = fee_for_lifts([(px, sz)], fee_rate, fee_exp)
             order_id = f"copy-{(job.event_id or job.tx)[:16]}-{index}"
@@ -2059,6 +2677,7 @@ class TradingEngine:
             })
             applied.append((px, sz))
             applied_fee += level_fee
+        job.filled_at = self._clock()
         if not applied:
             await self._record_copy(
                 job, now, scale, status="SKIPPED",
@@ -2079,7 +2698,10 @@ class TradingEngine:
         if job.side == "SELL" and want + Decimal("0.000001") < desired:
             status = "PARTIAL"
             notes.append("capped at holdings")
-        if got + Decimal("0.000001") < want:
+        if limit_note:
+            status = "PARTIAL"
+            notes.append(limit_note)
+        elif got + Decimal("0.000001") < want:
             status = "PARTIAL"
             notes.append("book shorter than the scaled size")
         best_bid = max((px for px, _sz in parse_levels(bids)), default=None)
@@ -2172,7 +2794,18 @@ class TradingEngine:
             return
         # SPLIT mints one Up and one Down per pair for $1.
         cost = usdc(desired)
-        blocked = self._copy_block_reason(job.slug, cost, cost)
+        blocked = self.halt_reason or ""
+        split_note = ""
+        if not blocked:
+            budget = self._buy_budget(job.slug)
+            if cost > budget.amount + Decimal("0.0000005"):
+                fit = floor_to_step(budget.amount, D("0.01"))
+                if mode == "exact" or fit < D(str(self.cfg.min_merge_shares)):
+                    blocked = budget.binding
+                else:
+                    desired = fit
+                    cost = usdc(desired)
+                    split_note = f"capped by {budget.binding}"
         if blocked:
             await self._record_copy(
                 job, now, scale, status="SKIPPED", reason=blocked,
@@ -2199,7 +2832,7 @@ class TradingEngine:
         self.copy.bump("split")
         self.copy.mark_applied(job.event_id)
         await self._record_copy(
-            job, now, scale, status="FILLED", reason="",
+            job, now, scale, status="PARTIAL" if split_note else "FILLED", reason=split_note,
             scaled=desired, carry=carry, our_size=desired, our_price=D("1"),
         )
         job.done = True
@@ -2270,21 +2903,23 @@ class TradingEngine:
         job.done = True
 
     def _copy_size_key(self, job, scale: Decimal) -> str:
-        """Scope fractional carry to one source transaction and identical execution terms.
+        """Scope fractional carry to one source event and identical execution terms.
 
         Independent wallet transactions must never subsidize one another. Keep
-        token, side and source price in the key so a remainder cannot be applied
-        to a different outcome, direction or price. Rows without a transaction
-        hash are isolated by their stable event id.
+        token, side, source event, price and scale in the key. Carry must
+        never cross source-event boundaries: otherwise a later fill can be
+        enlarged by an earlier fill while the ledger attributes the whole
+        execution to only the later event. A future aggregate queue must keep
+        per-event attribution explicitly rather than reusing this carry map.
         """
         base = f"{job.token_id}|{job.side}"
         mode = getattr(self.cfg, "copy_size_mode", "scale")
         if mode in ("adaptive", "scale"):
-            source = job.tx or job.event_id
+            source = job.event_id or job.tx
             price = format(D(job.wallet_price).normalize(), "f")
             scale_value = format(D(scale).normalize(), "f")
-            return f"{base}|mode:{mode}|tx:{source}|price:{price}|scale:{scale_value}"
-        return base
+            return f"{base}|mode:{mode}|event:{source}|price:{price}|scale:{scale_value}"
+        return f"{base}|event:{job.event_id or job.tx}"
 
     def _size_once(self, job, scale: Decimal, key: str, min_shares: Decimal) -> tuple[Decimal, Decimal]:
         event_id = job.event_id or job.tx
@@ -2349,33 +2984,72 @@ class TradingEngine:
         lot = book.outcomes.get(outcome)
         return lot.shares if lot is not None else _ZERO
 
+    def _buy_budget(self, slug: str):
+        """Dollars a new BUY/SPLIT in ``slug`` may spend under every capital limit."""
+        cfg = self.cfg
+        equity = self._conservative_sizing_equity()
+        book = self.portfolio.markets.get(slug)
+        reserve_pct = _ZERO
+        if cfg.copy_size_mode == "adaptive":
+            utilization = D(str(getattr(cfg, "copy_adaptive_utilization", 0.70)))
+            reserve_pct = (D("1") - utilization) * 100
+        return buy_budget(
+            cash=self.portfolio.cash,
+            equity=equity,
+            market_cost=book.cost_basis() if book else _ZERO,
+            exposure=self.portfolio.exposure_cost() + self.portfolio.reserved,
+            reserve_pct=reserve_pct,
+            trade_pct=D(str(getattr(cfg, "copy_max_trade_pct", 0) or 0)),
+            trade_usd=D(str(getattr(cfg, "copy_max_trade_usd", 0) or 0)),
+            market_pct=D(str(getattr(cfg, "copy_max_market_pct", 0) or 0)),
+            market_usd=D(str(cfg.copy_window_cap_usd or 0)),
+            exposure_pct=D(str(getattr(cfg, "copy_max_exposure_pct", 0) or 0)),
+            exposure_usd=D(str(cfg.copy_exposure_cap_usd or 0)),
+        )
+
+    def _book_quality_reason(self, token_id: str, bids: list, asks: list) -> str:
+        """Empty when the public book is fit to price a copy; else a reason code."""
+        max_spread = D(str(getattr(self.cfg, "copy_max_spread", 0) or 0))
+        if max_spread > 0:
+            spread = spread_of(parse_levels(bids), parse_levels(asks))
+            if spread is not None and spread > max_spread:
+                return "spread too wide"
+        max_age = float(getattr(self.cfg, "copy_max_book_age_s", 0) or 0)
+        meta = self._book_meta.get(token_id) or {}
+        stamp = meta.get("timestamp")
+        if max_age > 0 and stamp not in (None, ""):
+            try:
+                server_ts = float(stamp)
+                if server_ts > 1e11:
+                    server_ts /= 1000.0
+                received = float(meta.get("received_at") or time.time())
+                if received - server_ts > max_age:
+                    return "stale book"
+            except (TypeError, ValueError):
+                pass
+        return ""
+
+    def _book_min_shares(self, token_id: str) -> Decimal | None:
+        raw = (self._book_meta.get(token_id) or {}).get("min_order_size")
+        if raw in (None, ""):
+            return None
+        try:
+            value = D(raw)
+        except (ArithmeticError, ValueError, TypeError):
+            return None
+        return value if value.is_finite() and value > 0 else None
+
     def _copy_block_reason(self, slug: str, cash_spend: Decimal, added_cost: Decimal) -> str:
+        """Compatibility wrapper: the binding limit when ``added_cost`` does not fit."""
         if self.halt_reason:
             return self.halt_reason
         if cash_spend > self.portfolio.cash + Decimal("0.0000005"):
-            return "not enough cash"
-        if (
-            self.cfg.strategy == "copy_wallet"
-            and self.cfg.copy_size_mode == "adaptive"
-            and added_cost > 0
-        ):
-            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
-            reserve = self._conservative_sizing_equity() * (D("1") - utilization)
-            if self.portfolio.cash - cash_spend < reserve - Decimal("0.0000005"):
-                return "adaptive cash reserve"
-        book = self.portfolio.markets.get(slug)
-        spent = book.cost_basis() if book else _ZERO
-        if self.cfg.strategy == "copy_wallet":
-            window_cap = D(str(self.cfg.copy_window_cap_usd or 0))
-            exposure_cap = D(str(self.cfg.copy_exposure_cap_usd or 0))
-        else:
-            window_cap = D(str(self.cfg.max_window_risk_usd))
-            exposure_cap = D(str(self.cfg.max_total_exposure_usd))
-        if window_cap > 0 and spent + added_cost > window_cap:
-            return "window cap"
-        exposure = self.portfolio.exposure_cost() + self.portfolio.reserved
-        if exposure_cap > 0 and exposure + added_cost > exposure_cap:
-            return "exposure cap"
+            return REASON_CASH
+        if added_cost <= 0:
+            return ""
+        budget = self._buy_budget(slug)
+        if cash_spend > budget.amount + Decimal("0.0000005"):
+            return budget.binding
         return ""
 
     def _shadow_event(self, job, scale: Decimal | None = None) -> None:
@@ -2427,25 +3101,49 @@ class TradingEngine:
         detection_lag = max(0.0, job.detected_at - job.trade_ts) if job.trade_ts else 0.0
         execution_lag = max(0.0, float(now) - job.detected_at)
         total_lag = max(0.0, float(now) - job.trade_ts) if job.trade_ts else 0.0
+        decided_at = getattr(job, "decided_at", None)
         self._copy_latency_samples.append({
             "detection": detection_lag, "execution": execution_lag, "total": total_lag,
+            **({"decision": max(0.0, decided_at - job.detected_at)} if decided_at else {}),
         })
         if len(self._copy_latency_samples) > 1000:
             del self._copy_latency_samples[:-1000]
         # Commit the result and corresponding portfolio/copy snapshots in the
         # same transaction. The completed job must not reappear after restart.
-        copy_snapshot = self._copy_state_blob()
+        # The copy blob (seen ids, shadow book) is not rewritten per event:
+        # the inbox row and the copies row make this event's fate durable.
         pending = [item for item in self.copy.pending_rows() if item.get("event_id") != job.event_id]
-        copy_snapshot["jobs"] = pending
         checkpoint = {
-            f"portfolio:{self.mode}": {"portfolio": self.portfolio.to_dict(),
-                "consecutive_losses": self.consecutive_losses, "manual_pause": self.manual_pause,
-                "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-                "copy_snapshot_at": self._copy_snapshot_at},
-            f"copy:{self.mode}:{self.cfg.copy_wallet.lower()}": copy_snapshot,
+            f"portfolio:{self.mode}": self._portfolio_blob(),
             f"copy_pending:{self.mode}:{self.cfg.copy_wallet.lower()}": pending,
         }
+        self._copy_dirty = True
+        entries = self.portfolio.take_journal()
+        commit_started = time.perf_counter()
+        try:
+            self._record_copy_row(entries, checkpoint, job, now, scale, status=status, reason=reason,
+                                  scaled=scaled, carry=carry, our_size=our_size, our_price=our_price,
+                                  fee=fee, slip=slip, levels=levels, detail_fills=detail_fills,
+                                  detail_merge=detail_merge, detail_resolution=detail_resolution,
+                                  detection_lag=detection_lag, execution_lag=execution_lag,
+                                  total_lag=total_lag)
+        except Exception:
+            self.portfolio.restore_journal(entries)
+            self._last_db_error = time.time()
+            raise
+        self._last_db_ok = time.time()
+        self._copy_latency_samples[-1]["commit_ms"] = round((time.perf_counter() - commit_started) * 1000, 3)
+        self._after_record_copy(job, status, reason, our_size, our_price, fee, total_lag)
+
+    def _record_copy_row(self, entries, checkpoint, job, now, scale, *, status, reason, scaled, carry,
+                         our_size, our_price, fee, slip, levels, detail_fills, detail_merge,
+                         detail_resolution, detection_lag, execution_lag, total_lag) -> None:
+        fate_status = {"FILLED": "EXECUTED", "PARTIAL": "PARTIAL"}.get(status, "SKIPPED")
+        if status == "SKIPPED" and str(reason).startswith("error:"):
+            fate_status = "FAILED"
         self.ledger.record_copy(
+            journal=entries,
+            event_fate=(fate_status, reason, getattr(job, "batch_id", "") or ""),
             checkpoint=checkpoint, detail_fills=detail_fills or [], detail_merge=detail_merge,
             detail_resolution=detail_resolution,
             mode=self.mode, slug=job.slug, tx=job.tx, event_id=job.event_id,
@@ -2453,12 +3151,15 @@ class TradingEngine:
             lag_s=detection_lag, execution_at=float(now),
             execution_lag_s=execution_lag, total_lag_s=total_lag,
             side=job.side, outcome=job.outcome,
+            decision_at=getattr(job, "decided_at", None), filled_at=getattr(job, "filled_at", None),
             wallet_size=job.wallet_size, wallet_price=job.wallet_price,
             scale=scale, scaled_size=scaled, carry=carry,
             status=status, reason=reason,
             our_size=our_size, our_price=our_price, fee=fee, slippage=slip,
             levels=json.dumps([[str(px), str(sz)] for px, sz in (levels or [])]),
         )
+
+    def _after_record_copy(self, job, status, reason, our_size, our_price, fee, total_lag) -> None:
         if status == "SKIPPED":
             self._note_once(
                 f"skip:{job.event_id[:16]}:{reason}", "INFO",
@@ -2478,7 +3179,7 @@ class TradingEngine:
                 f"{our_size} шт. × {our_price} = ${notional} · "
                 f"кошелёк {job.wallet_size} шт. × {job.wallet_price} · "
                 f"id={job.event_id[-12:]} · задержка {total_lag:.2f} с · комиссия ${fee}",
-                notify=True,
+                notify=bool(getattr(self.cfg, "notify_fills", True)),
             )
 
     async def _copy_scale(self, now: float) -> Decimal | None:
@@ -2524,6 +3225,7 @@ class TradingEngine:
         else:
             scale = equity / value
         self._copy_scale_value = scale
+        self._copy_wallet_value = value
         self._copy_scale_day = day
         self._copy_scale_updated_at = now
         self._note(
@@ -3089,6 +3791,7 @@ class TradingEngine:
                 "copy_snapshot_at": self._copy_snapshot_at,
             },
             summary,
+            journal=self.portfolio.take_journal(),
         )
         self._note(
             "INFO",
@@ -3218,6 +3921,23 @@ class TradingEngine:
         ):
             window.resolve_at = now
             await self._resolve(window)
+        elif (
+            book is not None and held <= 0 and not book.closed and not book.resolved
+            and window.end_ts > 0 and now >= window.end_ts + 8.0
+        ):
+            # Every share was sold/merged before the result: the market's PnL
+            # is final. Record it so statistics include it, marked FLAT
+            # (closed before settlement; no winner is claimed).
+            self.portfolio.close_if_finished(window.slug, ended=True)
+            if book.closed:
+                window.resolved = True
+                window.reported = True
+                self.ledger.record_resolution(
+                    mode=self.mode, slug=window.slug, condition_id=window.condition_id,
+                    asset=window.asset, timeframe=window.timeframe, winner="FLAT",
+                    pnl=book.realized, payout="0",
+                )
+                self._persist(copy=False)
         return
 
     async def _on_window(self, window: Window) -> None:
@@ -3240,8 +3960,6 @@ class TradingEngine:
                 settled_tape_ts=window.settled_tape_ts or None,
                 token_ids=set(window.tokens.values()),
             )
-        if self.mode == "live":
-            await self._pull_live_fills(window)
         self._drop_finished_orders(window)
 
         if window.seconds_to_end <= 0:
@@ -3312,68 +4030,26 @@ class TradingEngine:
                 continue
             bids, asks = books.get(quote.outcome, ([], []))
             _, best_ask, _ = touch(bids, asks)
-            if self.mode == "paper":
-                order_id = self.paper.place(
-                    outcome=quote.outcome,
-                    token_id=window.tokens[quote.outcome],
-                    price=quote.price,
-                    shares=quote.shares,
-                    best_ask=best_ask,
-                    bid_size_at_price=size_at(bids, quote.price),
-                )
-                if order_id:
-                    window.orders[key] = order_id
-            else:
-                order_id, err, filled_now = await self.live.place(
-                    token_id=window.tokens[quote.outcome], price=quote.price, shares=quote.shares
-                )
-                if not order_id:
-                    self._note("ERROR", f"Заявка {window.asset} {quote.outcome} не принята: {err}")
-                    continue
-                if not self.portfolio.lock(order_id, quote.notional):
-                    await self.live.cancel(order_id)
-                    self._note("ERROR", "Не хватило свободного USDC на залог заявки")
-                    continue
-                self._live_prices[order_id] = quote.price
-                self._live_left[order_id] = quote.shares
-                self._live_original[order_id] = quote.shares
-                if filled_now > 0:
-                    self._apply_fill(
-                        window,
-                        Fill(
-                            order_id=order_id, outcome=quote.outcome, shares=filled_now,
-                            price=quote.price, fee=_ZERO, role="MAKER",
-                        ),
-                    )
-                    self._live_left[order_id] = quote.shares - filled_now
-                if self._live_left.get(order_id, _ZERO) > 0:
-                    window.orders[key] = order_id
-                else:
-                    self.portfolio.unlock(order_id)
-                    self._live_prices.pop(order_id, None)
-                    self._live_left.pop(order_id, None)
-                    self._live_original.pop(order_id, None)
+            order_id = self.paper.place(
+                outcome=quote.outcome,
+                token_id=window.tokens[quote.outcome],
+                price=quote.price,
+                shares=quote.shares,
+                best_ask=best_ask,
+                bid_size_at_price=size_at(bids, quote.price),
+            )
+            if order_id:
+                window.orders[key] = order_id
 
     def _resting(self, order_id: str) -> Resting | None:
         return self.paper.orders.get(order_id)
 
     async def _cancel_order(self, order_id: str) -> None:
-        if self.mode == "paper":
-            self.paper.cancel(order_id)
-        else:
-            await self.live.cancel(order_id)
-            self.portfolio.unlock(order_id)
-            self._live_prices.pop(order_id, None)
-            self._live_left.pop(order_id, None)
-            self._live_original.pop(order_id, None)
+        self.paper.cancel(order_id)
 
     def _cancel_window(self, window: Window) -> None:
         for order_id in list(window.orders.values()):
-            if self.mode == "paper":
-                self.paper.cancel(order_id)
-            else:
-                asyncio.get_running_loop().create_task(self.live.cancel(order_id))
-                self.portfolio.unlock(order_id)
+            self.paper.cancel(order_id)
         window.orders.clear()
 
     def _drop_finished_orders(self, window: Window) -> None:
@@ -3433,29 +4109,6 @@ class TradingEngine:
         )
         if persist:
             self._persist()
-
-    async def _pull_live_fills(self, window: Window) -> None:
-        for key, order_id in list(window.orders.items()):
-            outcome = key.split("@", 1)[0]
-            delta = await self.live.newly_matched(order_id)
-            if delta <= 0:
-                continue
-            price = self._live_prices.get(order_id, _ZERO)
-            if price <= 0:
-                self._note("ERROR", f"Нет цены у заявки {order_id}, филл {delta} не записан")
-                continue
-            self._apply_fill(
-                window,
-                Fill(order_id=order_id, outcome=outcome, shares=delta, price=price, fee=_ZERO, role="MAKER"),
-            )
-            left = self._live_left.get(order_id, _ZERO) - delta
-            self._live_left[order_id] = left
-            if left <= 0:
-                window.orders.pop(key, None)
-                self.portfolio.unlock(order_id)
-                self._live_prices.pop(order_id, None)
-                self._live_left.pop(order_id, None)
-                self._live_original.pop(order_id, None)
 
     async def _fetch_trade_pages(
         self,
@@ -3632,12 +4285,6 @@ class TradingEngine:
             return _ZERO
         gas = self._gas()
         tx = ""
-        if self.mode == "live" and self.live.ready:
-            try:
-                tx = await self.live.merge(window.condition_id)
-            except Exception as exc:  # noqa: BLE001
-                self._note("ERROR", f"MERGE не прошёл {window.slug}: {exc}")
-                return _ZERO
         try:
             pnl = self.portfolio.merge(window.slug, pairs, gas=gas)
         except ValueError as exc:
@@ -3708,12 +4355,6 @@ class TradingEngine:
                 window.reported = True
             return
         gas = self._gas()
-        if self.mode == "live" and self.live.ready:
-            try:
-                await self.live.redeem(window.condition_id)
-            except Exception as exc:  # noqa: BLE001
-                self._note("ERROR", f"REDEEM не прошёл {window.slug}: {exc}")
-                return
         winning = book.outcomes.get(winner)
         # $1 per remaining winning share. Losers pay nothing. This is the cash
         # that comes back, not the profit: profit is that cash minus the cost.
@@ -3870,11 +4511,8 @@ class TradingEngine:
             return None
 
     def _gas(self) -> Decimal:
-        if self.mode != "live":
-            return _ZERO
-        if self.cfg.has_gasless_relayer:
-            return _ZERO
-        return D(str(self.cfg.onchain_gas_usd))
+        # PAPER settlement has no on-chain transaction and therefore no gas.
+        return _ZERO
 
     async def _housekeep_loop(self) -> None:
         while self.running:
@@ -3903,6 +4541,9 @@ class TradingEngine:
                     )
                 self._last_equity_ts = now
                 self._persist(copy=False)
+                if now - self._last_accounting_check >= 60:
+                    self._last_accounting_check = now
+                    self.verify_accounting()
                 if self._copy_dirty:
                     self._persist_copy(force=True)
             except Exception as exc:  # noqa: BLE001
@@ -3949,6 +4590,236 @@ class TradingEngine:
         if dropped:
             self._persist(copy=False)
 
+    # ---- health and statistics -------------------------------------------
+
+    def health(self) -> dict[str, Any]:
+        """One honest status for people: never "working" without fresh data.
+
+        status: ok | waiting | warning | error | paused
+        """
+        now = time.time()
+        mono = time.monotonic()
+        stale_s = float(self.cfg.copy_feed_stale_s)
+        uptime = now - self._started_at
+        components: list[dict[str, Any]] = []
+
+        def add(name: str, status: str, text: str) -> None:
+            components.append({"name": name, "status": status, "text": text})
+
+        copy_mode = self.cfg.strategy == "copy_wallet"
+        if not self.running:
+            add("data_api", "error", "бот не запущен")
+        elif copy_mode:
+            last = self._copy_feed_last_ok.get("trades")
+            if last is None:
+                add("data_api", "waiting" if uptime < stale_s else "error",
+                    "ждём первый ответ ленты сделок" if uptime < stale_s else "лента сделок ни разу не ответила")
+            else:
+                age = mono - last
+                add("data_api", "ok" if age <= stale_s else "error",
+                    f"лента сделок ответила {age:.0f} с назад")
+            last_act = self._copy_feed_last_ok.get("activity")
+            if last_act is not None:
+                age = mono - last_act
+                limit = max(stale_s, 3 * float(self.cfg.copy_activity_poll_s))
+                add("activity", "ok" if age <= limit else "warning",
+                    f"лента MERGE/REDEEM ответила {age:.0f} с назад")
+        if self._last_book_ok:
+            age = now - self._last_book_ok
+            add("order_book", "ok", f"стакан CLOB получен {age:.0f} с назад")
+        else:
+            add("order_book", "waiting", "стакан ещё не запрашивался")
+        if self._last_db_error and self._last_db_error >= self._last_db_ok:
+            add("database", "error", "последняя запись в базу не удалась")
+        else:
+            add("database", "ok", "запись в базу работает")
+        check = self._accounting_check or {}
+        if check:
+            add("accounting", "ok" if check.get("ok") else "error",
+                "баланс и журнал сходятся" if check.get("ok")
+                else "расхождение учёта: " + "; ".join(check.get("problems", [])[:2]))
+        else:
+            add("accounting", "waiting", "проверка учёта ещё не выполнялась")
+        pending = [job for job in self.copy.jobs if not job.done]
+        oldest = max((self._clock() - job.detected_at for job in pending), default=0.0)
+        waiting = sum(len(b.members) for b in self.aggregator.buckets)
+        add("queue", "warning" if oldest > 60 else "ok",
+            f"в очереди {len(pending)} событий, ждут объединения {waiting}"
+            + (f", старейшее {oldest:.0f} с" if pending else ""))
+        # Positions in markets that already ended have no order book; they wait
+        # for the official result. Only live markets without a fresh price warn.
+        now_clock = self._clock()
+        live_missing = settling = 0
+        for slug, book in self.portfolio.markets.items():
+            if book.closed:
+                continue
+            window = self.windows.get(slug)
+            end = (window.end_ts if window is not None and window.end_ts > 0 else None) or _window_end(slug) or 0
+            for outcome, lot in book.outcomes.items():
+                if lot.shares <= 0:
+                    continue
+                updated = self.mark_updated_at.get((slug, outcome))
+                fresh = updated is not None and now_clock - updated <= 30
+                if end and now_clock >= end:
+                    settling += 1
+                elif not fresh:
+                    live_missing += 1
+        if live_missing:
+            add("valuation", "warning", f"нет свежей цены у {live_missing} позиций на открытых рынках")
+        if settling:
+            add("settlement", "waiting", f"ждут официального итога рынка: {settling} позиций")
+        if (copy_mode and self.cfg.copy_size_mode == "adaptive"
+                and getattr(self, "_copy_scale_value", None) is None and self.running and uptime > 60):
+            add("sizing", "warning", "коэффициент размера ещё не рассчитан (ждём баланс кошелька)")
+        recent_errors = sum(1 for ts in self._error_times if now - ts <= 900)
+        add("errors", "warning" if recent_errors else "ok",
+            f"ошибок за 15 минут: {recent_errors}")
+
+        if self.paused:
+            status = "paused"
+        elif any(c["status"] == "error" for c in components):
+            status = "error"
+        elif any(c["status"] == "warning" for c in components):
+            status = "warning"
+        elif not self._copy_last_seen_at or self._clock() - self._copy_last_seen_at > 900:
+            status = "waiting"
+        else:
+            status = "ok"
+        return {
+            "status": status,
+            "components": components,
+            "last_event_at": self._copy_last_seen_at or None,
+            "checked_at": now,
+            "uptime_s": round(uptime, 1),
+        }
+
+    def capital_view(self) -> dict[str, Any]:
+        """Where the money is: free, safety reserve, available for new copies, in positions."""
+        equity_floor = self._conservative_sizing_equity()
+        reserve = _ZERO
+        if self.cfg.copy_size_mode == "adaptive":
+            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
+            reserve = usdc(min(self.portfolio.cash, equity_floor * (D("1") - utilization)))
+        budget = self._buy_budget("")
+        return {
+            "cash": str(self.portfolio.cash),
+            "safety_reserve": str(reserve),
+            "available_for_new": str(budget.amount),
+            "available_binding": budget.binding,
+            "locked_in_orders": str(self.portfolio.reserved),
+            "positions_value": str(self.portfolio.mark_value(self.marks)),
+            "positions_count": sum(
+                1 for book in self.portfolio.markets.values() if not book.closed
+                for lot in book.outcomes.values() if lot.shares > 0
+            ),
+            "waiting_small_trades": sum(len(b.members) for b in self.aggregator.buckets),
+        }
+
+    def balance_advice(self) -> dict[str, Any]:
+        """What the current balance means for copying, computed from live numbers."""
+        equity = self._conservative_sizing_equity()
+        value = getattr(self, "_copy_wallet_value", None)
+        utilization = D(str(self.cfg.copy_adaptive_utilization))
+        mins = [w.min_shares for w in self.windows.values() if w.min_shares > 0]
+        min_shares = min(mins) if mins else D("5")
+        scale = None
+        if value:
+            scale = min(D("1"), equity * utilization / value)
+        tips: list[str] = []
+        if scale is not None and scale > 0:
+            tips.append(f"Сейчас каждая сделка кошелька уменьшается примерно до {float(scale) * 100:.1f}% (ADAPTIVE).")
+            tips.append(
+                f"Сделки кошелька меньше ~{float(min_shares / scale):.0f} акций по отдельности ниже минимума "
+                f"биржи ({min_shares:g} акций) — бот объединяет их с похожими."
+            )
+            if scale >= 1:
+                tips.append("Баланс не меньше доли кошелька: ADAPTIVE ограничен копией 1:1.")
+        else:
+            tips.append("Стоимость кошелька ещё не измерена — точный коэффициент появится после первого расчёта.")
+        trade_cap = equity * D(str(self.cfg.copy_max_trade_pct)) / 100
+        market_cap = equity * D(str(self.cfg.copy_max_market_pct)) / 100
+        if self.cfg.copy_max_trade_pct:
+            tips.append(f"Лимит на сделку {self.cfg.copy_max_trade_pct:g}% = {usdc(trade_cap)} $; на рынок "
+                        f"{self.cfg.copy_max_market_pct:g}% = {usdc(market_cap)} $. Лимиты в процентах сами подстраиваются под баланс.")
+        if equity < 500:
+            tips.append("Рекомендация: при балансе меньше $500 большинство сделок кошелька будут ниже минимума — "
+                        "увеличьте капитал или включите SCALE с коэффициентом побольше.")
+        elif equity > 50000:
+            tips.append("Рекомендация: при большом балансе следите за глубиной стакана — крупные копии чаще исполняются частично.")
+        tips.append("Рекомендуемые настройки: ADAPTIVE, резерв 30%, лимит на сделку 5%, на рынок 15%, все позиции 70%.")
+        return {
+            "equity": str(equity),
+            "wallet_value": str(value) if value is not None else None,
+            "scale": str(scale) if scale is not None else None,
+            "min_shares": str(min_shares),
+            "tips": tips,
+        }
+
+    async def probe_wallet(self, address: str) -> dict[str, Any]:
+        """Read-only check of a public address on the Data API before switching."""
+        address = str(address or "").strip()
+        if not is_valid_wallet_address(address):
+            return {"valid": False, "reason": "неверный формат: нужен 0x и 40 шестнадцатеричных символов"}
+        result: dict[str, Any] = {"valid": True, "address": address.lower(), "reachable": False}
+        if self._session is None:
+            return result
+        payload = await self._wallet_api_page(
+            TRADE_ENDPOINTS[0],
+            {"user": address.lower(), "limit": "5", "taker_only": "false",
+             "_": str(time.time_ns() // 1_000_000)},
+            "Проверка кошелька",
+        )
+        rows = self._page_rows(payload) if payload is not None else None
+        if rows is None:
+            return result
+        result["reachable"] = True
+        own = [row for row in rows if is_target_wallet(row, address)]
+        result["recent_trades"] = len(own)
+        if own:
+            result["last_trade_ts"] = max(self._copy_row_timestamp(row) for row in own)
+            result["name"] = str(own[0].get("name") or own[0].get("pseudonym") or "")
+        return result
+
+    def statistics(self) -> dict[str, Any]:
+        """Every figure from one source: the portfolio + its journal + the ledger."""
+        check = self.verify_accounting()
+        replay = self._replay
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        valuation_complete = self._valuation_complete()
+        equity = self.portfolio.equity(self.marks)
+        initial = self.portfolio.initial_cash
+        stats = self.ledger.stats(self.mode)
+        return {
+            "initial": str(initial),
+            "equity": str(equity),
+            "valuation_complete": valuation_complete,
+            "cash": str(self.portfolio.cash),
+            "reserved": str(self.portfolio.reserved),
+            "positions_value": str(self.portfolio.mark_value(self.marks)),
+            "positions_cost": str(self.portfolio.exposure_cost()),
+            "realized": str(self.portfolio.realized),
+            "unrealized": str(self.portfolio.unrealized(self.marks)),
+            "fees": str(self.portfolio.fees_paid),
+            "total_pnl": str(usdc(equity - initial)),
+            "return_pct": round(float((equity - initial) / initial * 100), 2) if initial > 0 else None,
+            "realized_today": str(usdc(replay.realized_by_day.get(today, _ZERO))) if replay else "0",
+            "fees_today": str(usdc(replay.fees_by_day.get(today, _ZERO))) if replay else "0",
+            "day_pnl": str(self.portfolio.day_pnl(equity)),
+            "journal_since": replay.opened_at if replay else None,
+            "by_outcome": {k: str(usdc(v)) for k, v in (replay.realized_by_outcome.items() if replay else [])},
+            "markets": stats.get("markets", 0),
+            "wins": stats.get("wins", 0),
+            "losses": stats.get("losses", 0),
+            "win_rate_pct": stats.get("win_rate_pct", 0.0),
+            "averages": self.ledger.resolution_averages(self.mode),
+            "drawdown": self.ledger.max_drawdown(self.mode),
+            "breakdown": self.ledger.breakdown(self.mode),
+            "fates": self.ledger.event_fates(self.mode),
+            "skip_reasons": self.ledger.skip_reasons(self.mode),
+            "accounting_ok": bool(check.get("ok")),
+            "accounting_problems": check.get("problems", []),
+        }
+
     def _latency_percentile(self, metric: str, percentile: float) -> float | None:
         values = sorted(
             sample[metric] for sample in self._copy_latency_samples
@@ -3959,14 +4830,9 @@ class TradingEngine:
         index = max(0, min(len(values) - 1, math.ceil(percentile * len(values)) - 1))
         return round(values[index], 3)
 
-    def snapshot(self) -> dict[str, Any]:
-        equity = self.portfolio.equity(self.marks)
-        stats = {}
-        try:
-            stats = self.ledger.stats(self.mode)
-        except Exception:  # noqa: BLE001
-            stats = {}
-        positions = []
+    def positions_view(self) -> list[dict[str, Any]]:
+        """Open lots with their mark, mark source and unrealized result."""
+        positions: list[dict[str, Any]] = []
         for slug, book in self.portfolio.markets.items():
             if book.closed:
                 continue
@@ -3997,6 +4863,16 @@ class TradingEngine:
                     "value": str(value),
                     "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source == "best_bid" else None,
                 })
+        return positions
+
+    def snapshot(self) -> dict[str, Any]:
+        equity = self.portfolio.equity(self.marks)
+        stats = {}
+        try:
+            stats = self.ledger.stats(self.mode)
+        except Exception:  # noqa: BLE001
+            stats = {}
+        positions = self.positions_view()
         mark_coverage = self._mark_coverage()
         valuation_complete = self._valuation_complete()
         if valuation_complete:
@@ -4082,7 +4958,7 @@ class TradingEngine:
                             "p50": self._latency_percentile(name, 0.50),
                             "p95": self._latency_percentile(name, 0.95),
                         }
-                        for name in ("detection", "execution", "total")
+                        for name in ("detection", "decision", "execution", "total", "commit_ms")
                     },
                     "exec_latency_ms": int(getattr(self.cfg, "copy_exec_latency_ms", 0)),
                     "window_cap_usd": self.cfg.copy_window_cap_usd,
@@ -4156,8 +5032,6 @@ class TradingEngine:
         }
 
 
-# Set in __init__ via attribute. Declared here so live fill pricing has a home
-# even before the first order. Assigned on the instance below.
 def _json_list(value: Any) -> list:
     if isinstance(value, str):
         try:
