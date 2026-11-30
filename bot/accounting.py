@@ -276,7 +276,9 @@ class Portfolio:
         self.cash = usdc(self.cash - amount)
         self.reserved = usdc(self.reserved + amount)
         self.locks[order_id] = amount
-        self._journal("LOCK", cash=-amount, reserved=amount, order_id=order_id)
+        # Not journaled: a lock only moves money between free cash and the
+        # reserve (their sum is unchanged), and makers place/cancel thousands
+        # of orders a day. reserved == Σ locks is checked as an invariant.
         return True
 
     def unlock(self, order_id: str) -> Decimal:
@@ -285,7 +287,6 @@ class Portfolio:
             return _ZERO
         self.reserved = usdc(self.reserved - amount)
         self.cash = usdc(self.cash + amount)
-        self._journal("UNLOCK", cash=amount, reserved=-amount, order_id=order_id)
         return amount
 
     def buy_fill(

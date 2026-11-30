@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import random
 import sqlite3
 import time
@@ -4816,6 +4817,16 @@ class TradingEngine:
         if (copy_mode and self.cfg.copy_size_mode == "adaptive"
                 and getattr(self, "_copy_scale_value", None) is None and self.running and uptime > 60):
             add("sizing", "warning", "коэффициент размера ещё не рассчитан (ждём баланс кошелька)")
+        try:
+            import shutil
+
+            usage = shutil.disk_usage(os.path.dirname(os.path.abspath(self.cfg.db_path)) or ".")
+            used_pct = 100.0 * usage.used / usage.total if usage.total else 0.0
+            free_mb = usage.free / 1e6
+            add("disk", "error" if used_pct >= 95 else ("warning" if used_pct >= 80 else "ok"),
+                f"место на диске: занято {used_pct:.0f}%, свободно {free_mb:,.0f} МБ".replace(",", " "))
+        except OSError:
+            pass
         recent_errors = sum(1 for ts in self._error_times if now - ts <= 900)
         # One transient API hiccup (e.g. a Polymarket HTTP 500 that the next
         # poll recovers from) is not a warning; repeated errors are.
@@ -5008,7 +5019,12 @@ class TradingEngine:
         equity = self.portfolio.equity(self.marks)
         initial = self.portfolio.initial_cash
         stats = self.ledger.stats(self.mode)
+        turnover = D(str(stats.get("notional") or 0))
         return {
+            "turnover": str(turnover),
+            "return_on_turnover_pct": (
+                round(float(self.portfolio.realized / turnover * 100), 2) if turnover > 0 else None
+            ),
             "initial": str(initial),
             "equity": str(equity),
             "valuation_complete": valuation_complete,

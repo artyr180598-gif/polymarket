@@ -105,7 +105,7 @@ def test_tampered_snapshot_is_detected():
     port.buy_fill(slug=SLUG, outcome="Up", shares=D("10"), price=D("0.5"), fee=D("0"), **KW)
     port.cash += D("5")  # money from nowhere
     assert any("баланс не сходится" in p for p in port.check_invariants())
-    assert any("свободные деньги" in p for p in _replay(port, opening))
+    assert any("деньги (свободные + в заявках)" in p for p in _replay(port, opening))
 
 
 def test_duplicate_journal_entry_is_reported():
@@ -216,3 +216,19 @@ def test_legacy_state_that_breaks_the_identity_is_reported_not_rewritten(tmp_pat
     assert not check["ok"]
     assert engine.portfolio.cash == D("4600"), "audit must never silently rewrite money"
     engine.ledger.close()
+
+
+def test_order_churn_writes_no_journal_but_replay_still_matches():
+    port = Portfolio(initial_cash=D("2500"), cash=D("2500"))
+    opening = port.opening_entry()
+    for i in range(1000):  # a maker placing and cancelling all day
+        port.lock(f"o{i}", D("6.4"))
+        if i % 3:
+            port.unlock(f"o{i}")
+    assert port.journal == [], "locks must not grow the journal"
+    port.buy_fill(slug=SLUG, outcome="Up", shares=D("10"), price=D("0.64"), fee=D("0"), order_id="o0", **KW)
+    assert port.check_invariants() == []
+    assert len(port.journal) == 1
+    assert _replay(port, opening) == []
+    port.reserved += D("1")  # reserve not backed by locks
+    assert any("резерв" in p for p in port.check_invariants())
