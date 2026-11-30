@@ -434,17 +434,24 @@ class CopyBook:
         kind = str(row.get("type") or "TRADE").upper()
         slug = str(row.get("slug") or "")
         side = str(row.get("side") or "").upper()
-        in_scope = bool(slug) and slug_allowed(slug, getattr(cfg, "copy_slug_prefixes", None))
-        # A BTC-only experiment may still need to close imported ETH/SOL lots.
-        # Permit only reducing events outside the new-trade scope; never import
-        # fresh non-BTC BUYs or SPLITs into the PAPER account.
+        enabled_assets = {
+            str(asset).strip().upper()
+            for asset in (getattr(cfg, "enabled_assets", None) or [])
+            if str(asset).strip()
+        }
+        slug_asset = slug.split("-", 1)[0].upper() if slug else ""
+        asset_allowed = not enabled_assets or slug_asset in enabled_assets
+        in_scope = (
+            bool(slug)
+            and asset_allowed
+            and slug_allowed(slug, getattr(cfg, "copy_slug_prefixes", None))
+        )
+        # Existing non-BTC holdings may still need to be reduced or settled.
+        # New BUY/SPLIT exposure is restricted to the configured asset scope.
         close_only = kind in ("MERGE", "REDEEM") or (kind == "TRADE" and side == "SELL")
         if not in_scope and not close_only:
             self.bump("filtered")
             return None
-        # Copy mode follows the target wallet's actual feed, not a static
-        # asset allowlist: newly listed currencies and non-crypto markets are
-        # eligible too, subject to market metadata, sizing and execution checks.
         outcome = str(row.get("outcome") or "")
         if kind == "TRADE":
             if side not in ("BUY", "SELL") or not outcome:
