@@ -113,9 +113,11 @@ def _size_mode_text(cfg) -> str:
 
 def _scope_text(cfg) -> str:
     prefixes = list(getattr(cfg, "copy_slug_prefixes", []) or [])
+    assets = list(getattr(cfg, "enabled_assets", []) or [])
+    scope = "активы: " + ", ".join(assets) if assets else "все активы"
     if not prefixes:
-        return "все рынки и активы целевого кошелька"
-    return "все активы; дополнительные фильтры рынков: " + ", ".join(prefixes)
+        return f"{scope}; рынки целевого кошелька"
+    return f"{scope}; фильтры рынков: " + ", ".join(prefixes)
 
 
 def _strategy_lines(cfg) -> list[str]:
@@ -126,7 +128,7 @@ def _strategy_lines(cfg) -> list[str]:
             f"{_size_mode_text(cfg)}. {_scope_text(cfg)}.",
             f"Допуск цены {cfg.copy_max_slip:g}: покупка до цены кошелька плюс допуск, продажа до цены минус допуск; тейкерская комиссия списывается.",
             "Это PAPER-копия после публичного исполнения: наши сделки проходят как TAKER. Maker-очередь кошелька из публичной ленты не видна.",
-            "Копируются все наблюдаемые TRADE, SPLIT, MERGE и REDEEM целевого кошелька во всех активах и рынках.",
+            "Новые BUY и SPLIT копируются только в разрешённых активах; SELL, MERGE и REDEEM могут закрывать ранее импортированные позиции других активов.",
             "Недобранный остаток пишется как PARTIAL или SKIPPED. Теневой PnL считается с начала наблюдения и не включает позиции, открытые до старта бота.",
         ]
     return [
@@ -950,14 +952,15 @@ class TradingEngine:
             self.cfg.max_window_risk_usd = max(5.0, float(max_window_risk_usd))
         if max_daily_loss_usd is not None:
             self.cfg.max_daily_loss_usd = max(5.0, float(max_daily_loss_usd))
-        if self.cfg.strategy == "copy_wallet":
-            # Copy markets are discovered from the wallet feed; keep all known
-            # assets visible and do not use dashboard selection as a copy filter.
+        if enabled_assets is not None:
             from .config import ASSETS
-            self.cfg.enabled_assets = list(ASSETS)
-        elif enabled_assets:
-            from .config import ASSETS
-            self.cfg.enabled_assets = [a.upper() for a in enabled_assets if a.upper() in ASSETS] or self.cfg.enabled_assets
+            selected = [
+                str(asset).strip().upper()
+                for asset in enabled_assets
+                if str(asset).strip().upper() in ASSETS
+            ]
+            if selected:
+                self.cfg.enabled_assets = selected
         self._note("INFO", "Лимиты обновлены", notify=False)
 
     async def emergency_kill(self) -> dict[str, Any]:
@@ -1020,8 +1023,8 @@ class TradingEngine:
     async def _discover(self) -> None:
         await self._recover_open_books()
         if self.cfg.strategy == "copy_wallet":
-            # Every market is created on demand from the target wallet feed.
-            # No asset or timeframe allowlist is applied in copy mode.
+            # Markets are created on demand from the target wallet feed,
+            # while CopyBook enforces the configured asset allowlist.
             return
         now = time.time()
         for asset in self.cfg.enabled_assets:
