@@ -470,10 +470,22 @@ def settings(cfg: dict, assets_all: list[str]) -> tuple[str, dict]:
         [btn("💵 На сделку", "si:copy_max_trade_pct"), btn("🏷 На рынок", "si:copy_max_market_pct")],
         [btn("📊 Все позиции", "si:copy_max_exposure_pct"), btn("🎯 Допуск цены", "si:copy_max_slip")],
         [btn("🪙 Активы", "sa"), btn("💰 Капитал", "si:capital")],
+        [btn("💡 Рекомендации для моего баланса", "adv")],
         [btn(("🧩 Объединение: вкл" if cfg["copy_aggregate"] else "🧩 Объединение: выкл"), "tg:copy_aggregate"),
          btn(("🔔 Сделки: вкл" if cfg["notify_fills"] else "🔕 Сделки: выкл"), "tg:notify_fills")],
         BACK,
     )
+
+
+def advice(data: dict) -> tuple[str, dict]:
+    lines = ["💡 <b>Рекомендации для вашего баланса</b>", "",
+             f"Капитал (консервативно): {usd(data.get('equity'))}"]
+    if data.get("wallet_value"):
+        lines.append(f"Капитал копируемого кошелька: {usd(data.get('wallet_value'))}")
+    lines.append("")
+    lines += [f"• {esc(tip)}" for tip in data.get("tips") or []]
+    lines.append("\nБаланс можно изменить: ⚙️ Настройки → 💰 Капитал (+сумма или −сумма).")
+    return "\n".join(lines), kb([btn("💰 Изменить капитал", "si:capital")], [btn("⬅️ Настройки", "set")], BACK)
 
 
 def size_modes(current: str) -> tuple[str, dict]:

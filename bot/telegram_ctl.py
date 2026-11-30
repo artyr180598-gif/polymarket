@@ -303,6 +303,8 @@ class TelegramController:
             return await self._switch_wallet(rest)
         if head == "set":
             return v.settings(engine.settings(), list(ASSETS))
+        if head == "adv":
+            return v.advice(engine.balance_advice())
         if head == "sm":
             return v.size_modes(engine.cfg.copy_size_mode)
         if head == "smy":

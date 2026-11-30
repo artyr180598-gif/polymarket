@@ -142,6 +142,16 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("Капитал изменён", text)
         self.assertTrue(self.engine.verify_accounting(full=True)["ok"])
 
+    def test_balance_advice_adapts_to_the_balance(self) -> None:
+        self.engine._copy_wallet_value = Decimal("27000")
+        text, keyboard = self.press("adv")
+        self.assertIn("Рекомендации", text)
+        self.assertIn("11.7%", text)  # 4500 × 0.7 / 27000
+        self.assertIn("si:capital", _callbacks(keyboard))
+        self.engine.adjust_capital("-4100")  # $400 balance
+        text, _ = self.press("adv")
+        self.assertIn("меньше $500", text)
+
     def test_expired_or_unknown_confirmation_does_nothing(self) -> None:
         text, _ = self.press("ok:deadbeef")
         self.assertIn("устарело", text)

@@ -3206,6 +3206,7 @@ class TradingEngine:
         else:
             scale = equity / value
         self._copy_scale_value = scale
+        self._copy_wallet_value = value
         self._copy_scale_day = day
         self._copy_scale_updated_at = now
         self._note(
@@ -4693,6 +4694,46 @@ class TradingEngine:
                 for lot in book.outcomes.values() if lot.shares > 0
             ),
             "waiting_small_trades": sum(len(b.members) for b in self.aggregator.buckets),
+        }
+
+    def balance_advice(self) -> dict[str, Any]:
+        """What the current balance means for copying, computed from live numbers."""
+        equity = self._conservative_sizing_equity()
+        value = getattr(self, "_copy_wallet_value", None)
+        utilization = D(str(self.cfg.copy_adaptive_utilization))
+        mins = [w.min_shares for w in self.windows.values() if w.min_shares > 0]
+        min_shares = min(mins) if mins else D("5")
+        scale = None
+        if value:
+            scale = min(D("1"), equity * utilization / value)
+        tips: list[str] = []
+        if scale is not None and scale > 0:
+            tips.append(f"Сейчас каждая сделка кошелька уменьшается примерно до {float(scale) * 100:.1f}% (ADAPTIVE).")
+            tips.append(
+                f"Сделки кошелька меньше ~{float(min_shares / scale):.0f} акций по отдельности ниже минимума "
+                f"биржи ({min_shares:g} акций) — бот объединяет их с похожими."
+            )
+            if scale >= 1:
+                tips.append("Баланс не меньше доли кошелька: ADAPTIVE ограничен копией 1:1.")
+        else:
+            tips.append("Стоимость кошелька ещё не измерена — точный коэффициент появится после первого расчёта.")
+        trade_cap = equity * D(str(self.cfg.copy_max_trade_pct)) / 100
+        market_cap = equity * D(str(self.cfg.copy_max_market_pct)) / 100
+        if self.cfg.copy_max_trade_pct:
+            tips.append(f"Лимит на сделку {self.cfg.copy_max_trade_pct:g}% = {usdc(trade_cap)} $; на рынок "
+                        f"{self.cfg.copy_max_market_pct:g}% = {usdc(market_cap)} $. Лимиты в процентах сами подстраиваются под баланс.")
+        if equity < 500:
+            tips.append("Рекомендация: при балансе меньше $500 большинство сделок кошелька будут ниже минимума — "
+                        "увеличьте капитал или включите SCALE с коэффициентом побольше.")
+        elif equity > 50000:
+            tips.append("Рекомендация: при большом балансе следите за глубиной стакана — крупные копии чаще исполняются частично.")
+        tips.append("Рекомендуемые настройки: ADAPTIVE, резерв 30%, лимит на сделку 5%, на рынок 15%, все позиции 70%.")
+        return {
+            "equity": str(equity),
+            "wallet_value": str(value) if value is not None else None,
+            "scale": str(scale) if scale is not None else None,
+            "min_shares": str(min_shares),
+            "tips": tips,
         }
 
     async def probe_wallet(self, address: str) -> dict[str, Any]:
