@@ -31,6 +31,7 @@ COMPONENT_NAME = {
     "valuation": "Оценка позиций",
     "settlement": "Итоги рынков",
     "stream": "WebSocket стакана",
+    "disk": "Диск",
     "tape": "Лента сделок рынка",
     "quoting": "Заявки",
     "risk": "Стоп риска",
@@ -404,6 +405,12 @@ def statistics(stats: dict) -> tuple[str, dict]:
         f"Комиссии: {usd(stats.get('fees'))}",
         f"Итог: {usd(stats.get('total_pnl'), sign=True)} · доходность {pct(stats.get('return_pct'))}",
         f"Максимальная просадка: {usd(dd.get('max_usd'))} ({pct(-(dd.get('max_pct') or 0))})",
+    ]
+    if stats.get("return_on_turnover_pct") is not None:
+        lines.append(f"Доходность на оборот: {pct(stats.get('return_on_turnover_pct'))} "
+                     f"(зафиксировано / потрачено на покупки {usd(stats.get('turnover'))}; "
+                     "у реальных кошельков-мейкеров обычно около +1%)")
+    lines += [
         "",
         f"Закрытых рынков: {stats.get('markets', 0)} · в плюс {stats.get('wins', 0)} · в минус {stats.get('losses', 0)}",
         f"Доля прибыльных (win rate): {stats.get('win_rate_pct', 0)}%",

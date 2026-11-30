@@ -145,10 +145,12 @@ class JournalReplay:
         if not self.started:
             return ["журнал пуст: нет начальной записи OPENING"]
         problems = list(self.errors)
+        # Locks are not journaled (they only move money between free cash and
+        # the order reserve), so the replay checks their sum; the split is
+        # checked by Portfolio.check_invariants (reserved == Σ locks).
         for name, ours, theirs in (
             ("стартовый капитал", self.initial_cash, portfolio.initial_cash),
-            ("свободные деньги", self.cash, portfolio.cash),
-            ("резерв", self.reserved, portfolio.reserved),
+            ("деньги (свободные + в заявках)", self.cash + self.reserved, portfolio.cash + portfolio.reserved),
             ("реализованный результат", self.realized, portfolio.realized),
             ("комиссии", self.fees, portfolio.fees_paid),
         ):

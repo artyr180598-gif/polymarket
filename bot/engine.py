@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import random
 import sqlite3
 import time
@@ -854,7 +855,10 @@ class TradingEngine:
     def _note_once(self, key: str, level: str, msg: str, every: float = 30.0) -> None:
         """Log a recurring condition without flooding the event feed."""
         now = time.monotonic()
-        if every > 0 and now - self._note_last.get(key, 0.0) < every:
+        # A key seen for the first time is always reported: monotonic() can be
+        # smaller than ``every`` right after a host boots (fresh container).
+        last = self._note_last.get(key)
+        if every > 0 and last is not None and now - last < every:
             return
         self._note_last[key] = now
         self._note(level, msg)
@@ -4253,6 +4257,36 @@ class TradingEngine:
         if persist:
             self._persist()
 
+    async def _tape_page(self, params: dict, condition_id: str) -> Any | None:
+        """One market-tape page with a short retry.
+
+        The public Data API answers HTTP 5xx/429 now and then and succeeds a
+        moment later. One quiet retry; only a failure that persists is an
+        error (a missed poll is caught up on the next one, nothing is lost).
+        """
+        last = ""
+        for attempt in range(2):
+            try:
+                async with self._session.get(
+                    "https://data-api.polymarket.com/v2/trades", params=params,
+                ) as response:
+                    if response.status == 200:
+                        return await response.json(content_type=None)
+                    last = f"HTTP {response.status}"
+                    retryable = response.status == 429 or response.status >= 500
+            except Exception as exc:  # noqa: BLE001
+                last = str(exc) or type(exc).__name__
+                retryable = True
+            if attempt == 0 and retryable:
+                await asyncio.sleep(0.4)
+                continue
+            break
+        self._note_once(
+            f"tape-error:{condition_id[:10]}", "ERROR",
+            f"Лента сделок рынка не ответила после повтора ({last}) {condition_id[:10]}", 60,
+        )
+        return None
+
     async def _fetch_trade_pages(
         self,
         condition_id: str,
@@ -4270,19 +4304,8 @@ class TradingEngine:
             params = _trade_query(
                 condition_id, cursor, int(time.time() * 1000), taker_only=taker_only,
             )
-            try:
-                async with self._session.get(
-                    "https://data-api.polymarket.com/v2/trades", params=params,
-                ) as response:
-                    if response.status != 200:
-                        self._note(
-                            "ERROR",
-                            f"Лента сделок HTTP {response.status} taker_only={params.get('taker_only')} {condition_id[:10]}",
-                        )
-                        return None
-                    payload = await response.json(content_type=None)
-            except Exception as exc:  # noqa: BLE001
-                self._note("ERROR", f"Лента сделок: {exc}")
+            payload = await self._tape_page(params, condition_id)
+            if payload is None:
                 return None
             self._last_tape_ok = time.time()
             rows = payload.get("data") if isinstance(payload, dict) else payload
@@ -4816,6 +4839,16 @@ class TradingEngine:
         if (copy_mode and self.cfg.copy_size_mode == "adaptive"
                 and getattr(self, "_copy_scale_value", None) is None and self.running and uptime > 60):
             add("sizing", "warning", "коэффициент размера ещё не рассчитан (ждём баланс кошелька)")
+        try:
+            import shutil
+
+            usage = shutil.disk_usage(os.path.dirname(os.path.abspath(self.cfg.db_path)) or ".")
+            used_pct = 100.0 * usage.used / usage.total if usage.total else 0.0
+            free_mb = usage.free / 1e6
+            add("disk", "error" if used_pct >= 95 else ("warning" if used_pct >= 80 else "ok"),
+                f"место на диске: занято {used_pct:.0f}%, свободно " + f"{free_mb:,.0f}".replace(",", " ") + " МБ")
+        except OSError:
+            pass
         recent_errors = sum(1 for ts in self._error_times if now - ts <= 900)
         # One transient API hiccup (e.g. a Polymarket HTTP 500 that the next
         # poll recovers from) is not a warning; repeated errors are.
@@ -5008,7 +5041,12 @@ class TradingEngine:
         equity = self.portfolio.equity(self.marks)
         initial = self.portfolio.initial_cash
         stats = self.ledger.stats(self.mode)
+        turnover = D(str(stats.get("notional") or 0))
         return {
+            "turnover": str(turnover),
+            "return_on_turnover_pct": (
+                round(float(self.portfolio.realized / turnover * 100), 2) if turnover > 0 else None
+            ),
             "initial": str(initial),
             "equity": str(equity),
             "valuation_complete": valuation_complete,

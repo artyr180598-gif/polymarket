@@ -145,3 +145,56 @@ def test_copy_strategy_has_no_stream(tmp_path):
         assert engine.stream is None and engine._loop_interval() == 2.0
     finally:
         engine.ledger.close()
+
+
+def test_tape_page_retries_once_and_stays_quiet_on_recovery(tmp_path):
+    from tests.copy_harness import _Context  # noqa: F401  (shape reference)
+
+    engine = _maker(tmp_path)
+    try:
+        calls = []
+
+        class Resp:
+            def __init__(self, status):
+                self.status = status
+
+            async def json(self, content_type=None):
+                return {"data": []}
+
+        class Ctx:
+            def __init__(self, status):
+                self.status = status
+
+            async def __aenter__(self):
+                return Resp(self.status)
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class Session:
+            def __init__(self, statuses):
+                self.statuses = list(statuses)
+
+            def get(self, url, params=None):
+                calls.append(url)
+                return Ctx(self.statuses.pop(0))
+
+        engine._session = Session([500, 200])
+        assert asyncio.run(engine._tape_page({}, "0xabc")) == {"data": []}
+        assert len(calls) == 2 and engine._error_times == []
+        engine._session = Session([500, 500])
+        assert asyncio.run(engine._tape_page({}, "0xabc")) is None
+        assert len(engine._error_times) == 1
+    finally:
+        engine.ledger.close()
+
+
+def test_first_occurrence_is_reported_even_right_after_boot(tmp_path, monkeypatch):
+    engine = _maker(tmp_path)
+    try:
+        monkeypatch.setattr(time, "monotonic", lambda: 5.0)  # host booted 5 s ago
+        engine._note_once("k", "ERROR", "first", 60)
+        engine._note_once("k", "ERROR", "second", 60)
+        assert len(engine._error_times) == 1
+    finally:
+        engine.ledger.close()
