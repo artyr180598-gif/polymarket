@@ -4,7 +4,7 @@ The loop is deliberately boring:
 
 1. Find the current and next window for each enabled asset and timeframe.
 2. Rest post-only bids from strategy.plan_quotes.
-3. Apply fills (paper queue, or live size_matched) to the portfolio.
+3. Apply paper fills to the portfolio (PAPER only; no live broker exists).
 4. Merge a matched pair as soon as it exists. PnL equals holding both to
    resolution; cash comes back immediately.
 5. After Polymarket officially resolves the market, redeem. Official means
@@ -44,7 +44,7 @@ from .copy_wallet import (
     walk_book,
     wallet_of,
 )
-from .execution import Fill, LiveBroker, PaperBroker, Resting
+from .execution import Fill, PaperBroker, Resting
 from .fees import fallback_taker_fee_rate, fee_regime_label
 from .ledger import Ledger
 from .wallet_profiles import WalletProfileStore
@@ -331,8 +331,8 @@ class TradingEngine:
         self.ledger = Ledger(cfg.db_path, acquire_process_lock=bool(cfg.paper_reset_id), scope_wallet=cfg.copy_wallet if cfg.strategy == "copy_wallet" else "")
         # A reset request is a one-time, idempotent operation. The full DB is
         # backed up before PAPER rows and snapshots are cleared.
-        # copy_wallet never sends a live order, even if TRADING_MODE=live.
-        self.mode = "paper" if (not cfg.live_requested or cfg.strategy == "copy_wallet") else "live"
+        # PAPER-only architecture: there is no live broker in this codebase.
+        self.mode = "paper"
         if self.mode == "paper" and cfg.strategy == "copy_wallet" and cfg.paper_reset_id:
             try:
                 reset = self.ledger.backup_and_reset_paper_history(cfg.paper_reset_id)
@@ -396,7 +396,6 @@ class TradingEngine:
         )
         self._copy_dirty = False
         self.paper = PaperBroker(self.portfolio)
-        self.live = LiveBroker(cfg)
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -436,9 +435,6 @@ class TradingEngine:
         self._copy_scale_retry_at = 0.0
         self._copy_scale_updated_at = 0.0
         self._feed_endpoint: dict[str, str] = {}
-        self._live_prices: dict[str, Decimal] = {}
-        self._live_left: dict[str, Decimal] = {}
-        self._live_original: dict[str, Decimal] = {}
         self._stuck_noted: set[str] = set()
         self._resolution_conflict: set[str] = set()
         self._stale_tape: set[str] = set()
@@ -837,46 +833,27 @@ class TradingEngine:
                     )
         if self._preset_note:
             self._note("INFO", self._preset_note, notify=True)
-        if self.cfg.live_requested and self.cfg.strategy != "copy_wallet":
-            if not self.cfg.has_live_credentials:
-                self.paused = True
-                self._note("ERROR", "LIVE без POLYMARKET_PRIVATE_KEY и POLYMARKET_WALLET_ADDRESS. Торговля остановлена.", notify=True)
-            else:
-                ok = await self.live.start()
-                if not ok:
-                    self.paused = True
-                    self.mode = "live"
-                    self._note("ERROR", self.live.block_reason or "LIVE не запустился", notify=True)
-                else:
-                    bal = await self.live.collateral_usdc()
-                    self._note("INFO", f"LIVE кошелёк. Свободный залог на бирже: {bal if bal is not None else 'не прочитан'}", notify=True)
-                    if bal is not None and self.portfolio.cash == self.portfolio.initial_cash and not self.portfolio.markets:
-                        # First boot: mirror the free collateral. Later boots keep the ledger.
-                        self.portfolio = Portfolio(initial_cash=bal, cash=bal)
-                        self.paper = PaperBroker(self.portfolio)
-                        self._persist()
-        else:
-            self.mode = "paper"
-            self._release_stale_paper_locks()
-            if self.cfg.strategy == "copy_wallet" and self.cfg.live_requested:
-                self._note(
-                    "ERROR",
-                    "copy_wallet только бумажный. LIVE не включается.",
-                    notify=True,
-                )
-            why = "DRY_RUN" if self.cfg.dry_run else "paper"
-            name = "copy-wallet" if self.cfg.strategy == "copy_wallet" else "мейкер"
+        self.mode = "paper"
+        self._release_stale_paper_locks()
+        if self.cfg.live_requested:
             self._note(
-                "INFO",
-                f"{why}: банк ${self.portfolio.cash} · {name} · "
-                + (
-                    _scope_text(self.cfg)
-                    if self.cfg.strategy == "copy_wallet"
-                    else f"{','.join(self.cfg.enabled_assets)} {','.join(self.cfg.enabled_timeframes)}"
-                )
-                + (" · без SELL" if self.cfg.strategy != "copy_wallet" else ""),
+                "ERROR",
+                "LIVE запрошен в настройках, но бот работает только в PAPER. Реальные ордера невозможны.",
                 notify=True,
             )
+        why = "DRY_RUN" if self.cfg.dry_run else "paper"
+        name = "copy-wallet" if self.cfg.strategy == "copy_wallet" else "мейкер"
+        self._note(
+            "INFO",
+            f"{why}: банк ${self.portfolio.cash} · {name} · "
+            + (
+                _scope_text(self.cfg)
+                if self.cfg.strategy == "copy_wallet"
+                else f"{','.join(self.cfg.enabled_assets)} {','.join(self.cfg.enabled_timeframes)}"
+            )
+            + (" · без SELL" if self.cfg.strategy != "copy_wallet" else ""),
+            notify=True,
+        )
         self.running = True
         self._tasks = [
             asyncio.create_task(self._discover_loop(), name="discover"),
@@ -896,8 +873,6 @@ class TradingEngine:
         self._cancel_all()
         self._persist()
         self._persist_copy(force=True)
-        if self.mode == "live":
-            await self.live.close()
         if self._session is not None:
             await self._session.close()
             self._session = None
@@ -917,9 +892,6 @@ class TradingEngine:
     def resume(self) -> None:
         if self.cfg.strategy == "copy_wallet" and not self._copy_positions_ready:
             self._note("ERROR", "Возобновление отклонено: не завершён импорт открытых позиций кошелька.", notify=True)
-            return
-        if self.cfg.strategy != "copy_wallet" and self.cfg.live_requested and not self.live.ready:
-            self._note("ERROR", self.live.block_reason or "LIVE не готов, резюме отклонено", notify=True)
             return
         # Resume clears the loss streak (that is what the button says), but it
         # is not an override for the daily-loss stop.
@@ -988,16 +960,8 @@ class TradingEngine:
         return {"merged_pnl": float(merged)}
 
     def _cancel_all(self) -> None:
-        if self.mode == "paper":
-            self.paper.cancel_all()
+        self.paper.cancel_all()
         for window in self.windows.values():
-            for order_id in list(window.orders.values()):
-                if self.mode == "live":
-                    asyncio.get_running_loop().create_task(self.live.cancel(order_id))
-                    self.portfolio.unlock(order_id)
-                    self._live_prices.pop(order_id, None)
-                    self._live_left.pop(order_id, None)
-                    self._live_original.pop(order_id, None)
             window.orders.clear()
 
     async def _discover_loop(self) -> None:
@@ -3257,8 +3221,6 @@ class TradingEngine:
                 settled_tape_ts=window.settled_tape_ts or None,
                 token_ids=set(window.tokens.values()),
             )
-        if self.mode == "live":
-            await self._pull_live_fills(window)
         self._drop_finished_orders(window)
 
         if window.seconds_to_end <= 0:
@@ -3329,68 +3291,26 @@ class TradingEngine:
                 continue
             bids, asks = books.get(quote.outcome, ([], []))
             _, best_ask, _ = touch(bids, asks)
-            if self.mode == "paper":
-                order_id = self.paper.place(
-                    outcome=quote.outcome,
-                    token_id=window.tokens[quote.outcome],
-                    price=quote.price,
-                    shares=quote.shares,
-                    best_ask=best_ask,
-                    bid_size_at_price=size_at(bids, quote.price),
-                )
-                if order_id:
-                    window.orders[key] = order_id
-            else:
-                order_id, err, filled_now = await self.live.place(
-                    token_id=window.tokens[quote.outcome], price=quote.price, shares=quote.shares
-                )
-                if not order_id:
-                    self._note("ERROR", f"Заявка {window.asset} {quote.outcome} не принята: {err}")
-                    continue
-                if not self.portfolio.lock(order_id, quote.notional):
-                    await self.live.cancel(order_id)
-                    self._note("ERROR", "Не хватило свободного USDC на залог заявки")
-                    continue
-                self._live_prices[order_id] = quote.price
-                self._live_left[order_id] = quote.shares
-                self._live_original[order_id] = quote.shares
-                if filled_now > 0:
-                    self._apply_fill(
-                        window,
-                        Fill(
-                            order_id=order_id, outcome=quote.outcome, shares=filled_now,
-                            price=quote.price, fee=_ZERO, role="MAKER",
-                        ),
-                    )
-                    self._live_left[order_id] = quote.shares - filled_now
-                if self._live_left.get(order_id, _ZERO) > 0:
-                    window.orders[key] = order_id
-                else:
-                    self.portfolio.unlock(order_id)
-                    self._live_prices.pop(order_id, None)
-                    self._live_left.pop(order_id, None)
-                    self._live_original.pop(order_id, None)
+            order_id = self.paper.place(
+                outcome=quote.outcome,
+                token_id=window.tokens[quote.outcome],
+                price=quote.price,
+                shares=quote.shares,
+                best_ask=best_ask,
+                bid_size_at_price=size_at(bids, quote.price),
+            )
+            if order_id:
+                window.orders[key] = order_id
 
     def _resting(self, order_id: str) -> Resting | None:
         return self.paper.orders.get(order_id)
 
     async def _cancel_order(self, order_id: str) -> None:
-        if self.mode == "paper":
-            self.paper.cancel(order_id)
-        else:
-            await self.live.cancel(order_id)
-            self.portfolio.unlock(order_id)
-            self._live_prices.pop(order_id, None)
-            self._live_left.pop(order_id, None)
-            self._live_original.pop(order_id, None)
+        self.paper.cancel(order_id)
 
     def _cancel_window(self, window: Window) -> None:
         for order_id in list(window.orders.values()):
-            if self.mode == "paper":
-                self.paper.cancel(order_id)
-            else:
-                asyncio.get_running_loop().create_task(self.live.cancel(order_id))
-                self.portfolio.unlock(order_id)
+            self.paper.cancel(order_id)
         window.orders.clear()
 
     def _drop_finished_orders(self, window: Window) -> None:
@@ -3450,29 +3370,6 @@ class TradingEngine:
         )
         if persist:
             self._persist()
-
-    async def _pull_live_fills(self, window: Window) -> None:
-        for key, order_id in list(window.orders.items()):
-            outcome = key.split("@", 1)[0]
-            delta = await self.live.newly_matched(order_id)
-            if delta <= 0:
-                continue
-            price = self._live_prices.get(order_id, _ZERO)
-            if price <= 0:
-                self._note("ERROR", f"Нет цены у заявки {order_id}, филл {delta} не записан")
-                continue
-            self._apply_fill(
-                window,
-                Fill(order_id=order_id, outcome=outcome, shares=delta, price=price, fee=_ZERO, role="MAKER"),
-            )
-            left = self._live_left.get(order_id, _ZERO) - delta
-            self._live_left[order_id] = left
-            if left <= 0:
-                window.orders.pop(key, None)
-                self.portfolio.unlock(order_id)
-                self._live_prices.pop(order_id, None)
-                self._live_left.pop(order_id, None)
-                self._live_original.pop(order_id, None)
 
     async def _fetch_trade_pages(
         self,
@@ -3649,12 +3546,6 @@ class TradingEngine:
             return _ZERO
         gas = self._gas()
         tx = ""
-        if self.mode == "live" and self.live.ready:
-            try:
-                tx = await self.live.merge(window.condition_id)
-            except Exception as exc:  # noqa: BLE001
-                self._note("ERROR", f"MERGE не прошёл {window.slug}: {exc}")
-                return _ZERO
         try:
             pnl = self.portfolio.merge(window.slug, pairs, gas=gas)
         except ValueError as exc:
@@ -3725,12 +3616,6 @@ class TradingEngine:
                 window.reported = True
             return
         gas = self._gas()
-        if self.mode == "live" and self.live.ready:
-            try:
-                await self.live.redeem(window.condition_id)
-            except Exception as exc:  # noqa: BLE001
-                self._note("ERROR", f"REDEEM не прошёл {window.slug}: {exc}")
-                return
         winning = book.outcomes.get(winner)
         # $1 per remaining winning share. Losers pay nothing. This is the cash
         # that comes back, not the profit: profit is that cash minus the cost.
@@ -3887,11 +3772,8 @@ class TradingEngine:
             return None
 
     def _gas(self) -> Decimal:
-        if self.mode != "live":
-            return _ZERO
-        if self.cfg.has_gasless_relayer:
-            return _ZERO
-        return D(str(self.cfg.onchain_gas_usd))
+        # PAPER settlement has no on-chain transaction and therefore no gas.
+        return _ZERO
 
     async def _housekeep_loop(self) -> None:
         while self.running:
@@ -4173,8 +4055,6 @@ class TradingEngine:
         }
 
 
-# Set in __init__ via attribute. Declared here so live fill pricing has a home
-# even before the first order. Assigned on the instance below.
 def _json_list(value: Any) -> list:
     if isinstance(value, str):
         try:

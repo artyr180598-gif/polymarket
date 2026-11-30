@@ -7,7 +7,8 @@ docs/STRATEGY_ANALYSIS.md.
 Removed behaviour, not removed variables:
     STRATEGY_PRESET=lockin and hybrid were fictional overlays. They now log
     a warning and run the measured mo_money rules. See docs/STRATEGY_ANALYSIS.md.
-    DRY_RUN=true forces paper even when TRADING_MODE=live.
+    PAPER-only: TRADING_MODE=live is ignored. The codebase has no live
+    broker, no private-key settings and no order-signing dependency.
 """
 
 from __future__ import annotations
@@ -168,21 +169,12 @@ class BotConfig:
     # A taker row can hit the full tape before takerOnly=true. Wait this
     # long, then classify again, before a print can fill a bid.
     tape_settle_s: float = 6.0
-    onchain_gas_usd: float = 0.0
     # Kept so old Railway variables still parse. They never delete the ledger.
     paper_reset_once: bool = False
     paper_reset_id: str = ""
     paper_stats_since_ts: float = 0.0
     # Absolute paths of old ledger files to delete once at startup. Empty = do nothing.
     legacy_db_delete: list[str] = field(default_factory=list)
-
-    private_key: str = ""
-    wallet_address: str = ""
-    relayer_api_key: str = ""
-    relayer_api_key_address: str = ""
-    builder_api_key: str = ""
-    builder_secret: str = ""
-    builder_passphrase: str = ""
 
     dashboard_host: str = "0.0.0.0"
     dashboard_port: int = 8080
@@ -204,17 +196,6 @@ class BotConfig:
     @property
     def live_requested(self) -> bool:
         return self.trading_mode == "live" and not self.dry_run
-
-    @property
-    def has_live_credentials(self) -> bool:
-        return bool(self.private_key and self.wallet_address)
-
-    @property
-    def has_gasless_relayer(self) -> bool:
-        return bool(
-            (self.relayer_api_key and self.relayer_api_key_address)
-            or (self.builder_api_key and self.builder_secret and self.builder_passphrase)
-        )
 
     @property
     def copy_window_cap(self) -> float:
@@ -311,18 +292,10 @@ class BotConfig:
             ladder_step=_float("LADDER_STEP", 0.01, 0.001),
             rung_shares=_float("RUNG_SHARES", 10.0, 1.0),
             tape_settle_s=_float("TAPE_SETTLE_S", 6.0, 0.0),
-            onchain_gas_usd=_float("ONCHAIN_GAS_USD", 0.0, 0.0),
             paper_reset_once=_flag("PAPER_RESET_ONCE", "false"),
             paper_reset_id=os.getenv("PAPER_RESET_ID", "").strip(),
             paper_stats_since_ts=_optional_float("PAPER_STATS_SINCE_TS"),
             legacy_db_delete=_list("LEGACY_DB_DELETE", ""),
-            private_key=os.getenv("POLYMARKET_PRIVATE_KEY", "").strip(),
-            wallet_address=os.getenv("POLYMARKET_WALLET_ADDRESS", "").strip(),
-            relayer_api_key=os.getenv("POLYMARKET_RELAYER_API_KEY", "").strip(),
-            relayer_api_key_address=os.getenv("POLYMARKET_RELAYER_API_KEY_ADDRESS", "").strip(),
-            builder_api_key=os.getenv("POLYMARKET_BUILDER_API_KEY", "").strip(),
-            builder_secret=os.getenv("POLYMARKET_BUILDER_SECRET", "").strip(),
-            builder_passphrase=os.getenv("POLYMARKET_BUILDER_PASSPHRASE", "").strip(),
             dashboard_host=os.getenv("DASHBOARD_HOST", "0.0.0.0").strip() or "0.0.0.0",
             dashboard_port=_int("PORT", _int("DASHBOARD_PORT", 8080, 1, 65535), 1, 65535),
             dashboard_pin=os.getenv("DASHBOARD_PIN", "").strip(),

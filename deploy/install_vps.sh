@@ -27,12 +27,12 @@ else
   echo "Сохранён существующий файл ${APP_DIR}/.env"
 fi
 
-echo "=== [3/5] Создание виртуального окружения и установка polymarket-client ==="
+echo "=== [3/5] Создание виртуального окружения и установка зависимостей ==="
 python3 -m venv "${APP_DIR}/.venv"
 "${APP_DIR}/.venv/bin/pip" install -q --upgrade pip
 "${APP_DIR}/.venv/bin/pip" install -q -r "${APP_DIR}/requirements.txt"
 
-echo "=== [4/5] Проверка геоблокировки IP сервера Polymarket ==="
+echo "=== [4/5] Проверка доступности публичного API Polymarket (только чтение) ==="
 curl -s https://polymarket.com/api/geoblock || true
 echo ""
 
