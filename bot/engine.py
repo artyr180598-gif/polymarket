@@ -1688,7 +1688,8 @@ class TradingEngine:
         incoming = self._copy_rows_after_reset(incoming)
 
         # Chronological order matters: the wallet's later fill may sell what
-        # its earlier fill bought, and the carry must follow the same order.
+        # its earlier fill bought. Sizing carry is event-scoped and is never
+        # transferred between these independent source fills.
         incoming.sort(key=self._copy_event_order)
         queued = 0
         for row in incoming:
@@ -1914,7 +1915,7 @@ class TradingEngine:
         desired, carry = self._size_once(job, scale, key, min_shares)
         if desired <= 0:
             await self._record_copy(
-                job, now, scale, status="SKIPPED", reason="below minimum; carry isolated to this source transaction",
+                job, now, scale, status="SKIPPED", reason="below minimum; this source event is not combined with other fills",
                 scaled=job.wallet_size * scale, carry=carry,
             )
             job.done = True
@@ -2284,7 +2285,7 @@ class TradingEngine:
         job.done = True
 
     def _copy_size_key(self, job, scale: Decimal) -> str:
-        """Scope fractional carry to one source transaction and identical execution terms.
+        """Scope fractional carry to one source event and identical execution terms.
 
         Independent wallet transactions must never subsidize one another. Keep
         token, side, source event, price and scale in the key. Carry must
