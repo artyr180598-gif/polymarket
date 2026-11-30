@@ -147,6 +147,23 @@ class BotConfig:
     # after the market closed. Allow this much lateness while the book is
     # still answerable, otherwise those trades would always be skipped.
     copy_late_grace_s: float = 5.0
+    # Capital limits for new BUY/SPLIT copies. Percentages are of conservative
+    # PAPER equity; 0 disables a limit. An order above a limit is reduced to
+    # fit (ADAPTIVE/SCALE/FIXED) or skipped (EXACT).
+    copy_max_trade_pct: float = 5.0
+    copy_max_trade_usd: float = 0.0
+    copy_max_market_pct: float = 15.0
+    copy_max_exposure_pct: float = 70.0
+    # Book and event quality guards.
+    copy_max_spread: float = 0.10
+    copy_max_book_age_s: float = 30.0
+    copy_max_event_age_s: float = 90.0
+    # Small-trade aggregation: below-minimum source fills of the same token,
+    # side and compatible price are combined for at most this many seconds.
+    copy_aggregate: bool = True
+    copy_agg_window_s: float = 30.0
+    copy_agg_max_events: int = 50
+    copy_agg_price_band: float = 0.03
     enabled_assets: list[str] = field(default_factory=lambda: list(ASSETS))
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
     auto_start: bool = False
@@ -277,6 +294,17 @@ class BotConfig:
             copy_max_attempts=_int("COPY_MAX_ATTEMPTS", 5, 1, 50),
             copy_seen_limit=_int("COPY_SEEN_LIMIT", 20000, 1000, 500000),
             copy_late_grace_s=_float("COPY_LATE_GRACE_S", 5.0, 0.0, 120.0),
+            copy_max_trade_pct=_float("COPY_MAX_TRADE_PCT", 5.0, 0.0, 100.0),
+            copy_max_trade_usd=_float("COPY_MAX_TRADE_USD", 0.0, 0.0),
+            copy_max_market_pct=_float("COPY_MAX_MARKET_PCT", 15.0, 0.0, 100.0),
+            copy_max_exposure_pct=_float("COPY_MAX_EXPOSURE_PCT", 70.0, 0.0, 100.0),
+            copy_max_spread=_float("COPY_MAX_SPREAD", 0.10, 0.0, 1.0),
+            copy_max_book_age_s=_float("COPY_MAX_BOOK_AGE_S", 30.0, 0.0, 3600.0),
+            copy_max_event_age_s=_float("COPY_MAX_EVENT_AGE_S", 90.0, 0.0, 86400.0),
+            copy_aggregate=_flag("COPY_AGGREGATE", "true"),
+            copy_agg_window_s=_float("COPY_AGG_WINDOW_S", 30.0, 1.0, 600.0),
+            copy_agg_max_events=_int("COPY_AGG_MAX_EVENTS", 50, 2, 1000),
+            copy_agg_price_band=_float("COPY_AGG_PRICE_BAND", 0.03, 0.0, 0.5),
             enabled_assets=assets,
             enabled_timeframes=frames,
             # Explicit operator resume is required after every restart.

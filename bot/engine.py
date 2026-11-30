@@ -47,6 +47,7 @@ from .copy_wallet import (
 from .execution import Fill, PaperBroker, Resting
 from .fees import fallback_taker_fee_rate, fee_regime_label
 from .ledger import Ledger
+from .risk import REASON_CASH, buy_budget, clip_levels, spread_of
 from .wallet_profiles import WalletProfileStore
 from .strategy import in_entry_window, plan_quotes
 
@@ -449,6 +450,8 @@ class TradingEngine:
         # same book several times and from hammering Gamma when a market is
         # not published yet.
         self._book_cache: dict[str, tuple[list, list, float]] = {}
+        # token -> server timestamp / min_order_size / tick_size of the last book.
+        self._book_meta: dict[str, dict[str, Any]] = {}
         self._book_tasks: dict[str, asyncio.Task] = {}
         self._meta_retry_at: dict[str, float] = {}
         self._note_last: dict[str, float] = {}
@@ -1409,6 +1412,12 @@ class TradingEngine:
                     # A schema error will not heal in 120 ms; fail fast.
                     raise ValueError("order book response has an invalid shape")
                 # A valid empty book is [], []; transport/API failures are raised.
+                self._book_meta[token_id] = {
+                    "timestamp": payload.get("timestamp"),
+                    "min_order_size": payload.get("min_order_size"),
+                    "tick_size": payload.get("tick_size"),
+                    "received_at": time.time(),
+                }
                 return payload["bids"], payload["asks"]
             except (ValueError, OrderBookNotFound):
                 raise
@@ -1984,6 +1993,10 @@ class TradingEngine:
         if reason:
             await self._skip_copy(job, reason, now, scale=scale)
             return
+        max_age = float(getattr(self.cfg, "copy_max_event_age_s", 0) or 0)
+        if max_age > 0 and job.trade_ts and self._clock() - job.trade_ts > max_age:
+            await self._skip_copy(job, "stale event", now, scale=scale)
+            return
         # Resolved markets no longer have a CLOB order book (the API returns
         # 404). Reject stale prints before spending a network round trip; the
         # same condition is checked again after the book await for race safety.
@@ -2065,6 +2078,9 @@ class TradingEngine:
             if end and execution_now > end + 30:
                 await self._skip_copy(job, "empty book", execution_now, scale=scale)
             return
+        meta_min = self._book_min_shares(job.token_id)
+        if meta_min is not None and meta_min > 0:
+            window.min_shares = meta_min
         # Re-read inventory after the network await. A concurrent resolution
         # may have settled this window meanwhile.
         if job.side == "SELL":
@@ -2095,6 +2111,16 @@ class TradingEngine:
             )
             job.done = True
             return
+        # Only a book that could fill this copy is judged on quality, so a
+        # worse-than-slip book keeps its more specific reason.
+        quality = self._book_quality_reason(job.token_id, bids, asks)
+        if quality:
+            await self._record_copy(
+                job, now, scale, status="SKIPPED", reason=quality,
+                scaled=desired, carry=carry,
+            )
+            job.done = True
+            return
         available = sum((sz for _px, sz in taken), _ZERO)
         if self.cfg.copy_size_mode == "exact" and available < desired:
             await self._record_copy(
@@ -2106,8 +2132,25 @@ class TradingEngine:
             return
         fee = fee_for_lifts(taken, fee_rate, fee_exp)
         cost = sum((usdc(px * sz) for px, sz in taken), _ZERO)
-        spend = max(_ZERO, fee - cost) if job.side == "SELL" else usdc(cost + fee)
-        blocked = self._copy_block_reason(job.slug, spend, cost if job.side == "BUY" else _ZERO)
+        limit_note = ""
+        blocked = self.halt_reason or ""
+        if not blocked and job.side == "BUY":
+            budget = self._buy_budget(job.slug)
+            spend = usdc(cost + fee)
+            if spend > budget.amount + Decimal("0.0000005"):
+                clipped = (
+                    [] if self.cfg.copy_size_mode == "exact"
+                    else clip_levels(taken, budget.amount, fee_rate, fee_exp)
+                )
+                if sum((sz for _px, sz in clipped), _ZERO) < max(window.min_shares, Decimal("0.01")):
+                    blocked = budget.binding
+                else:
+                    taken = clipped
+                    limit_note = f"capped by {budget.binding}"
+        elif not blocked:
+            spend = max(_ZERO, fee - cost)
+            if spend > self.portfolio.cash + Decimal("0.0000005"):
+                blocked = REASON_CASH
         if blocked:
             await self._record_copy(
                 job, now, scale, status="SKIPPED", reason=blocked,
@@ -2182,7 +2225,10 @@ class TradingEngine:
         if job.side == "SELL" and want + Decimal("0.000001") < desired:
             status = "PARTIAL"
             notes.append("capped at holdings")
-        if got + Decimal("0.000001") < want:
+        if limit_note:
+            status = "PARTIAL"
+            notes.append(limit_note)
+        elif got + Decimal("0.000001") < want:
             status = "PARTIAL"
             notes.append("book shorter than the scaled size")
         best_bid = max((px for px, _sz in parse_levels(bids)), default=None)
@@ -2275,7 +2321,18 @@ class TradingEngine:
             return
         # SPLIT mints one Up and one Down per pair for $1.
         cost = usdc(desired)
-        blocked = self._copy_block_reason(job.slug, cost, cost)
+        blocked = self.halt_reason or ""
+        split_note = ""
+        if not blocked:
+            budget = self._buy_budget(job.slug)
+            if cost > budget.amount + Decimal("0.0000005"):
+                fit = floor_to_step(budget.amount, D("0.01"))
+                if mode == "exact" or fit < D(str(self.cfg.min_merge_shares)):
+                    blocked = budget.binding
+                else:
+                    desired = fit
+                    cost = usdc(desired)
+                    split_note = f"capped by {budget.binding}"
         if blocked:
             await self._record_copy(
                 job, now, scale, status="SKIPPED", reason=blocked,
@@ -2302,7 +2359,7 @@ class TradingEngine:
         self.copy.bump("split")
         self.copy.mark_applied(job.event_id)
         await self._record_copy(
-            job, now, scale, status="FILLED", reason="",
+            job, now, scale, status="PARTIAL" if split_note else "FILLED", reason=split_note,
             scaled=desired, carry=carry, our_size=desired, our_price=D("1"),
         )
         job.done = True
@@ -2454,33 +2511,72 @@ class TradingEngine:
         lot = book.outcomes.get(outcome)
         return lot.shares if lot is not None else _ZERO
 
+    def _buy_budget(self, slug: str):
+        """Dollars a new BUY/SPLIT in ``slug`` may spend under every capital limit."""
+        cfg = self.cfg
+        equity = self._conservative_sizing_equity()
+        book = self.portfolio.markets.get(slug)
+        reserve_pct = _ZERO
+        if cfg.copy_size_mode == "adaptive":
+            utilization = D(str(getattr(cfg, "copy_adaptive_utilization", 0.70)))
+            reserve_pct = (D("1") - utilization) * 100
+        return buy_budget(
+            cash=self.portfolio.cash,
+            equity=equity,
+            market_cost=book.cost_basis() if book else _ZERO,
+            exposure=self.portfolio.exposure_cost() + self.portfolio.reserved,
+            reserve_pct=reserve_pct,
+            trade_pct=D(str(getattr(cfg, "copy_max_trade_pct", 0) or 0)),
+            trade_usd=D(str(getattr(cfg, "copy_max_trade_usd", 0) or 0)),
+            market_pct=D(str(getattr(cfg, "copy_max_market_pct", 0) or 0)),
+            market_usd=D(str(cfg.copy_window_cap_usd or 0)),
+            exposure_pct=D(str(getattr(cfg, "copy_max_exposure_pct", 0) or 0)),
+            exposure_usd=D(str(cfg.copy_exposure_cap_usd or 0)),
+        )
+
+    def _book_quality_reason(self, token_id: str, bids: list, asks: list) -> str:
+        """Empty when the public book is fit to price a copy; else a reason code."""
+        max_spread = D(str(getattr(self.cfg, "copy_max_spread", 0) or 0))
+        if max_spread > 0:
+            spread = spread_of(parse_levels(bids), parse_levels(asks))
+            if spread is not None and spread > max_spread:
+                return "spread too wide"
+        max_age = float(getattr(self.cfg, "copy_max_book_age_s", 0) or 0)
+        meta = self._book_meta.get(token_id) or {}
+        stamp = meta.get("timestamp")
+        if max_age > 0 and stamp not in (None, ""):
+            try:
+                server_ts = float(stamp)
+                if server_ts > 1e11:
+                    server_ts /= 1000.0
+                received = float(meta.get("received_at") or time.time())
+                if received - server_ts > max_age:
+                    return "stale book"
+            except (TypeError, ValueError):
+                pass
+        return ""
+
+    def _book_min_shares(self, token_id: str) -> Decimal | None:
+        raw = (self._book_meta.get(token_id) or {}).get("min_order_size")
+        if raw in (None, ""):
+            return None
+        try:
+            value = D(raw)
+        except (ArithmeticError, ValueError, TypeError):
+            return None
+        return value if value.is_finite() and value > 0 else None
+
     def _copy_block_reason(self, slug: str, cash_spend: Decimal, added_cost: Decimal) -> str:
+        """Compatibility wrapper: the binding limit when ``added_cost`` does not fit."""
         if self.halt_reason:
             return self.halt_reason
         if cash_spend > self.portfolio.cash + Decimal("0.0000005"):
-            return "not enough cash"
-        if (
-            self.cfg.strategy == "copy_wallet"
-            and self.cfg.copy_size_mode == "adaptive"
-            and added_cost > 0
-        ):
-            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
-            reserve = self._conservative_sizing_equity() * (D("1") - utilization)
-            if self.portfolio.cash - cash_spend < reserve - Decimal("0.0000005"):
-                return "adaptive cash reserve"
-        book = self.portfolio.markets.get(slug)
-        spent = book.cost_basis() if book else _ZERO
-        if self.cfg.strategy == "copy_wallet":
-            window_cap = D(str(self.cfg.copy_window_cap_usd or 0))
-            exposure_cap = D(str(self.cfg.copy_exposure_cap_usd or 0))
-        else:
-            window_cap = D(str(self.cfg.max_window_risk_usd))
-            exposure_cap = D(str(self.cfg.max_total_exposure_usd))
-        if window_cap > 0 and spent + added_cost > window_cap:
-            return "window cap"
-        exposure = self.portfolio.exposure_cost() + self.portfolio.reserved
-        if exposure_cap > 0 and exposure + added_cost > exposure_cap:
-            return "exposure cap"
+            return REASON_CASH
+        if added_cost <= 0:
+            return ""
+        budget = self._buy_budget(slug)
+        if cash_spend > budget.amount + Decimal("0.0000005"):
+            return budget.binding
         return ""
 
     def _shadow_event(self, job, scale: Decimal | None = None) -> None:

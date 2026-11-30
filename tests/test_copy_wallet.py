@@ -38,6 +38,11 @@ def _cfg(**overrides) -> BotConfig:
         copy_scale=0.1,
         copy_size_mode="scale",
         copy_delay_s=1,
+        # These tests pin other behaviour; the percentage capital limits have
+        # their own tests in test_risk_limits.py.
+        copy_max_trade_pct=0.0,
+        copy_max_market_pct=0.0,
+        copy_max_exposure_pct=0.0,
     )
     raw.update(overrides)
     return BotConfig(**raw)
@@ -1057,9 +1062,10 @@ class ExecuteTests(unittest.TestCase):
         job = engine.copy.observe(row, now=1_000_051, cfg=cfg)
         asyncio.run(engine._execute_copy(job, 1_000_052))
         recorded = engine.ledger.copies("paper")[0]
-        self.assertEqual(recorded["status"], "SKIPPED")
-        self.assertEqual(recorded["reason"], "exposure cap")
-        self.assertEqual(engine.portfolio.exposure_cost(), Decimal("0"))
+        # A split above the cap is reduced to the largest size that fits.
+        self.assertEqual(recorded["status"], "PARTIAL")
+        self.assertEqual(recorded["reason"], "capped by exposure cap")
+        self.assertLessEqual(engine.portfolio.exposure_cost(), Decimal("1"))
 
     def test_copy_is_rejected_if_market_closes_during_book_request(self) -> None:
         cfg = _cfg(copy_scale=0.1, bankroll_usd=100)
@@ -1112,8 +1118,12 @@ class ExecuteTests(unittest.TestCase):
         engine._book = book  # type: ignore[method-assign]
         asyncio.run(engine._execute_copy(job, 1_000_051))
         row = engine.ledger.copies("paper")[0]
-        self.assertEqual(row["status"], "SKIPPED")
-        self.assertEqual(row["reason"], "exposure cap")
+        # $1 cap at 0.50: reduced instead of dropped. The taker fee counts
+        # against the cap, so 2 shares ($1.035 with fee) do not fit; 1.95 do.
+        self.assertEqual(row["status"], "PARTIAL")
+        self.assertEqual(row["reason"], "capped by exposure cap")
+        self.assertEqual(Decimal(row["our_size"]), Decimal("1.95"))
+        self.assertLessEqual(engine.portfolio.exposure_cost(), Decimal("1"))
         report = engine.copies_report()
         self.assertEqual(len(report["copies"]), 1)
         self.assertIn("shadow_pnl", report)
