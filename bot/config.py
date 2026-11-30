@@ -83,6 +83,15 @@ def _scale_setting(name: str) -> tuple[float, bool]:
         return 0.07, False
 
 
+def _strategy_db_path(strategy: str) -> str:
+    """Each strategy keeps its own ledger file; the copier's history stays intact."""
+    base = os.getenv("DB_PATH", "data/polybot.db").strip() or "data/polybot.db"
+    if strategy == "maker_ladder":
+        explicit = os.getenv("MAKER_DB_PATH", "").strip()
+        return explicit or os.path.join(os.path.dirname(os.path.abspath(base)) or ".", "polybot-maker.db")
+    return base
+
+
 def _bounded(name: str, default: str, low: float, high: float) -> float:
     return _float(name, float(default), low, high)
 
@@ -166,6 +175,11 @@ class BotConfig:
     copy_agg_price_band: float = 0.03
     # Telegram message for every copied fill (False = only important events).
     notify_fills: bool = True
+    # Second PAPER account that trades the wallets' way: resting maker bids
+    # on both outcomes, MERGE of pairs under $1, REDEEM after the result.
+    maker_enabled: bool = False
+    maker_bankroll_usd: float = 0.0  # 0 = same as BANKROLL_USD
+    maker_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m"])
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -209,6 +223,26 @@ class BotConfig:
         if self.copy_size_mode == "adaptive":
             self.copy_scale_auto = True
 
+    def maker_config(self) -> "BotConfig":
+        """Config of the second PAPER account (maker strategy, own database)."""
+        import dataclasses
+
+        base = os.path.dirname(os.path.abspath(self.db_path)) or "."
+        return dataclasses.replace(
+            self,
+            strategy="maker_ladder",
+            db_path=os.path.join(base, "polybot-maker.db"),
+            bankroll_usd=self.maker_bankroll_usd or self.bankroll_usd,
+            enabled_assets=["BTC"],
+            enabled_timeframes=list(self.maker_timeframes),
+            paper_reset_id="",
+            paper_reset_once=False,
+            telegram_bot_token="",
+            telegram_chat_id="",
+            copy_import_positions=False,
+            maker_enabled=False,
+        )
+
     @property
     def paper_reset_requested(self) -> bool:
         return self.paper_reset_once or bool(self.paper_reset_id)
@@ -234,7 +268,12 @@ class BotConfig:
         # select LIVE or another strategy; this is a hard safety boundary.
         mode = "paper"
         preset = os.getenv("STRATEGY_PRESET", "mo_money").strip().lower() or "mo_money"
-        strategy = "copy_wallet"
+        # maker_ladder (default) trades the way the profitable wallets do:
+        # resting maker bids, MERGE of pairs under $1 (docs/WALLETS_ANALYSIS_RU.md).
+        # copy_wallet keeps the taker copy of one wallet. Both are PAPER-only.
+        strategy = os.getenv("STRATEGY", "maker_ladder").strip().lower() or "maker_ladder"
+        if strategy not in STRATEGIES:
+            strategy = "maker_ladder"
         # Copy mode still follows the target wallet, but only inside the
         # operator's explicit asset allowlist. Default to BTC for this PAPER
         # deployment; invalid/empty input fails closed to BTC.
@@ -309,6 +348,9 @@ class BotConfig:
             copy_agg_max_events=_int("COPY_AGG_MAX_EVENTS", 50, 2, 1000),
             copy_agg_price_band=_float("COPY_AGG_PRICE_BAND", 0.03, 0.0, 0.5),
             notify_fills=_flag("NOTIFY_FILLS", "true"),
+            maker_enabled=_flag("MAKER_PAPER", "false"),
+            maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
+            maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m,15m") if t.lower() in TIMEFRAMES] or ["5m", "15m"],
             enabled_assets=assets,
             enabled_timeframes=frames,
             # Explicit operator resume is required after every restart.
@@ -333,5 +375,5 @@ class BotConfig:
             dashboard_pin=os.getenv("DASHBOARD_PIN", "").strip(),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=str(os.getenv("TELEGRAM_CHAT_ID", "")).strip(),
-            db_path=os.getenv("DB_PATH", "data/polybot.db").strip() or "data/polybot.db",
+            db_path=_strategy_db_path(strategy),
         )

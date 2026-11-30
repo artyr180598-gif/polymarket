@@ -41,8 +41,9 @@ LEGACY = {
 
 
 class TelegramController:
-    def __init__(self, engine: TradingEngine) -> None:
+    def __init__(self, engine: TradingEngine, maker: TradingEngine | None = None) -> None:
         self.engine = engine
+        self.maker = maker
         self.token = (engine.cfg.telegram_bot_token or "").strip()
         self.chat_id = str(engine.cfg.telegram_chat_id or "").strip()
         self.enabled = bool(self.token and self.chat_id)
@@ -61,6 +62,10 @@ class TelegramController:
     @property
     def _awaiting_wallet(self) -> bool:
         return bool(self._awaiting and self._awaiting.get("kind", "").startswith("wallet"))
+
+    @property
+    def _maker_mode(self) -> bool:
+        return self.engine.cfg.strategy == "maker_ladder"
 
     @property
     def _base(self) -> str:
@@ -277,7 +282,27 @@ class TelegramController:
         if head == "pf":
             return v.portfolio(engine.statistics(), engine.capital_view())
         if head == "bot":
+            if self._maker_mode:
+                return v.maker_status(engine.health(), engine.maker_view())
             return v.bot_status(engine.health(), self._bot_info())
+        if head == "strat":
+            from .engine import _strategy_lines
+
+            return v.strategy(_strategy_lines(engine.cfg))
+        if head == "tf":
+            from .config import TIMEFRAMES
+
+            frames = list(engine.cfg.enabled_timeframes)
+            if rest in frames:
+                if len(frames) > 1:
+                    frames.remove(rest)
+            elif rest in TIMEFRAMES:
+                frames.append(rest)
+            engine.update_setting("enabled_timeframes", [t for t in TIMEFRAMES if t in frames])
+            return self._settings_screen()
+        if self._maker_mode and head in ("w", "wadd", "wchk", "wsw", "sm", "smy", "sa", "sat", "adv", "cmp"):
+            text, keyboard = self._main()
+            return "ℹ️ В мейкер-стратегии кошелёк не копируется — этот раздел не используется.\n\n" + text, keyboard
         if head == "pos":
             return v.positions(engine.positions_view(), _int(rest))
         if head == "pd":
@@ -302,7 +327,7 @@ class TelegramController:
         if head == "wsw":
             return await self._switch_wallet(rest)
         if head == "set":
-            return v.settings(engine.settings(), list(ASSETS))
+            return self._settings_screen()
         if head == "adv":
             return v.advice(engine.balance_advice())
         if head == "sm":
@@ -318,7 +343,7 @@ class TelegramController:
         if head == "tg":
             current = bool(getattr(engine.cfg, rest, False))
             engine.update_setting(rest, not current)
-            return v.settings(engine.settings(), list(ASSETS))
+            return self._settings_screen()
         if head == "sa":
             return v.assets(engine.cfg.enabled_assets, list(ASSETS))
         if head == "sat":
@@ -338,16 +363,25 @@ class TelegramController:
         if head == "hl":
             check = engine.verify_accounting()
             return v.health(engine.health(), check, self._latency())
+        if head == "cmp":
+            return self._compare()
+        if head == "mk":
+            if self.maker is not None:
+                if rest == "pause":
+                    self.maker.pause()
+                elif rest == "resume":
+                    self.maker.resume()
+            return self._compare()
         if head == "help":
-            return v.help_menu()
+            return v.maker_help_menu() if self._maker_mode else v.help_menu()
         if head == "hp":
-            return v.help_topic(rest)
+            return v.maker_help_topic(rest) if self._maker_mode else v.help_topic(rest)
         if head == "pause":
             engine.pause()
-            return v.bot_status(engine.health(), self._bot_info())
+            return self._status_screen()
         if head == "resume":
             engine.resume()
-            text, keyboard = v.bot_status(engine.health(), self._bot_info())
+            text, keyboard = self._status_screen()
             if engine.paused:
                 problem = engine.errors[-1].split("|", 1)[-1].strip() if engine.errors else "проверьте «Здоровье системы»"
                 text = f"⚠️ Запуск отклонён: {v.esc(problem)}\n\n" + text
@@ -357,7 +391,29 @@ class TelegramController:
     # ---- screens with data ---------------------------------------------------
 
     def _main(self) -> tuple[str, dict]:
+        if self._maker_mode:
+            return v.maker_main_menu(self.engine.health(), self.engine.statistics())
         return v.main_menu(self.engine.health(), self.engine.statistics())
+
+    def _status_screen(self) -> tuple[str, dict]:
+        if self._maker_mode:
+            return v.maker_status(self.engine.health(), self.engine.maker_view())
+        return v.bot_status(self.engine.health(), self._bot_info())
+
+    def _settings_screen(self) -> tuple[str, dict]:
+        from .config import TIMEFRAMES
+
+        if self._maker_mode:
+            return v.maker_settings(self.engine.settings(), list(TIMEFRAMES))
+        return v.settings(self.engine.settings(), list(ASSETS))
+
+    def _compare(self) -> tuple[str, dict]:
+        maker = self.maker
+        return v.compare(
+            self.engine.statistics(), self.engine.health(),
+            maker.statistics() if maker is not None else None,
+            maker.health() if maker is not None else None,
+        )
 
     def _latency(self) -> dict:
         return {
@@ -380,6 +436,12 @@ class TelegramController:
     def _history(self, kind: str, period: str, page: int) -> tuple[str, dict]:
         seconds = PERIOD_SECONDS.get(period, 86400)
         since = time.time() - seconds if seconds else None
+        if self._maker_mode:
+            kind = kind if kind in ("all", "fill", "merge", "result") else "all"
+            rows, total = self.engine.ledger.activity_feed(
+                self.engine.mode, kind=kind, since=since, limit=HISTORY_PAGE, offset=page * HISTORY_PAGE,
+            )
+            return v.maker_history(rows, total, kind, period, page, HISTORY_PAGE)
         rows, total = self.engine.ledger.copies_filtered(
             self.engine.mode, kind=kind, since=since, limit=HISTORY_PAGE, offset=page * HISTORY_PAGE,
         )
@@ -421,18 +483,22 @@ class TelegramController:
         if key == "capital":
             return f"старт {v.usd(self.engine.portfolio.initial_cash)}, свободно {v.usd(self.engine.portfolio.cash)}"
         value = getattr(cfg, key)
-        return f"{value:g}%" if key.endswith("_pct") else f"{value:g}"
+        if key.endswith("_pct"):
+            return f"{value:g}%"
+        if key.endswith("_usd"):
+            return f"${value:g}"
+        return f"{value:g}"
 
     def _prompt_setting(self, key: str) -> tuple[str, dict]:
-        if key not in v.SETTING_LABEL:
-            return v.settings(self.engine.settings(), list(ASSETS))
+        if key not in v.SETTING_LABEL and key not in v.MAKER_SETTING_LABEL:
+            return self._settings_screen()
         self._awaiting = {"kind": "setting", "key": key, "at": time.time()}
         return v.setting_prompt(key, self._current_text(key))
 
     def _confirm_setting(self, key: str, text: str) -> tuple[str, dict]:
         from .engine import validate_setting
 
-        label = v.SETTING_LABEL.get(key, (key, ""))[0]
+        label = {**v.SETTING_LABEL, **v.MAKER_SETTING_LABEL}.get(key, (key, ""))[0]
         try:
             if key == "capital":
                 amount = Decimal(text.replace(" ", "").replace(",", ".").replace("$", "").replace("−", "-"))
@@ -456,7 +522,12 @@ class TelegramController:
             self._awaiting = {"kind": "setting", "key": key, "at": time.time()}
             return f"❌ {v.esc(exc)}\nПопробуйте ещё раз или нажмите «Отмена».", v.kb([v.btn("Отмена", "set")])
         token = self._remember({"action": "setting", "key": key, "value": value})
-        shown = f"{value:g}%" if key.endswith("_pct") else f"{value:g}"
+        if key.endswith("_pct"):
+            shown = f"{value:g}%"
+        elif key.endswith("_usd"):
+            shown = f"${value:g}"
+        else:
+            shown = f"{value:g}"
         return v.confirm(f"Установить «{label}» = {shown}?", token)
 
     def _remember(self, action: dict) -> str:
@@ -481,7 +552,7 @@ class TelegramController:
             return note + "\n\n" + text, keyboard
         if kind == "setting":
             engine.update_setting(action["key"], action["value"])
-            text, keyboard = v.settings(engine.settings(), list(ASSETS))
+            text, keyboard = self._settings_screen()
             return "✅ Сохранено.\n\n" + text, keyboard
         if kind == "capital":
             applied = engine.adjust_capital(action["value"])

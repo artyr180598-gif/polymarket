@@ -82,6 +82,12 @@ SETTINGS_SPEC: dict[str, tuple] = {
     "copy_aggregate": ("bool",),
     "notify_fills": ("bool",),
     "enabled_assets": ("assets",),
+    "order_clip_usd": ("float", 1.0, 1000.0),
+    "max_window_risk_usd": ("float", 5.0, 100000.0),
+    "max_total_exposure_usd": ("float", 10.0, 1000000.0),
+    "max_daily_loss_usd": ("float", 5.0, 1000000.0),
+    "max_consecutive_losses": ("int", 0, 1000),
+    "enabled_timeframes": ("timeframes",),
 }
 
 
@@ -115,6 +121,23 @@ def validate_setting(key: str, value: Any) -> Any:
         if text in ("0", "false", "no", "off", "нет", "выкл"):
             return False
         raise ValueError("Нужно да/нет")
+    if kind == "int":
+        try:
+            number = int(float(str(value).strip()))
+        except (TypeError, ValueError):
+            raise ValueError("Нужно целое число") from None
+        if number < spec[1] or number > spec[2]:
+            raise ValueError(f"Допустимо от {spec[1]} до {spec[2]}")
+        return number
+    if kind == "timeframes":
+        from .config import TIMEFRAMES
+
+        items = value if isinstance(value, (list, tuple)) else str(value).replace(" ", ",").split(",")
+        picked = [str(i).strip().lower() for i in items if str(i).strip().lower() in TIMEFRAMES]
+        picked = list(dict.fromkeys(picked))
+        if not picked:
+            raise ValueError("Нужно хотя бы одно окно из: " + ", ".join(TIMEFRAMES))
+        return picked
     if kind == "assets":
         items = value if isinstance(value, (list, tuple)) else str(value).replace(" ", ",").split(",")
         picked = []
@@ -126,6 +149,28 @@ def validate_setting(key: str, value: Any) -> Any:
             raise ValueError("Нужен хотя бы один актив из: " + ", ".join(ASSETS))
         return picked
     raise ValueError(f"Неизвестный тип настройки {kind}")
+
+
+class _NoProfiles:
+    """Stand-in wallet registry for engines that do not copy a wallet."""
+
+    def active(self):
+        return None
+
+    def list_profiles(self) -> list:
+        return []
+
+    def set_mode(self, *_args) -> None:
+        return None
+
+    def set_active(self, *_args) -> None:
+        raise RuntimeError("wallet profiles are only available in copy_wallet mode")
+
+    def ensure(self, *_args, **_kwargs):
+        raise RuntimeError("wallet profiles are only available in copy_wallet mode")
+
+    def close(self) -> None:
+        return None
 
 
 class OrderBookNotFound(RuntimeError):
@@ -153,8 +198,8 @@ def _window_bases(timeframe: str, sec: int, now: float) -> list[int]:
 
 def _strategy_title(strategy: str) -> str:
     if strategy == "copy_wallet":
-        return "copy-wallet: all target-wallet markets · PAPER"
-    return "mo-money: лестница мейкер-бидов"
+        return "Копия сделок кошелька · PAPER"
+    return "Мейкер-стратегия (как прибыльные кошельки) · PAPER"
 
 
 def _size_mode_text(cfg) -> str:
@@ -194,13 +239,21 @@ def _strategy_lines(cfg) -> list[str]:
             "Новые BUY и SPLIT копируются только в разрешённых активах; SELL, MERGE и REDEEM могут закрывать ранее импортированные позиции других активов.",
             "Недобранный остаток пишется как PARTIAL или SKIPPED. Теневой PnL считается с начала наблюдения и не включает позиции, открытые до старта бота.",
         ]
+    frames = ", ".join(TF_RU.get(t, t) for t in cfg.enabled_timeframes)
     return [
-        "Лестница лимитных покупок на обе стороны. Комиссия мейкера — ноль. Продаж нет.",
-        "Первую ногу берём на фаворите, от 55¢ до 95¢, шесть заявок по 10 шар через 1¢.",
-        "Когда одна сторона куплена, вторую добираем до PAIR_SUM_HEDGE (рекомендуется 97¢) и тем же числом шар, не дальше 15¢ от бида.",
-        "Пару дешевле $1 меняем на доллар. Остаток ждёт, пока Gamma или CLOB закроют рынок.",
-        "По умолчанию BTC, ETH, SOL и XRP, окна 5м, 15м, 1ч и 4ч. Сутки, DOGE и BNB выключены.",
+        "Только бумага (PAPER): виртуальные деньги, реальных ордеров нет.",
+        f"Рынки: {', '.join(cfg.enabled_assets)} «Вверх или Вниз», окна {frames}.",
+        "Бот заранее ставит лимитные заявки на покупку и ждёт, пока продавцы сами их исполнят (мейкер, без комиссии).",
+        "Вход: сторона-фаворит с ценой 55–95¢, лестница до 6 заявок по 10 акций с шагом 1¢.",
+        f"Когда одна сторона куплена — заявки на вторую так, чтобы пара стоила не дороже ${cfg.pair_sum_hedge:g}.",
+        "Пара «Вверх+Вниз» дешевле $1 сразу обменивается на $1 (MERGE) — прибыль фиксируется без риска.",
+        "Остаток ждёт официального итога рынка: выигравшая сторона платит $1, проигравшая $0.",
+        "Заявки стоят с 1-й секунды окна до 3 секунд до его конца. Продаж нет.",
+        f"Лимиты: заявка ${cfg.order_clip_usd:g}, рынок ${cfg.max_window_risk_usd:g}, все позиции ${cfg.max_total_exposure_usd:g}, стоп при дневном убытке ${cfg.max_daily_loss_usd:g}.",
     ]
+
+
+TF_RU = {"5m": "5 мин", "15m": "15 мин", "1h": "1 час", "4h": "4 часа", "1d": "1 день"}
 
 
 def _window_end(slug: str) -> float | None:
@@ -377,9 +430,15 @@ class TradingEngine:
     def __init__(self, cfg: BotConfig) -> None:
         self.cfg = cfg
         # Each public target address has an isolated PAPER SQLite ledger.
-        self.profile_store = WalletProfileStore(
-            cfg.db_path, cfg.copy_wallet, cfg.copy_size_mode, cfg.bankroll_usd
-        )
+        # The wallet registry belongs to the copier only. A second engine (the
+        # maker account) must neither read it (it would redirect db_path to the
+        # copier's database) nor write it (it rewrites stored bankrolls).
+        if cfg.strategy == "copy_wallet":
+            self.profile_store = WalletProfileStore(
+                cfg.db_path, cfg.copy_wallet, cfg.copy_size_mode, cfg.bankroll_usd
+            )
+        else:
+            self.profile_store = _NoProfiles()
         active_profile = self.profile_store.active()
         if active_profile:
             cfg.copy_wallet = str(active_profile["address"])
@@ -534,6 +593,7 @@ class TradingEngine:
         # token -> server timestamp / min_order_size / tick_size of the last book.
         self._book_meta: dict[str, dict[str, Any]] = {}
         self._last_book_ok = 0.0
+        self._last_tape_ok = 0.0
         self._last_db_ok = 0.0
         self._last_db_error = 0.0
         self._started_at = time.time()
@@ -3946,7 +4006,14 @@ class TradingEngine:
             return
         books: dict[str, tuple[list, list]] = {}
         for outcome, token in window.tokens.items():
-            bids, asks = await self._book(token)
+            if window.seconds_to_end <= 0:
+                # A finished market has no order book (CLOB answers 404);
+                # only late tape prints, merge and resolution remain.
+                break
+            try:
+                bids, asks = await self._book(token)
+            except OrderBookNotFound:
+                break
             books[outcome] = (bids, asks)
             best_bid, _, _ = touch(bids, asks)
             if best_bid is not None:
@@ -4105,7 +4172,9 @@ class TradingEngine:
             "INFO",
             f"{role} · {side} {window.asset} {window.timeframe} · "
             f"{fill.shares} шт по {fill.price} · ${notional} · комиссия ${fill.fee}",
-            notify=persist,
+            # One message per maker fill floods the chat (dozens per hour);
+            # merges and market results are still notified.
+            notify=False,
         )
         if persist:
             self._persist()
@@ -4134,13 +4203,14 @@ class TradingEngine:
                     if response.status != 200:
                         self._note(
                             "ERROR",
-                            f"Лента сделок HTTP {response.status} takerOnly={params['takerOnly']} {condition_id[:10]}",
+                            f"Лента сделок HTTP {response.status} taker_only={params.get('taker_only')} {condition_id[:10]}",
                         )
                         return None
                     payload = await response.json(content_type=None)
             except Exception as exc:  # noqa: BLE001
                 self._note("ERROR", f"Лента сделок: {exc}")
                 return None
+            self._last_tape_ok = time.time()
             rows = payload.get("data") if isinstance(payload, dict) else payload
             page = list(rows or [])
             if not page:
@@ -4640,12 +4710,13 @@ class TradingEngine:
                 else "расхождение учёта: " + "; ".join(check.get("problems", [])[:2]))
         else:
             add("accounting", "waiting", "проверка учёта ещё не выполнялась")
-        pending = [job for job in self.copy.jobs if not job.done]
-        oldest = max((self._clock() - job.detected_at for job in pending), default=0.0)
-        waiting = sum(len(b.members) for b in self.aggregator.buckets)
-        add("queue", "warning" if oldest > 60 else "ok",
-            f"в очереди {len(pending)} событий, ждут объединения {waiting}"
-            + (f", старейшее {oldest:.0f} с" if pending else ""))
+        if copy_mode:
+            pending = [job for job in self.copy.jobs if not job.done]
+            oldest = max((self._clock() - job.detected_at for job in pending), default=0.0)
+            waiting = sum(len(b.members) for b in self.aggregator.buckets)
+            add("queue", "warning" if oldest > 60 else "ok",
+                f"в очереди {len(pending)} событий, ждут объединения {waiting}"
+                + (f", старейшее {oldest:.0f} с" if pending else ""))
         # Positions in markets that already ended have no order book; they wait
         # for the official result. Only live markets without a fresh price warn.
         now_clock = self._clock()
@@ -4675,13 +4746,30 @@ class TradingEngine:
         add("errors", "warning" if recent_errors else "ok",
             f"ошибок за 15 минут: {recent_errors}")
 
+        if not copy_mode and self.running:
+            live = [w for w in self.windows.values()
+                    if not w.resolved and in_entry_window(w.seconds_from_start, w.seconds_to_end)]
+            resting = len(self.paper.orders)
+            if self._last_book_ok:
+                book_age = now - self._last_book_ok
+                if live and book_age > 60:
+                    components = [c for c in components if c["name"] != "order_book"]
+                    add("order_book", "error", f"стакан не обновлялся {book_age:.0f} с")
+            if self._last_tape_ok:
+                add("tape", "ok", f"лента сделок рынка ответила {now - self._last_tape_ok:.0f} с назад")
+            add("quoting", "ok" if live else "waiting",
+                f"рынков в работе {len(live)}, заявок выставлено {resting}")
+            if self.halt_reason:
+                add("risk", "warning", f"сработал стоп риска: {self.halt_reason}")
         if self.paused:
             status = "paused"
         elif any(c["status"] == "error" for c in components):
             status = "error"
         elif any(c["status"] == "warning" for c in components):
             status = "warning"
-        elif not self._copy_last_seen_at or self._clock() - self._copy_last_seen_at > 900:
+        elif copy_mode and (not self._copy_last_seen_at or self._clock() - self._copy_last_seen_at > 900):
+            status = "waiting"
+        elif not copy_mode and not any(c["name"] == "quoting" and c["status"] == "ok" for c in components):
             status = "waiting"
         else:
             status = "ok"
@@ -4691,6 +4779,29 @@ class TradingEngine:
             "last_event_at": self._copy_last_seen_at or None,
             "checked_at": now,
             "uptime_s": round(uptime, 1),
+        }
+
+    def maker_view(self) -> dict[str, Any]:
+        """What the maker strategy is doing right now, for the status screen."""
+        live = [w for w in self.windows.values()
+                if not w.resolved and in_entry_window(w.seconds_from_start, w.seconds_to_end)]
+        day = time.time() - 86400
+        fills, _ = self.ledger.activity_feed(self.mode, kind="fill", since=day, limit=1)
+        _, fills_24h = self.ledger.activity_feed(self.mode, kind="fill", since=day, limit=0)
+        _, merges_24h = self.ledger.activity_feed(self.mode, kind="merge", since=day, limit=0)
+        _, results_24h = self.ledger.activity_feed(self.mode, kind="result", since=day, limit=0)
+        return {
+            "markets_live": [w.slug for w in sorted(live, key=lambda w: w.end_ts)],
+            "orders": [
+                {"outcome": o.outcome, "price": str(o.price), "remaining": str(o.remaining)}
+                for o in self.paper.open_orders()
+            ],
+            "locked": str(self.portfolio.reserved),
+            "last_fill_at": fills[0]["ts"] if fills else None,
+            "fills_24h": fills_24h, "merges_24h": merges_24h, "results_24h": results_24h,
+            "halt_reason": self.halt_reason,
+            "assets": list(self.cfg.enabled_assets),
+            "timeframes": list(self.cfg.enabled_timeframes),
         }
 
     def capital_view(self) -> dict[str, Any]:

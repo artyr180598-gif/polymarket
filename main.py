@@ -32,7 +32,10 @@ def main() -> None:
     setup_logging()
     cfg = BotConfig.from_env()
     engine = TradingEngine(cfg)
-    tg = TelegramController(engine)
+    # Second PAPER account: the market-making way the copied wallets trade.
+    maker = (TradingEngine(cfg.maker_config())
+             if cfg.maker_enabled and cfg.strategy == "copy_wallet" else None)
+    tg = TelegramController(engine, maker=maker)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -48,6 +51,19 @@ def main() -> None:
         except Exception:
             log.exception("engine.start failed")
             raise
+        if cfg.strategy == "maker_ladder" and not engine.manual_pause:
+            # PAPER maker strategy: keep quoting after a redeploy unless an
+            # operator paused it by hand (saved in its database).
+            engine.resume()
+        if maker is not None:
+            try:
+                await maker.start()
+                # PAPER only: the maker account resumes unless someone paused
+                # it by hand (that choice is saved in its own database).
+                if not maker.manual_pause:
+                    maker.resume()
+            except Exception:
+                log.exception("maker.start failed; copy account keeps running")
         try:
             await tg.start()
         except Exception:
@@ -63,8 +79,13 @@ def main() -> None:
                 await engine.stop()
             except Exception:
                 pass
+            if maker is not None:
+                try:
+                    await maker.stop()
+                except Exception:
+                    pass
 
-    app = create_app(engine, lifespan=lifespan)
+    app = create_app(engine, lifespan=lifespan, maker=maker)
 
     port = int(cfg.dashboard_port)
     host = cfg.dashboard_host

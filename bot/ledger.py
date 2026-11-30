@@ -972,6 +972,37 @@ class Ledger:
             ).fetchall()
         return [dict(r) for r in rows], total
 
+    def activity_feed(self, mode: str, *, kind: str = "all", since: float | None = None,
+                      limit: int = 10, offset: int = 0) -> tuple[list[dict], int]:
+        """Maker history newest first: fills, merges and market results.
+
+        kind: all | fill | merge | result
+        """
+        parts = []
+        args: list[Any] = []
+        cond = " AND ts >= ?" if since is not None else ""
+        if kind in ("all", "fill"):
+            parts.append(f"SELECT 'fill' AS kind, ts, slug, outcome, shares, price, notional AS amount, "
+                         f"fee, '' AS winner, '' AS pnl FROM fills WHERE mode = ?{cond}")
+            args += [mode] + ([float(since)] if since is not None else [])
+        if kind in ("all", "merge"):
+            parts.append(f"SELECT 'merge' AS kind, ts, slug, '' AS outcome, pairs AS shares, '1' AS price, "
+                         f"pairs AS amount, '0' AS fee, '' AS winner, pnl FROM merges WHERE mode = ?{cond}")
+            args += [mode] + ([float(since)] if since is not None else [])
+        if kind in ("all", "result"):
+            parts.append(f"SELECT 'result' AS kind, ts, slug, '' AS outcome, '' AS shares, '' AS price, "
+                         f"payout AS amount, '0' AS fee, winner, pnl FROM resolutions WHERE mode = ?{cond}")
+            args += [mode] + ([float(since)] if since is not None else [])
+        if not parts:
+            return [], 0
+        union = " UNION ALL ".join(parts)
+        with self._lock:
+            total = int(self.conn.execute(f"SELECT COUNT(*) FROM ({union})", args).fetchone()[0])
+            rows = self.conn.execute(
+                f"SELECT * FROM ({union}) ORDER BY ts DESC LIMIT ? OFFSET ?", [*args, int(limit), int(offset)]
+            ).fetchall()
+        return [dict(r) for r in rows], total
+
     def wallet_copy_counts(self, mode: str) -> dict[str, dict[str, int]]:
         """Per source wallet: copied rows by status (statistics per wallet)."""
         with self._lock:
