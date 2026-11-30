@@ -48,6 +48,7 @@ from .copy_wallet import (
 from .execution import Fill, PaperBroker, Resting
 from .fees import fallback_taker_fee_rate, fee_regime_label
 from .ledger import Ledger
+from .market_ws import MarketStream
 from .risk import REASON_CASH, buy_budget, clip_levels, spread_of
 from .wallet_profiles import WalletProfileStore
 from .strategy import in_entry_window, plan_quotes
@@ -412,6 +413,9 @@ class Window:
     # than the trade loop; resolution checks are rate limited too.
     marks_at: float = 0.0
     resolve_at: float = 0.0
+    # Last public-tape poll for paper maker fills (throttled separately from
+    # the fast quoting loop to respect Data API limits).
+    tape_at: float = 0.0
 
     @property
     def seconds_from_start(self) -> float:
@@ -592,6 +596,10 @@ class TradingEngine:
         self._book_cache: dict[str, tuple[list, list, float]] = {}
         # token -> server timestamp / min_order_size / tick_size of the last book.
         self._book_meta: dict[str, dict[str, Any]] = {}
+        # Real-time books for the maker strategy (read-only public WebSocket).
+        self.stream: MarketStream | None = (
+            MarketStream() if cfg.strategy == "maker_ladder" and getattr(cfg, "maker_ws", True) else None
+        )
         self._last_book_ok = 0.0
         self._last_tape_ok = 0.0
         self._last_db_ok = 0.0
@@ -1213,9 +1221,13 @@ class TradingEngine:
         ]
         if self.cfg.strategy == "copy_wallet":
             self._tasks.append(asyncio.create_task(self._copy_wallet_loop(), name="copy-wallet"))
+        if self.stream is not None and self._session is not None:
+            self._tasks.append(asyncio.create_task(self.stream.run(self._session), name="market-ws"))
 
     async def stop(self) -> None:
         self.running = False
+        if self.stream is not None:
+            self.stream.stop()
         for task in self._tasks:
             task.cancel()
         if self._tasks:
@@ -1319,6 +1331,9 @@ class TradingEngine:
         while self.running:
             try:
                 await self._discover()
+                # The next 5m/15m window is discovered ahead of its open, so
+                # its book is already streaming when quoting starts at +1 s.
+                self._sync_stream_tokens()
             except Exception as exc:  # noqa: BLE001
                 self._note("ERROR", f"Поиск окон: {exc}")
             await asyncio.sleep(8)
@@ -1600,6 +1615,11 @@ class TradingEngine:
         )
 
     async def _book(self, token_id: str) -> tuple[list, list]:
+        if self.stream is not None and token_id:
+            local = self.stream.book(token_id)
+            if local is not None:
+                self._last_book_ok = time.time()
+                return local
         if self._session is None:
             raise RuntimeError("book session is not initialized")
         if not token_id:
@@ -1741,7 +1761,22 @@ class TradingEngine:
                     self.paper.release_expired_ghosts(time.time(), self.cfg.tape_settle_s)
             except Exception as exc:  # noqa: BLE001
                 self._note_once("trade-loop", "ERROR", f"Торговля: {exc}", 10)
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(self._loop_interval())
+
+    def _loop_interval(self) -> float:
+        """0.5 s with a live WebSocket book (no HTTP per tick), 2 s otherwise."""
+        if self.stream is not None and self.stream.healthy():
+            return float(getattr(self.cfg, "maker_loop_s", 0.5))
+        return 2.0
+
+    def _sync_stream_tokens(self) -> None:
+        if self.stream is None:
+            return
+        tokens = {
+            token for window in self.windows.values() if not window.resolved
+            for token in window.tokens.values() if token
+        }
+        self.stream.set_tokens(tokens)
 
     def _refresh_halt(self) -> None:
         if self.cfg.strategy == "copy_wallet" and not self.cfg.copy_use_risk_limits:
@@ -4018,9 +4053,13 @@ class TradingEngine:
             best_bid, _, _ = touch(bids, asks)
             if best_bid is not None:
                 self._set_mark(window.slug, outcome, best_bid)
+        now_tape = time.time()
         if self.mode == "paper":
-            for fill in await self._paper_prints(window):
-                self._apply_fill(window, fill)
+            if now_tape - window.tape_at >= float(getattr(self.cfg, "tape_poll_s", 2.0)):
+                window.tape_at = now_tape
+                for fill in await self._paper_prints(window):
+                    self._apply_fill(window, fill)
+            # Ghost release is local and cheap: run it every tick.
             self.paper.release_expired_ghosts(
                 time.time(),
                 self.cfg.tape_settle_s,
@@ -4083,18 +4122,48 @@ class TradingEngine:
         await self._merge(window)
 
     async def _sync_quotes(self, window: Window, quotes, books) -> None:
+        """Keep queue position: cancel only orders that became unsafe or useless.
+
+        The ladder is anchored to the touch, so a 1¢ move used to cancel and
+        re-place every rung. That throws away queue priority (the thing that
+        makes a maker profitable) and leaves cancelled orders holding cash
+        until the tape catches up. A resting bid now stays while it is still
+        within the price range the plan accepts for its outcome; new rungs
+        only fill free ladder slots.
+        """
         from .books import size_at
 
         wanted = {f"{q.outcome}@{q.price}": q for q in quotes}
+        by_outcome: dict[str, list] = {}
+        for quote in quotes:
+            by_outcome.setdefault(quote.outcome, []).append(quote)
+        keep_below = D(str(getattr(self.cfg, "maker_keep_ticks", 3))) * (window.tick if window.tick > 0 else D("0.01"))
+        resting_count: dict[str, int] = {}
         for key, order_id in list(window.orders.items()):
-            # Keep a rung whose price is still in the ladder. Replacing it
-            # because the touch moved by one cent would throw away the queue.
-            if key not in wanted:
-                await self._cancel_order(order_id)
+            order = self.paper.orders.get(order_id)
+            if order is None:
                 window.orders.pop(key, None)
+                continue
+            plan = by_outcome.get(order.outcome) or []
+            _, best_ask, _ = touch(*books.get(order.outcome, ([], [])))
+            keep = key in wanted or (
+                bool(plan)
+                # Never above what the plan accepts now (pair cap, band, budget).
+                and order.price <= max(q.price for q in plan)
+                # Still near the ladder; far below it the order is dead weight.
+                and order.price >= min(q.price for q in plan) - keep_below
+                and (best_ask is None or order.price < best_ask)
+            )
+            if keep:
+                resting_count[order.outcome] = resting_count.get(order.outcome, 0) + 1
+                continue
+            await self._cancel_order(order_id)
+            window.orders.pop(key, None)
         for key, quote in wanted.items():
             if key in window.orders:
                 continue
+            if resting_count.get(quote.outcome, 0) >= len(by_outcome.get(quote.outcome, [])):
+                continue  # ladder slots for this outcome are already held
             bids, asks = books.get(quote.outcome, ([], []))
             _, best_ask, _ = touch(bids, asks)
             order_id = self.paper.place(
@@ -4107,6 +4176,7 @@ class TradingEngine:
             )
             if order_id:
                 window.orders[key] = order_id
+                resting_count[quote.outcome] = resting_count.get(quote.outcome, 0) + 1
 
     def _resting(self, order_id: str) -> Resting | None:
         return self.paper.orders.get(order_id)
@@ -4757,6 +4827,15 @@ class TradingEngine:
                     add("order_book", "error", f"стакан не обновлялся {book_age:.0f} с")
             if self._last_tape_ok:
                 add("tape", "ok", f"лента сделок рынка ответила {now - self._last_tape_ok:.0f} с назад")
+            if self.stream is not None:
+                st = self.stream.status()
+                if self.stream.healthy():
+                    add("stream", "ok", f"WebSocket стакана: {st['books']} стаканов в реальном времени, "
+                        f"пересчёт заявок каждые {self._loop_interval():g} с")
+                else:
+                    add("stream", "warning" if live else "waiting",
+                        "WebSocket стакана не подключён — работаем через HTTP раз в 2 с"
+                        + (f" ({st['last_error']})" if st["last_error"] else ""))
             add("quoting", "ok" if live else "waiting",
                 f"рынков в работе {len(live)}, заявок выставлено {resting}")
             if self.halt_reason:

@@ -180,6 +180,13 @@ class BotConfig:
     maker_enabled: bool = False
     maker_bankroll_usd: float = 0.0  # 0 = same as BANKROLL_USD
     maker_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m"])
+    # Real-time order books over the public market WebSocket and a fast loop.
+    maker_ws: bool = True
+    maker_loop_s: float = 0.5
+    tape_poll_s: float = 2.0
+    # A resting bid survives a touch move while it is at most this many ticks
+    # below the planned ladder (keeps queue position instead of re-placing).
+    maker_keep_ticks: int = 3
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -349,6 +356,10 @@ class BotConfig:
             copy_agg_price_band=_float("COPY_AGG_PRICE_BAND", 0.03, 0.0, 0.5),
             notify_fills=_flag("NOTIFY_FILLS", "true"),
             maker_enabled=_flag("MAKER_PAPER", "false"),
+            maker_ws=_flag("MAKER_WS", "true"),
+            maker_loop_s=_float("MAKER_LOOP_S", 0.5, 0.2, 5.0),
+            tape_poll_s=_float("TAPE_POLL_S", 2.0, 1.0, 30.0),
+            maker_keep_ticks=_int("MAKER_KEEP_TICKS", 3, 0, 50),
             maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
             maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m,15m") if t.lower() in TIMEFRAMES] or ["5m", "15m"],
             enabled_assets=assets,
