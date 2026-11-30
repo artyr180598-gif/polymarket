@@ -518,7 +518,7 @@ def assets(selected: list[str], assets_all: list[str]) -> tuple[str, dict]:
 
 
 def setting_prompt(key: str, current: str) -> tuple[str, dict]:
-    label, explain = SETTING_LABEL[key]
+    label, explain = {**SETTING_LABEL, **MAKER_SETTING_LABEL}[key]
     return (f"✏️ <b>{label}</b>\n{explain}\n\nСейчас: {current}\nОтправьте новое значение сообщением.",
             kb([btn("Отмена", "set")]))
 
@@ -652,4 +652,186 @@ def help_menu() -> tuple[str, dict]:
 
 def help_topic(key: str) -> tuple[str, dict]:
     title, lines = HELP_TOPICS.get(key, HELP_TOPICS["buttons"])
+    return f"❓ <b>{title}</b>\n\n" + "\n".join(lines), kb([btn("⬅️ Темы", "help")], BACK)
+
+
+# ---- maker strategy screens ----------------------------------------------------
+
+def maker_main_menu(health: dict, stats: dict) -> tuple[str, dict]:
+    status = STATUS.get(health.get("status", ""), "❔ Неизвестно")
+    lines = [
+        "🤖 <b>PolyBot — мейкер-стратегия (PAPER)</b>",
+        "Торгует как прибыльные кошельки: заранее ставит заявки, сливает пары дешевле $1.",
+        "Виртуальные деньги, реальных ордеров нет.",
+        "",
+        f"Статус: {status}",
+        f"Капитал: <b>{usd(stats.get('equity'))}</b>" + ("" if stats.get("valuation_complete") else " ≈"),
+        f"Итог: {usd(stats.get('total_pnl'), sign=True)} ({pct(stats.get('return_pct'))})",
+    ]
+    if not stats.get("accounting_ok", True):
+        lines.append("🔴 Найдено расхождение в учёте — откройте «Здоровье системы».")
+    keyboard = kb(
+        [btn("📊 Мой портфель", "pf"), btn("🤖 Работа бота", "bot")],
+        [btn("📈 Открытые позиции", "pos:0"), btn("📜 История", "h:all:d:0")],
+        [btn("💰 Статистика", "st"), btn("🧠 Стратегия", "strat")],
+        [btn("⚙️ Настройки", "set"), btn("🧾 Здоровье системы", "hl")],
+        [btn("❓ Помощь", "help")],
+    )
+    return "\n".join(lines), keyboard
+
+
+def maker_status(health: dict, info: dict) -> tuple[str, dict]:
+    status = health.get("status", "")
+    markets = info.get("markets_live") or []
+    orders = info.get("orders") or []
+    lines = [
+        "🤖 <b>Работа бота</b>",
+        "",
+        f"Статус: {STATUS.get(status, status)}",
+        "Режим: PAPER (виртуальная торговля, реальных ордеров нет)",
+        "Стратегия: мейкер — заявки на покупку, слияние пар дешевле $1",
+        f"Рынки: {', '.join(info.get('assets') or [])} · окна "
+        + ", ".join(TF.get(t, t) for t in info.get("timeframes") or []),
+        "",
+        f"Рынков в работе сейчас: {len(markets)}",
+    ]
+    for slug in markets[:4]:
+        lines.append(f"  • {market_name(slug)}")
+    lines.append(f"Выставлено заявок: {len(orders)} (заблокировано {usd(info.get('locked'))})")
+    for order in orders[:6]:
+        lines.append(f"  • покупка {outcome_ru(order['outcome'])} по {dec(order['price']):.2f} × {dec(order['remaining']):.1f}")
+    lines += [
+        "",
+        "За 24 часа:",
+        f"  исполнено заявок {info.get('fills_24h', 0)} · слияний пар {info.get('merges_24h', 0)}"
+        f" · закрытых рынков {info.get('results_24h', 0)}",
+        f"Последнее исполнение: {ago(info.get('last_fill_at'))}",
+    ]
+    if info.get("halt_reason"):
+        lines.append(f"⚠️ Стоп риска: {esc(info['halt_reason'])} — новые заявки не ставятся до завтра (UTC).")
+    toggle = btn("▶️ Запустить", "resume") if status == "paused" else btn("⏸ Пауза", "pause")
+    return "\n".join(lines), kb([toggle, btn("🔄 Обновить", "bot")], [btn("🧾 Здоровье системы", "hl")], BACK)
+
+
+MAKER_FILTERS = [("all", "Все"), ("fill", "🛒"), ("merge", "🔁"), ("result", "🏁")]
+
+
+def maker_history(rows: list[dict], total: int, kind: str, period: str, page: int, per_page: int) -> tuple[str, dict]:
+    title = {"all": "все события", "fill": "исполненные заявки", "merge": "слияния пар", "result": "итоги рынков"}.get(kind, "")
+    lines = [f"📜 <b>История</b> · {dict(HIST_PERIODS).get(period, '')} · {title} ({total})", ""]
+    if not rows:
+        lines.append("За этот период таких событий нет.")
+    for row in rows:
+        stamp = time.strftime("%d.%m %H:%M", time.gmtime(float(row.get("ts") or 0)))
+        name = market_name(row.get("slug", ""))
+        if row["kind"] == "fill":
+            lines.append(f"🛒 {stamp} покупка {outcome_ru(row.get('outcome'))} · {name}\n"
+                         f"   {dec(row.get('shares')) or 0:.2f} шт × {dec(row.get('price')) or 0:.2f} = {usd(row.get('amount'))}")
+        elif row["kind"] == "merge":
+            lines.append(f"🔁 {stamp} слияние пар · {name}\n"
+                         f"   {dec(row.get('shares')) or 0:.2f} пар → {usd(row.get('amount'))}, результат {usd(row.get('pnl'), sign=True)}")
+        else:
+            winner = str(row.get("winner") or "")
+            label = "закрыт до итога" if winner in ("FLAT", "MERGE") else f"победил {outcome_ru(winner)}"
+            icon = "✅" if (dec(row.get("pnl")) or 0) > 0 else ("➖" if (dec(row.get("pnl")) or 0) == 0 else "❌")
+            lines.append(f"{icon} {stamp} итог · {name}: {label}\n"
+                         f"   выплата {usd(row.get('amount'))}, итог рынка {usd(row.get('pnl'), sign=True)}")
+    filters = [btn(("•" if k == kind else "") + label, f"h:{k}:{period}:0") for k, label in MAKER_FILTERS]
+    periods = [btn(("•" if p == period else "") + label, f"h:{kind}:{p}:0") for p, label in HIST_PERIODS]
+    nav = []
+    if page > 0:
+        nav.append(btn("◀️ Новее", f"h:{kind}:{period}:{page - 1}"))
+    if (page + 1) * per_page < total:
+        nav.append(btn("Старее ▶️", f"h:{kind}:{period}:{page + 1}"))
+    return "\n".join(lines)[:3900], kb(filters, periods, nav, BACK)
+
+
+def strategy(lines_in: list[str]) -> tuple[str, dict]:
+    lines = ["🧠 <b>Как работает стратегия</b>", ""] + [f"• {esc(x)}" for x in lines_in] + [
+        "",
+        "Откуда прибыль: мы покупаем по цене заявки (ниже рынка) и не платим комиссию.",
+        "Если куплены обе стороны в сумме дешевле $1 — разница наша при любом исходе.",
+        "Если куплена одна сторона — исход решает рынок (бывают минусовые рынки).",
+        "На дистанции так зарабатывают @mo-money и похожие кошельки (+$10.5k за 7 дней).",
+    ]
+    return "\n".join(lines), kb([btn("📜 История", "h:all:d:0"), btn("⚙️ Лимиты", "set")], BACK)
+
+
+MAKER_SETTING_LABEL = {
+    "order_clip_usd": ("Размер заявки, $", "Сколько долларов в одной заявке-ступени."),
+    "max_window_risk_usd": ("Лимит на один рынок, $", "Максимум денег в одном 5/15-минутном рынке."),
+    "max_total_exposure_usd": ("Лимит всех позиций, $", "Максимум денег во всех рынках вместе (с заявками)."),
+    "max_daily_loss_usd": ("Стоп дневного убытка, $", "Если за день (UTC) убыток больше — новые заявки не ставятся до завтра."),
+    "max_consecutive_losses": ("Стоп серии убыточных рынков", "Пауза после стольких убыточных рынков подряд. 0 — выключено."),
+}
+
+
+def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
+    lines = [
+        "⚙️ <b>Настройки мейкер-стратегии</b>",
+        "",
+        f"Размер заявки: ${cfg['order_clip_usd']:g}",
+        f"Лимит на рынок: ${cfg['max_window_risk_usd']:g}",
+        f"Лимит всех позиций: ${cfg['max_total_exposure_usd']:g}",
+        f"Стоп дневного убытка: ${cfg['max_daily_loss_usd']:g}",
+        f"Стоп серии убыточных рынков: {cfg['max_consecutive_losses'] or 'выкл'}",
+        f"Окна: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])}",
+        f"Активы: {', '.join(cfg['enabled_assets'])}",
+        "",
+        "Изменения сохраняются и действуют после перезапуска. Язык: русский.",
+    ]
+    tf_row = [btn(("✅ " if t in cfg["enabled_timeframes"] else "▫️ ") + TF.get(t, t), f"tf:{t}") for t in timeframes_all]
+    return "\n".join(lines), kb(
+        [btn("💵 Заявка", "si:order_clip_usd"), btn("🏷 На рынок", "si:max_window_risk_usd")],
+        [btn("📊 Все позиции", "si:max_total_exposure_usd"), btn("🛑 Дневной стоп", "si:max_daily_loss_usd")],
+        [btn("🔻 Серия убытков", "si:max_consecutive_losses"), btn("💰 Капитал", "si:capital")],
+        tf_row[:3], tf_row[3:],
+        BACK,
+    )
+
+
+MAKER_HELP = {
+    "buttons": ("Что делают кнопки", [
+        "📊 Мой портфель — сколько денег, где они, итог и просадка.",
+        "🤖 Работа бота — какие рынки сейчас в работе и какие заявки стоят.",
+        "📈 Открытые позиции — купленные акции и их текущая оценка.",
+        "📜 История — исполненные заявки 🛒, слияния пар 🔁 и итоги рынков 🏁.",
+        "💰 Статистика — прибыль, доля прибыльных рынков, просадка.",
+        "🧠 Стратегия — правила, по которым бот торгует.",
+        "⚙️ Настройки — размер заявки, лимиты, стопы, окна.",
+        "🧾 Здоровье системы — работают ли стакан, лента, база и сверка баланса.",
+    ]),
+    "how": ("Как работает стратегия", [
+        "1. Каждые 5 и 15 минут на Polymarket открывается рынок «BTC вверх или вниз».",
+        "2. Бот ставит заявки на покупку дешевле текущей цены и ждёт продавцов.",
+        "3. Заявка исполняется, только если в реальной ленте Polymarket после её постановки "
+        "был продавец по этой цене (с учётом очереди перед нами).",
+        "4. Когда куплены обе стороны в сумме дешевле $1 — пара сразу обменивается на $1.",
+        "5. Остаток ждёт официального итога: выигравшая сторона платит $1.",
+    ]),
+    "terms": ("Словарь терминов", [
+        "PAPER — виртуальная торговля без реальных денег.",
+        "Мейкер — тот, кто заранее ставит заявку и ждёт. Комиссии не платит.",
+        "Тейкер — тот, кто покупает сразу по чужой заявке и платит комиссию.",
+        "Акция — ставка на исход: выиграл $1, проиграл $0.",
+        "Слияние пар (MERGE) — «Вверх» + «Вниз» обмениваются на $1.",
+        "Реализованная прибыль — уже зафиксированная; нереализованная — оценка открытого.",
+        "Просадка — насколько капитал упал от максимума.",
+    ]),
+    "risk": ("Риски и ограничения", [
+        "Бывают минусовые дни: если куплена одна сторона и она проиграла.",
+        "Исполнение заявок — модель по публичной ленте; реальное место в очереди неизвестно.",
+        "Стоп дневного убытка останавливает новые заявки до следующего дня (UTC).",
+        "Реальный режим (LIVE) включить нельзя.",
+    ]),
+}
+
+
+def maker_help_menu() -> tuple[str, dict]:
+    rows = [[btn(title, f"hp:{key}")] for key, (title, _) in MAKER_HELP.items()]
+    return "❓ <b>Помощь</b>\n\nВыберите тему.", kb(*rows, BACK)
+
+
+def maker_help_topic(key: str) -> tuple[str, dict]:
+    title, lines = MAKER_HELP.get(key, MAKER_HELP["buttons"])
     return f"❓ <b>{title}</b>\n\n" + "\n".join(lines), kb([btn("⬅️ Темы", "help")], BACK)

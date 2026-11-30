@@ -189,9 +189,15 @@ class MarketCoverageTests(unittest.TestCase):
         }):
             config = BotConfig.from_env()
         self.assertEqual(config.trading_mode, "paper")
-        self.assertEqual(config.strategy, "copy_wallet")
+        # STRATEGY selects between the two PAPER strategies; LIVE never.
+        self.assertEqual(config.strategy, "maker_ladder")
+        self.assertTrue(config.db_path.endswith("polybot-maker.db"))
         self.assertEqual(config.enabled_assets, ["BTC"])
         self.assertFalse(config.auto_start)
+        with patch.dict(os.environ, {"STRATEGY": "copy_wallet"}):
+            self.assertEqual(BotConfig.from_env().strategy, "copy_wallet")
+        with patch.dict(os.environ, {"STRATEGY": "live_arbitrage"}):
+            self.assertEqual(BotConfig.from_env().strategy, "maker_ladder")
 
     def test_scope_filter_is_optional(self) -> None:
         cfg = _cfg(copy_slug_prefixes=["eth-updown"], enabled_assets=["ETH"])
@@ -512,7 +518,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.copy_poll_s, 0.5)
         self.assertEqual(cfg.dashboard_port, 8080)
         self.assertEqual(cfg.copy_size_mode, "adaptive")
-        self.assertEqual(cfg.strategy, "copy_wallet")
+        self.assertEqual(cfg.strategy, "maker_ladder")
         self.assertEqual(cfg.copy_max_attempts, 5)
 
     def test_full_copy_is_the_default(self) -> None:

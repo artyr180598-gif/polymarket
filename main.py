@@ -33,7 +33,8 @@ def main() -> None:
     cfg = BotConfig.from_env()
     engine = TradingEngine(cfg)
     # Second PAPER account: the market-making way the copied wallets trade.
-    maker = TradingEngine(cfg.maker_config()) if cfg.maker_enabled else None
+    maker = (TradingEngine(cfg.maker_config())
+             if cfg.maker_enabled and cfg.strategy == "copy_wallet" else None)
     tg = TelegramController(engine, maker=maker)
 
     @asynccontextmanager
@@ -50,6 +51,10 @@ def main() -> None:
         except Exception:
             log.exception("engine.start failed")
             raise
+        if cfg.strategy == "maker_ladder" and not engine.manual_pause:
+            # PAPER maker strategy: keep quoting after a redeploy unless an
+            # operator paused it by hand (saved in its database).
+            engine.resume()
         if maker is not None:
             try:
                 await maker.start()
