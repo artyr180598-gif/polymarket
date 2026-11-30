@@ -193,10 +193,18 @@ class PositionImportTests(unittest.TestCase):
 
 
 class WalletFilterTests(unittest.TestCase):
-    def test_environment_asset_allowlist_defaults_to_btc_and_is_respected(self) -> None:
-        with patch.dict(os.environ, {"ENABLED_ASSETS": "BTC"}, clear=False):
+    def test_environment_defaults_match_paper_bankroll_asset_scope_and_pause(self) -> None:
+        with patch.dict(os.environ, {
+            "ENABLED_ASSETS": "BTC",
+            "BANKROLL_USD": "4500",
+            "AUTO_START": "false",
+            "TRADING_MODE": "live",
+        }, clear=False):
             cfg = BotConfig.from_env(env_file="/dev/null")
         self.assertEqual(cfg.enabled_assets, ["BTC"])
+        self.assertEqual(cfg.bankroll_usd, 4500.0)
+        self.assertFalse(cfg.auto_start)
+        self.assertEqual(cfg.trading_mode, "paper")
 
     def test_a_row_is_copied_only_when_its_own_wallet_matches(self) -> None:
         book = CopyBook()
