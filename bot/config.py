@@ -234,9 +234,12 @@ class BotConfig:
         mode = "paper"
         preset = os.getenv("STRATEGY_PRESET", "mo_money").strip().lower() or "mo_money"
         strategy = "copy_wallet"
-        # Copy mode discovers markets from the target wallet feed, so this list
-        # is informational/dashboard metadata, not a trading allowlist.
-        assets = list(ASSETS)
+        # Copy mode still follows the target wallet, but only inside the
+        # operator's explicit asset allowlist. Default to BTC for this PAPER
+        # deployment; invalid/empty input fails closed to BTC.
+        assets = [a.upper() for a in _list("ENABLED_ASSETS", "BTC") if a.upper() in ASSETS]
+        if not assets:
+            assets = ["BTC"]
         frames = [t.lower() for t in _list("ENABLED_TIMEFRAMES", "5m,15m,1h,4h") if t.lower() in TIMEFRAMES]
         if not frames:
             frames = ["5m", "15m", "1h", "4h"]
