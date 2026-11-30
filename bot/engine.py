@@ -4071,7 +4071,11 @@ class TradingEngine:
         if window.seconds_to_end <= 0:
             self._cancel_window(window)
             await self._merge(window)
-            if window.seconds_to_end < -8 and not self._ghosts_for(window):
+            # The official result can take minutes; ask at most every 10 s
+            # (the quoting loop runs every 0.5 s).
+            if (window.seconds_to_end < -8 and not self._ghosts_for(window)
+                    and time.time() - window.resolve_at >= 10.0):
+                window.resolve_at = time.time()
                 await self._resolve(window)
             return
 
@@ -4748,7 +4752,7 @@ class TradingEngine:
 
         copy_mode = self.cfg.strategy == "copy_wallet"
         if not self.running:
-            add("data_api", "error", "бот не запущен")
+            add("data_api" if copy_mode else "bot", "error", "бот не запущен")
         elif copy_mode:
             last = self._copy_feed_last_ok.get("trades")
             if last is None:
@@ -4885,6 +4889,23 @@ class TradingEngine:
 
     def capital_view(self) -> dict[str, Any]:
         """Where the money is: free, safety reserve, available for new copies, in positions."""
+        if self.cfg.strategy != "copy_wallet":
+            exposure = self.portfolio.exposure_cost() + self.portfolio.reserved
+            room = D(str(self.cfg.max_total_exposure_usd)) - exposure
+            return {
+                "maker": True,
+                "cash": str(self.portfolio.cash),
+                "locked_in_orders": str(self.portfolio.reserved),
+                "positions_value": str(self.portfolio.mark_value(self.marks)),
+                "positions_cost": str(self.portfolio.exposure_cost()),
+                "positions_count": sum(
+                    1 for book in self.portfolio.markets.values() if not book.closed
+                    for lot in book.outcomes.values() if lot.shares > 0
+                ),
+                "available_for_new": str(usdc(max(_ZERO, min(self.portfolio.cash, room)))),
+                "total_cap": str(self.cfg.max_total_exposure_usd),
+                "window_cap": str(self.cfg.max_window_risk_usd),
+            }
         equity_floor = self._conservative_sizing_equity()
         reserve = _ZERO
         if self.cfg.copy_size_mode == "adaptive":
