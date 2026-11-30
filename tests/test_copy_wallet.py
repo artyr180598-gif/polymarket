@@ -1364,3 +1364,41 @@ def _wallet_trades_since(since: float) -> list[dict]:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceEventSizingIsolationTests(unittest.TestCase):
+    def test_adaptive_carry_key_never_crosses_distinct_fills_in_one_transaction(self) -> None:
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        first = engine.copy.observe(_buy("0xsame-tx", size="5"), now=1_000_050, cfg=engine.cfg)
+        second_row = _buy("0xsame-tx", size="5")
+        second_row["price"] = "0.71"
+        second_row["timestamp"] = 1_000_051
+        second = engine.copy.observe(second_row, now=1_000_051, cfg=engine.cfg)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(first.tx, second.tx)
+        self.assertNotEqual(first.event_id, second.event_id)
+        scale = Decimal("0.1")
+        first_key = engine._copy_size_key(first, scale)
+        second_key = engine._copy_size_key(second, scale)
+        self.assertNotEqual(first_key, second_key)
+
+    def test_adaptive_sizing_does_not_transfer_subminimum_remainder_to_next_event(self) -> None:
+        engine = TradingEngine(_cfg(copy_size_mode="adaptive"))
+        first = engine.copy.observe(_buy("0xsame-tx", size="5"), now=1_000_050, cfg=engine.cfg)
+        second_row = _buy("0xsame-tx", size="5")
+        second_row["price"] = "0.71"
+        second_row["timestamp"] = 1_000_051
+        second = engine.copy.observe(second_row, now=1_000_051, cfg=engine.cfg)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        scale = Decimal("0.1")
+        first_key = engine._copy_size_key(first, scale)
+        second_key = engine._copy_size_key(second, scale)
+        first_size, first_carry = engine._size_once(first, scale, first_key, Decimal("1"))
+        second_size, second_carry = engine._size_once(second, scale, second_key, Decimal("1"))
+        self.assertEqual(first_size, Decimal("0"))
+        self.assertEqual(second_size, Decimal("0"))
+        self.assertEqual(first_carry, Decimal("0.5"))
+        self.assertEqual(second_carry, Decimal("0.5"))
+        self.assertEqual(len(engine.copy.carry), 2)
