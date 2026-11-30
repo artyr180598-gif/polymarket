@@ -219,6 +219,17 @@ class WalletFilterTests(unittest.TestCase):
         self.assertIsNone(book.observe(real, now=1_000_052, cfg=cfg))
         self.assertEqual(len(book.jobs), 1)
 
+    def test_empty_asset_allowlist_fails_closed_to_btc(self) -> None:
+        cfg = _cfg(enabled_assets=[])
+        book = CopyBook()
+        btc = book.observe(_buy("0xempty-btc"), now=1_000_050, cfg=cfg)
+        eth = book.observe(
+            _buy("0xempty-eth", slug="eth-updown-5m-1000000"),
+            now=1_000_050, cfg=cfg,
+        )
+        self.assertIsNotNone(btc)
+        self.assertIsNone(eth)
+
     def test_asset_allowlist_filters_new_exposure_but_allows_closing_events(self) -> None:
         book = CopyBook()
         cfg = _cfg(enabled_assets=["BTC"])
