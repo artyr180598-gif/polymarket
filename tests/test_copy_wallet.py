@@ -222,9 +222,11 @@ class WalletFilterTests(unittest.TestCase):
         doge_sell = book.observe(_buy("0xdoge-sell", side="SELL",
                                       slug="doge-updown-5m-1000000"),
                                  now=1_000_050, cfg=cfg)
-        doge_split = book.observe(_buy("0xdoge-split", slug="doge-updown-5m-1000000",
-                                       outcome="", size="0",),
-                                  now=1_000_050, cfg=cfg)
+        doge_split_row = _buy("0xdoge-split", slug="doge-updown-5m-1000000",
+                                  outcome="", size="0")
+        doge_split_row["type"] = "SPLIT"
+        doge_split_row["side"] = ""
+        doge_split = book.observe(doge_split_row, now=1_000_050, cfg=cfg)
         doge_merge_row = _buy("0xdoge-merge", slug="doge-updown-5m-1000000",
                               outcome="", size="0")
         doge_merge_row["type"] = "MERGE"
