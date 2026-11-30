@@ -395,6 +395,11 @@ class TradingEngine:
             self.ledger.load_copy_pending(self.mode)
         )
         self._copy_dirty = False
+        self._accounting_check: dict[str, Any] = {}
+        self._replay = None
+        self._replay_seq = 0
+        self._last_accounting_check = 0.0
+        self._ensure_journal_opening()
         self.paper = PaperBroker(self.portfolio)
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
@@ -711,30 +716,109 @@ class TradingEngine:
         """
         if self.cfg.strategy == "copy_wallet" and self.cfg.copy_import_positions and not self._copy_positions_ready:
             return
+        blob = self._portfolio_blob()
+        entries = self.portfolio.take_journal()
         try:
-            self.ledger.save_portfolio(
-                self.mode,
-                {
-                    "portfolio": self.portfolio.to_dict(),
-                    "consecutive_losses": self.consecutive_losses,
-                    "manual_pause": self.manual_pause,
-                    "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-                    "copy_snapshot_at": self._copy_snapshot_at,
-                    "marks": [
-                        {
-                            "slug": slug,
-                            "outcome": outcome,
-                            "best_bid": str(price),
-                            "updated_at": self.mark_updated_at.get((slug, outcome), 0.0),
-                        }
-                        for (slug, outcome), price in self.marks.items()
-                    ],
-                },
-            )
+            self.ledger.save_portfolio(self.mode, blob, journal=entries)
         except Exception as exc:  # noqa: BLE001
+            # Keep the journal entries: the next successful snapshot write
+            # commits them together with the state they describe.
+            self.portfolio.restore_journal(entries)
             log.warning("persist: %s", exc)
         if copy:
             self._persist_copy()
+
+    def _portfolio_blob(self) -> dict:
+        """The one portfolio snapshot shape every checkpoint writes."""
+        return {
+            "portfolio": self.portfolio.to_dict(),
+            "consecutive_losses": self.consecutive_losses,
+            "manual_pause": self.manual_pause,
+            "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
+            "copy_snapshot_at": self._copy_snapshot_at,
+            "marks": [
+                {
+                    "slug": slug,
+                    "outcome": outcome,
+                    "best_bid": str(price),
+                    "updated_at": self.mark_updated_at.get((slug, outcome), 0.0),
+                }
+                for (slug, outcome), price in self.marks.items()
+            ],
+        }
+
+    def _ensure_journal_opening(self) -> None:
+        """Start the journal from the current state on databases that predate it.
+
+        Non-destructive migration: existing rows and snapshots are untouched;
+        the OPENING entry records the state the replay starts from.
+        """
+        try:
+            if self.ledger.journal_count(self.mode) == 0:
+                self.ledger.append_journal(self.mode, [self.portfolio.opening_entry()])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("journal opening: %s", exc)
+
+    def verify_accounting(self, *, full: bool = False) -> dict[str, Any]:
+        """Check invariants and replay the journal against the live state.
+
+        The replay is incremental: committed entries are applied once and the
+        running totals are kept. ``full`` rebuilds it from the first entry.
+        Uncommitted entries are compared on a throwaway copy.
+        """
+        import copy as _copy
+
+        from .journal import JournalReplay
+
+        problems = self.portfolio.check_invariants()
+        if full or self._replay is None:
+            self._replay = JournalReplay()
+            self._replay_seq = 0
+        try:
+            for seq, entry in self.ledger.journal_entries(self.mode, after_seq=self._replay_seq):
+                self._replay.apply(entry)
+                self._replay_seq = seq
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"журнал не прочитан: {exc}")
+        replay = self._replay
+        if self.portfolio.journal:
+            replay = _copy.deepcopy(self._replay)
+            replay.extend(self.portfolio.journal)
+        problems.extend(replay.compare(self.portfolio))
+        result = {
+            "ok": not problems,
+            "problems": problems,
+            "journal_entries": replay.entries,
+            "journal_last_seq": self._replay_seq,
+            "by_op": dict(replay.by_op),
+            "checked_at": time.time(),
+        }
+        previous_ok = bool(self._accounting_check.get("ok", True))
+        self._accounting_check = result
+        if problems and previous_ok:
+            self._note(
+                "ERROR",
+                "Проверка учёта нашла расхождение: " + "; ".join(problems[:3]),
+                notify=True,
+            )
+        return result
+
+    def _copy_checkpoint(self, *, with_copy_blob: bool) -> None:
+        """Durably save portfolio + pending queue (+ copy blob) in one transaction.
+
+        Raises on failure: callers must not execute events SQLite could not save.
+        """
+        blob = self._portfolio_blob()
+        entries = self.portfolio.take_journal()
+        try:
+            self.ledger.save_copy_checkpoint(
+                self.mode, blob,
+                self._copy_state_blob() if with_copy_blob else None,
+                self.copy.pending_rows(), journal=entries,
+            )
+        except Exception:
+            self.portfolio.restore_journal(entries)
+            raise
 
     def _copy_state_blob(self) -> dict:
         blob = self.copy.to_dict()
@@ -835,6 +919,12 @@ class TradingEngine:
             self._note("INFO", self._preset_note, notify=True)
         self.mode = "paper"
         self._release_stale_paper_locks()
+        check = self.verify_accounting(full=True)
+        if check["ok"]:
+            self._note(
+                "INFO",
+                f"Проверка учёта после старта: всё сходится ({check['journal_entries']} записей журнала).",
+            )
         if self.cfg.live_requested:
             self._note(
                 "ERROR",
@@ -1569,13 +1659,7 @@ class TradingEngine:
             # or the first request fails. Late pages cannot replay old history.
             self._copy_seed_after_ts = float(int(now))
             self.copy.seed_cutoff = self._copy_seed_after_ts
-            self.ledger.save_copy_checkpoint(
-                self.mode,
-                {"portfolio": self.portfolio.to_dict(), "consecutive_losses": self.consecutive_losses,
-                 "manual_pause": self.manual_pause, "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-                 "copy_snapshot_at": self._copy_snapshot_at},
-                self._copy_state_blob(), self.copy.pending_rows(),
-            )
+            self._copy_checkpoint(with_copy_blob=True)
         monotonic_now = time.monotonic()
         # One complete trade feed is enough: takerOnly=false includes
         # maker and taker fills. Polling both views duplicates requests and
@@ -1664,13 +1748,7 @@ class TradingEngine:
                 queued += 1
         # Persist the seed, cursors, seen IDs and queue together before execution.
         # Do not execute if SQLite cannot durably save the observed events.
-        self.ledger.save_copy_checkpoint(
-            self.mode,
-            {"portfolio": self.portfolio.to_dict(), "consecutive_losses": self.consecutive_losses,
-             "manual_pause": self.manual_pause, "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-             "copy_snapshot_at": self._copy_snapshot_at},
-            self._copy_state_blob(), self.copy.pending_rows(),
-        )
+        self._copy_checkpoint(with_copy_blob=True)
         self._last_copy_persist = time.monotonic()
 
         # A market that never publishes metadata must not sit in the queue forever.
@@ -2419,14 +2497,28 @@ class TradingEngine:
         pending = [item for item in self.copy.pending_rows() if item.get("event_id") != job.event_id]
         copy_snapshot["jobs"] = pending
         checkpoint = {
-            f"portfolio:{self.mode}": {"portfolio": self.portfolio.to_dict(),
-                "consecutive_losses": self.consecutive_losses, "manual_pause": self.manual_pause,
-                "copy_position_seed_at_by_slug": self._copy_position_seed_at_by_slug,
-                "copy_snapshot_at": self._copy_snapshot_at},
+            f"portfolio:{self.mode}": self._portfolio_blob(),
             f"copy:{self.mode}:{self.cfg.copy_wallet.lower()}": copy_snapshot,
             f"copy_pending:{self.mode}:{self.cfg.copy_wallet.lower()}": pending,
         }
+        entries = self.portfolio.take_journal()
+        try:
+            self._record_copy_row(entries, checkpoint, job, now, scale, status=status, reason=reason,
+                                  scaled=scaled, carry=carry, our_size=our_size, our_price=our_price,
+                                  fee=fee, slip=slip, levels=levels, detail_fills=detail_fills,
+                                  detail_merge=detail_merge, detail_resolution=detail_resolution,
+                                  detection_lag=detection_lag, execution_lag=execution_lag,
+                                  total_lag=total_lag)
+        except Exception:
+            self.portfolio.restore_journal(entries)
+            raise
+        self._after_record_copy(job, status, reason, our_size, our_price, fee, total_lag)
+
+    def _record_copy_row(self, entries, checkpoint, job, now, scale, *, status, reason, scaled, carry,
+                         our_size, our_price, fee, slip, levels, detail_fills, detail_merge,
+                         detail_resolution, detection_lag, execution_lag, total_lag) -> None:
         self.ledger.record_copy(
+            journal=entries,
             checkpoint=checkpoint, detail_fills=detail_fills or [], detail_merge=detail_merge,
             detail_resolution=detail_resolution,
             mode=self.mode, slug=job.slug, tx=job.tx, event_id=job.event_id,
@@ -2440,6 +2532,8 @@ class TradingEngine:
             our_size=our_size, our_price=our_price, fee=fee, slippage=slip,
             levels=json.dumps([[str(px), str(sz)] for px, sz in (levels or [])]),
         )
+
+    def _after_record_copy(self, job, status, reason, our_size, our_price, fee, total_lag) -> None:
         if status == "SKIPPED":
             self._note_once(
                 f"skip:{job.event_id[:16]}:{reason}", "INFO",
@@ -3070,6 +3164,7 @@ class TradingEngine:
                 "copy_snapshot_at": self._copy_snapshot_at,
             },
             summary,
+            journal=self.portfolio.take_journal(),
         )
         self._note(
             "INFO",
@@ -3802,6 +3897,9 @@ class TradingEngine:
                     )
                 self._last_equity_ts = now
                 self._persist(copy=False)
+                if now - self._last_accounting_check >= 60:
+                    self._last_accounting_check = now
+                    self.verify_accounting()
                 if self._copy_dirty:
                     self._persist_copy(force=True)
             except Exception as exc:  # noqa: BLE001

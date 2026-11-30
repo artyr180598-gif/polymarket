@@ -155,6 +155,17 @@ class Ledger:
                     slippage TEXT NOT NULL DEFAULT '',
                     levels TEXT NOT NULL DEFAULT ''
                 );
+                CREATE TABLE IF NOT EXISTS journal (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entry_id TEXT NOT NULL UNIQUE,
+                    ts REAL NOT NULL,
+                    mode TEXT NOT NULL,
+                    op TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    slug TEXT NOT NULL DEFAULT '',
+                    data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS journal_mode_seq ON journal(mode, seq);
                 CREATE TABLE IF NOT EXISTS equity_points (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts REAL NOT NULL,
@@ -241,7 +252,7 @@ class Ledger:
             finally:
                 backup_conn.close()
 
-            tables = ("fills", "merges", "resolutions", "copies", "equity_points")
+            tables = ("fills", "merges", "resolutions", "copies", "equity_points", "journal")
             counts: dict[str, int] = {}
             try:
                 self.conn.execute("BEGIN IMMEDIATE")
@@ -346,6 +357,44 @@ class Ledger:
             [row[name] for name in columns],
         )
 
+    def _write_journal_locked(self, mode: str, entries: list[dict] | None) -> None:
+        """Append journal entries inside the caller's open transaction."""
+        for entry in entries or []:
+            self.conn.execute(
+                "INSERT INTO journal(entry_id, ts, mode, op, source, slug, data) VALUES(?,?,?,?,?,?,?)",
+                (
+                    str(entry["id"]), float(entry.get("ts") or time.time()), mode,
+                    str(entry.get("op") or ""), str(entry.get("source") or ""),
+                    str(entry.get("slug") or ""), json.dumps(entry, ensure_ascii=False),
+                ),
+            )
+
+    def append_journal(self, mode: str, entries: list[dict]) -> None:
+        with self._lock, self.conn:
+            self._write_journal_locked(mode, entries)
+
+    def journal_count(self, mode: str) -> int:
+        with self._lock:
+            row = self.conn.execute("SELECT COUNT(*) FROM journal WHERE mode = ?", (mode,)).fetchone()
+        return int(row[0])
+
+    def journal_entries(self, mode: str, after_seq: int = 0, limit: int | None = None) -> list[tuple[int, dict]]:
+        """(seq, entry) pairs in commit order, starting after ``after_seq``."""
+        sql = "SELECT seq, data FROM journal WHERE mode = ? AND seq > ? ORDER BY seq ASC"
+        args: list[Any] = [mode, int(after_seq)]
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(int(limit))
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        out: list[tuple[int, dict]] = []
+        for row in rows:
+            try:
+                out.append((int(row["seq"]), json.loads(row["data"])))
+            except (TypeError, ValueError):
+                out.append((int(row["seq"]), {"id": f"corrupt-{row['seq']}", "op": "CORRUPT"}))
+        return out
+
     def wallet_positions_imported(self, mode: str, wallet: str) -> bool:
         key = f"wallet_positions_imported:{mode}:{wallet.lower()}"
         with self._lock:
@@ -353,11 +402,13 @@ class Ledger:
         return bool(row)
 
     def save_wallet_positions_import(
-        self, mode: str, wallet: str, portfolio: dict, summary: dict[str, Any]
+        self, mode: str, wallet: str, portfolio: dict, summary: dict[str, Any],
+        journal: list[dict] | None = None,
     ) -> None:
         """Commit the opening portfolio and its import marker atomically."""
         key = f"wallet_positions_imported:{mode}:{wallet.lower()}"
         with self._lock, self.conn:
+            self._write_journal_locked(mode, journal)
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                 (f"portfolio:{mode}", json.dumps(portfolio, ensure_ascii=False)),
@@ -367,20 +418,29 @@ class Ledger:
                 (key, json.dumps(summary, ensure_ascii=False)),
             )
 
-    def save_portfolio(self, mode: str, blob: dict) -> None:
-        with self._lock:
+    def save_portfolio(self, mode: str, blob: dict, journal: list[dict] | None = None) -> None:
+        with self._lock, self.conn:
+            self._write_journal_locked(mode, journal)
             self.conn.execute(
                 "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                 (f"portfolio:{mode}", json.dumps(blob)),
             )
-            self.conn.commit()
 
-    def save_copy_checkpoint(self, mode: str, portfolio: dict, copy: dict, pending: list[dict]) -> None:
-        """Commit related snapshots together, so a restart cannot mix generations."""
-        values = ((f"portfolio:{mode}", portfolio),
-                  (self._copy_key("copy", mode), copy),
-                  (self._copy_key("copy_pending", mode), pending))
+    def save_copy_checkpoint(
+        self, mode: str, portfolio: dict, copy: dict | None, pending: list[dict],
+        journal: list[dict] | None = None,
+    ) -> None:
+        """Commit related snapshots together, so a restart cannot mix generations.
+
+        ``copy`` None keeps the stored copy blob: the multi-megabyte seen-id
+        state is flushed on its own slower cadence.
+        """
+        values = [(f"portfolio:{mode}", portfolio),
+                  (self._copy_key("copy_pending", mode), pending)]
+        if copy is not None:
+            values.append((self._copy_key("copy", mode), copy))
         with self._lock, self.conn:
+            self._write_journal_locked(mode, journal)
             for key, value in values:
                 self.conn.execute(
                     "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
@@ -544,6 +604,7 @@ class Ledger:
 
     def record_copy(self, **row: Any) -> None:
         with self._lock, self.conn:
+            self._write_journal_locked(row["mode"], row.get("journal"))
             self._insert(
                 "copies",
                 {
@@ -754,7 +815,7 @@ class Ledger:
         The export intentionally excludes credentials and unrelated kv values.
         A SQLite read transaction gives all journal tables one database snapshot.
         """
-        tables = ("fills", "copies", "merges", "resolutions", "equity_points")
+        tables = ("fills", "copies", "merges", "resolutions", "equity_points", "journal")
         with self._lock:
             self.conn.execute("BEGIN")
             try:
@@ -763,7 +824,8 @@ class Ledger:
                 for table in tables:
                     rows[table] = [
                         dict(row) for row in self.conn.execute(
-                            f"SELECT * FROM {table} WHERE mode = ? ORDER BY id ASC", (mode,)
+                            f"SELECT * FROM {table} WHERE mode = ? ORDER BY "
+                            + ("seq" if table == "journal" else "id") + " ASC", (mode,)
                         ).fetchall()
                     ]
                     schema[table] = [
