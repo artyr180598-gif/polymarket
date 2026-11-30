@@ -501,7 +501,7 @@ class ExecuteTests(unittest.TestCase):
         self.assertEqual((desired, carry), (Decimal("0"), Decimal("3.00")))
         self.assertEqual(engine.copy.sized[job.event_id][2], key)
 
-    def test_adaptive_carry_can_accumulate_only_within_same_transaction(self) -> None:
+    def test_adaptive_carry_never_crosses_distinct_fills_in_same_transaction(self) -> None:
         cfg = _cfg(copy_size_mode="adaptive")
         engine = TradingEngine(cfg)
         first = engine.copy.observe(_buy("0xsame-source", size="30"), now=1_000_050, cfg=cfg)
@@ -512,9 +512,9 @@ class ExecuteTests(unittest.TestCase):
         first_size, first_carry = engine._size_once(first, Decimal("0.10"), first_key, Decimal("5"))
         second_size, second_carry = engine._size_once(second, Decimal("0.10"), second_key, Decimal("5"))
 
-        self.assertEqual(first_key, second_key)
+        self.assertNotEqual(first_key, second_key)
         self.assertEqual((first_size, first_carry), (Decimal("0"), Decimal("3.00")))
-        self.assertEqual((second_size, second_carry), (Decimal("6.00"), Decimal("0.00")))
+        self.assertEqual((second_size, second_carry), (Decimal("0"), Decimal("3.00")))
 
     def test_exact_mode_preserves_six_decimal_wallet_share_quantity(self) -> None:
         cfg = _cfg(copy_size_mode="exact")
