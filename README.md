@@ -11,6 +11,8 @@
 Telegram и в базе.
 
 Устройство, учёт и проверки: [docs/ARCHITECTURE_RU.md](docs/ARCHITECTURE_RU.md).
+Как зарабатывают прибыльные кошельки и почему рядом работает второй,
+мейкерский счёт: [docs/WALLETS_ANALYSIS_RU.md](docs/WALLETS_ANALYSIS_RU.md).
 
 ### Главное в этой версии
 

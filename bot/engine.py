@@ -128,6 +128,28 @@ def validate_setting(key: str, value: Any) -> Any:
     raise ValueError(f"Неизвестный тип настройки {kind}")
 
 
+class _NoProfiles:
+    """Stand-in wallet registry for engines that do not copy a wallet."""
+
+    def active(self):
+        return None
+
+    def list_profiles(self) -> list:
+        return []
+
+    def set_mode(self, *_args) -> None:
+        return None
+
+    def set_active(self, *_args) -> None:
+        raise RuntimeError("wallet profiles are only available in copy_wallet mode")
+
+    def ensure(self, *_args, **_kwargs):
+        raise RuntimeError("wallet profiles are only available in copy_wallet mode")
+
+    def close(self) -> None:
+        return None
+
+
 class OrderBookNotFound(RuntimeError):
     """CLOB has no book for the supplied token id (HTTP 404)."""
 
@@ -377,9 +399,15 @@ class TradingEngine:
     def __init__(self, cfg: BotConfig) -> None:
         self.cfg = cfg
         # Each public target address has an isolated PAPER SQLite ledger.
-        self.profile_store = WalletProfileStore(
-            cfg.db_path, cfg.copy_wallet, cfg.copy_size_mode, cfg.bankroll_usd
-        )
+        # The wallet registry belongs to the copier only. A second engine (the
+        # maker account) must neither read it (it would redirect db_path to the
+        # copier's database) nor write it (it rewrites stored bankrolls).
+        if cfg.strategy == "copy_wallet":
+            self.profile_store = WalletProfileStore(
+                cfg.db_path, cfg.copy_wallet, cfg.copy_size_mode, cfg.bankroll_usd
+            )
+        else:
+            self.profile_store = _NoProfiles()
         active_profile = self.profile_store.active()
         if active_profile:
             cfg.copy_wallet = str(active_profile["address"])
@@ -3946,7 +3974,14 @@ class TradingEngine:
             return
         books: dict[str, tuple[list, list]] = {}
         for outcome, token in window.tokens.items():
-            bids, asks = await self._book(token)
+            if window.seconds_to_end <= 0:
+                # A finished market has no order book (CLOB answers 404);
+                # only late tape prints, merge and resolution remain.
+                break
+            try:
+                bids, asks = await self._book(token)
+            except OrderBookNotFound:
+                break
             books[outcome] = (bids, asks)
             best_bid, _, _ = touch(bids, asks)
             if best_bid is not None:
@@ -4134,7 +4169,7 @@ class TradingEngine:
                     if response.status != 200:
                         self._note(
                             "ERROR",
-                            f"Лента сделок HTTP {response.status} takerOnly={params['takerOnly']} {condition_id[:10]}",
+                            f"Лента сделок HTTP {response.status} taker_only={params.get('taker_only')} {condition_id[:10]}",
                         )
                         return None
                     payload = await response.json(content_type=None)

@@ -200,7 +200,7 @@ def main_menu(health: dict, stats: dict) -> tuple[str, dict]:
         [btn("📈 Открытые позиции", "pos:0"), btn("📜 История сделок", "h:all:d:0")],
         [btn("💰 Статистика", "st"), btn("🎯 Копируемый кошелёк", "w")],
         [btn("⚙️ Настройки", "set"), btn("🧾 Здоровье системы", "hl")],
-        [btn("❓ Помощь", "help")],
+        [btn("⚖️ Сравнение стратегий", "cmp"), btn("❓ Помощь", "help")],
     )
     return "\n".join(lines), keyboard
 
@@ -607,6 +607,41 @@ HELP_TOPICS = {
         "Реальный режим (LIVE) включить нельзя — бот только виртуальный.",
     ]),
 }
+
+
+def _account_lines(title: str, stats: dict, health: dict) -> list[str]:
+    estimate = "" if stats.get("valuation_complete") else " ≈"
+    fates = stats.get("fates") or {}
+    return [
+        f"<b>{title}</b> — {STATUS.get(health.get('status', ''), health.get('status', ''))}",
+        f"  капитал {usd(stats.get('equity'))}{estimate} из {usd(stats.get('initial'))}",
+        f"  итог {usd(stats.get('total_pnl'), sign=True)} ({pct(stats.get('return_pct'))})"
+        f" · реализовано {usd(stats.get('realized'), sign=True)}",
+        f"  комиссии {usd(stats.get('fees'))} · закрытых рынков {stats.get('markets', 0)}"
+        f" (в плюс {stats.get('wins', 0)})",
+    ] + ([f"  копий исполнено {fates.get('EXECUTED', 0) + fates.get('PARTIAL', 0)}"] if fates else [])
+
+
+def compare(copy_stats: dict, copy_health: dict, maker_stats: dict | None,
+            maker_health: dict | None) -> tuple[str, dict]:
+    lines = ["⚖️ <b>Сравнение стратегий</b> (оба счёта виртуальные)", ""]
+    lines += _account_lines("📋 Копия сделок (тейкер)", copy_stats, copy_health)
+    lines.append("")
+    rows = []
+    if maker_stats is None:
+        lines.append("🏗 Мейкер-счёт выключен (MAKER_PAPER=false).")
+    else:
+        lines += _account_lines("🏗 Мейкер-стратегия (как кошельки)", maker_stats, maker_health or {})
+        paused = (maker_health or {}).get("status") == "paused"
+        rows.append([btn("▶️ Запустить мейкер-счёт", "mk:resume") if paused
+                     else btn("⏸ Пауза мейкер-счёта", "mk:pause")])
+    lines += [
+        "",
+        "Почему два счёта: кошельки зарабатывают как мейкеры — заранее ставят заявки и",
+        "продают спред. Копия покупает после них по худшей цене с комиссией. Мейкер-счёт",
+        "повторяет их способ торговли на тех же рынках. Сравнивайте итог за 1–2 суток.",
+    ]
+    return "\n".join(lines), kb(*rows, [btn("🔄 Обновить", "cmp")], BACK)
 
 
 def help_menu() -> tuple[str, dict]:

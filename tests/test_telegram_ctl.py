@@ -74,7 +74,7 @@ class TelegramTests(unittest.TestCase):
         text, keyboard = self.press("m")
         self.assertRegex(text, "(🟢|🟡|🟠|🔴|⏸)")
         self.assertIn("PAPER", text)
-        self.assertEqual(len(_callbacks(keyboard)), 9)
+        self.assertEqual(len(_callbacks(keyboard)), 10)
 
     def test_pasted_address_never_switches_without_confirmation(self) -> None:
         text, keyboard = self.type(WALLET_B)

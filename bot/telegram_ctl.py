@@ -41,8 +41,9 @@ LEGACY = {
 
 
 class TelegramController:
-    def __init__(self, engine: TradingEngine) -> None:
+    def __init__(self, engine: TradingEngine, maker: TradingEngine | None = None) -> None:
         self.engine = engine
+        self.maker = maker
         self.token = (engine.cfg.telegram_bot_token or "").strip()
         self.chat_id = str(engine.cfg.telegram_chat_id or "").strip()
         self.enabled = bool(self.token and self.chat_id)
@@ -338,6 +339,15 @@ class TelegramController:
         if head == "hl":
             check = engine.verify_accounting()
             return v.health(engine.health(), check, self._latency())
+        if head == "cmp":
+            return self._compare()
+        if head == "mk":
+            if self.maker is not None:
+                if rest == "pause":
+                    self.maker.pause()
+                elif rest == "resume":
+                    self.maker.resume()
+            return self._compare()
         if head == "help":
             return v.help_menu()
         if head == "hp":
@@ -358,6 +368,14 @@ class TelegramController:
 
     def _main(self) -> tuple[str, dict]:
         return v.main_menu(self.engine.health(), self.engine.statistics())
+
+    def _compare(self) -> tuple[str, dict]:
+        maker = self.maker
+        return v.compare(
+            self.engine.statistics(), self.engine.health(),
+            maker.statistics() if maker is not None else None,
+            maker.health() if maker is not None else None,
+        )
 
     def _latency(self) -> dict:
         return {
