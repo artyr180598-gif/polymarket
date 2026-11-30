@@ -21,6 +21,7 @@ STATUS = {
 }
 COMPONENT_ICON = {"ok": "🟢", "waiting": "🟡", "warning": "🟠", "error": "🔴", "idle": "⚪"}
 COMPONENT_NAME = {
+    "bot": "Бот",
     "data_api": "Лента сделок кошелька",
     "activity": "Лента MERGE/REDEEM",
     "order_book": "Стакан цен (CLOB)",
@@ -209,7 +210,39 @@ def main_menu(health: dict, stats: dict) -> tuple[str, dict]:
     return "\n".join(lines), keyboard
 
 
+def maker_portfolio(stats: dict, capital: dict) -> tuple[str, dict]:
+    estimate = not stats.get("valuation_complete")
+    dd = stats.get("drawdown") or {}
+    lines = [
+        "📊 <b>Мой портфель</b>",
+        "",
+        f"Общий капитал: <b>{usd(stats.get('equity'))}</b>" + (" ≈" if estimate else ""),
+        f"Стартовый капитал: {usd(stats.get('initial'))}",
+        "",
+        f"💵 Свободные деньги: {usd(capital.get('cash'))}",
+        f"🔒 Стоит в заявках: {usd(capital.get('locked_in_orders'))}"
+        "  (деньги под выставленные заявки, вернутся при отмене)",
+        f"📦 В купленных акциях: {usd(capital.get('positions_value'))}"
+        f" ({capital.get('positions_count', 0)} шт., куплено за {usd(capital.get('positions_cost'))})",
+        f"✅ Можно ещё поставить в заявки: {usd(capital.get('available_for_new'))}"
+        f" (лимит всех позиций {usd(capital.get('total_cap'))}, на рынок {usd(capital.get('window_cap'))})",
+        "",
+        f"Сегодня: {usd(stats.get('day_pnl'), sign=True)}" + (" ≈" if estimate else ""),
+        f"Общий итог: {usd(stats.get('total_pnl'), sign=True)} ({pct(stats.get('return_pct'))})",
+        f"  • зафиксировано (слияния и итоги рынков): {usd(stats.get('realized'), sign=True)}",
+        f"  • ещё не зафиксировано (оценка открытых акций): {usd(stats.get('unrealized'), sign=True)}",
+        f"Просадка: сейчас {pct(-(dd.get('current_pct') or 0))}, максимум {pct(-(dd.get('max_pct') or 0))}",
+        "",
+        "Капитал = свободные деньги + заявки + оценка купленных акций по текущей цене покупателя.",
+    ]
+    if estimate:
+        lines.append("≈ Для части акций нет свежей цены (рынок закрылся и ждёт итога) — оценка по последней цене.")
+    return "\n".join(lines), kb([btn("📈 Позиции", "pos:0"), btn("💰 Статистика", "st")], [btn("🔄 Обновить", "pf")], BACK)
+
+
 def portfolio(stats: dict, capital: dict) -> tuple[str, dict]:
+    if capital.get("maker"):
+        return maker_portfolio(stats, capital)
     estimate = not stats.get("valuation_complete")
     dd = stats.get("drawdown") or {}
     lines = [
