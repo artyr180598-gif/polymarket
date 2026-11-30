@@ -4254,6 +4254,36 @@ class TradingEngine:
         if persist:
             self._persist()
 
+    async def _tape_page(self, params: dict, condition_id: str) -> Any | None:
+        """One market-tape page with a short retry.
+
+        The public Data API answers HTTP 5xx/429 now and then and succeeds a
+        moment later. One quiet retry; only a failure that persists is an
+        error (a missed poll is caught up on the next one, nothing is lost).
+        """
+        last = ""
+        for attempt in range(2):
+            try:
+                async with self._session.get(
+                    "https://data-api.polymarket.com/v2/trades", params=params,
+                ) as response:
+                    if response.status == 200:
+                        return await response.json(content_type=None)
+                    last = f"HTTP {response.status}"
+                    retryable = response.status == 429 or response.status >= 500
+            except Exception as exc:  # noqa: BLE001
+                last = str(exc) or type(exc).__name__
+                retryable = True
+            if attempt == 0 and retryable:
+                await asyncio.sleep(0.4)
+                continue
+            break
+        self._note_once(
+            f"tape-error:{condition_id[:10]}", "ERROR",
+            f"Лента сделок рынка не ответила после повтора ({last}) {condition_id[:10]}", 60,
+        )
+        return None
+
     async def _fetch_trade_pages(
         self,
         condition_id: str,
@@ -4271,19 +4301,8 @@ class TradingEngine:
             params = _trade_query(
                 condition_id, cursor, int(time.time() * 1000), taker_only=taker_only,
             )
-            try:
-                async with self._session.get(
-                    "https://data-api.polymarket.com/v2/trades", params=params,
-                ) as response:
-                    if response.status != 200:
-                        self._note(
-                            "ERROR",
-                            f"Лента сделок HTTP {response.status} taker_only={params.get('taker_only')} {condition_id[:10]}",
-                        )
-                        return None
-                    payload = await response.json(content_type=None)
-            except Exception as exc:  # noqa: BLE001
-                self._note("ERROR", f"Лента сделок: {exc}")
+            payload = await self._tape_page(params, condition_id)
+            if payload is None:
                 return None
             self._last_tape_ok = time.time()
             rows = payload.get("data") if isinstance(payload, dict) else payload
@@ -4824,7 +4843,7 @@ class TradingEngine:
             used_pct = 100.0 * usage.used / usage.total if usage.total else 0.0
             free_mb = usage.free / 1e6
             add("disk", "error" if used_pct >= 95 else ("warning" if used_pct >= 80 else "ok"),
-                f"место на диске: занято {used_pct:.0f}%, свободно {free_mb:,.0f} МБ".replace(",", " "))
+                f"место на диске: занято {used_pct:.0f}%, свободно " + f"{free_mb:,.0f}".replace(",", " ") + " МБ")
         except OSError:
             pass
         recent_errors = sum(1 for ts in self._error_times if now - ts <= 900)
