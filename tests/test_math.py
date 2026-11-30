@@ -1076,26 +1076,15 @@ class PersistenceAndTelegramTests(unittest.TestCase):
         self.assertEqual(pnl, Decimal("0"))
         self.assertEqual(engine.portfolio.cash, cash)
 
-    def test_telegram_pnl_survives_a_missing_key(self) -> None:
-        from bot.telegram_ctl import TelegramController
+    def test_telegram_screens_survive_missing_keys(self) -> None:
+        from bot import tg_views as v
 
-        class Fake:
-            class cfg:
-                telegram_bot_token = ""
-                telegram_chat_id = ""
-
-            def snapshot(self):
-                return {}
-
-            def set_notifier(self, fn):
-                return None
-
-        ctl = TelegramController(Fake())
-        text = ctl._pnl()
-        self.assertIn("Прибыль", text)
-        self.assertIn("Ребейт мейкера", text)
-        ctl._status()
-        ctl._strategy()
+        text, keyboard = v.portfolio({}, {})
+        self.assertIn("Мой портфель", text)
+        self.assertTrue(keyboard["inline_keyboard"])
+        for text, _ in (v.statistics({}), v.health({}, {}, {}), v.bot_status({}, {}),
+                        v.positions([], 0), v.history([], 0, "all", "d", 0, 8)):
+            self.assertTrue(text)
 
 
 if __name__ == "__main__":

@@ -280,9 +280,9 @@ class CopyFlowTests(unittest.TestCase):
         self.assertEqual(len(report["copies"]), 1)
         self.assertEqual(len(report["windows"]), 1)
 
-        text = TelegramController(engine)._status()
-        self.assertIn("Копия кошелька", text)
-        self.assertIn("Скопировано: 1", text)
+        text, _ = asyncio.run(TelegramController(engine).handle("bot", callback=True))
+        self.assertIn("Работа бота", text)
+        self.assertIn("исполнено 1", text)
 
     def test_the_emergency_stop_never_merges_on_its_own(self) -> None:
         session = FakeSession()

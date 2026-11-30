@@ -941,6 +941,48 @@ class Ledger:
             rows = self.conn.execute(sql, args).fetchall()
         return [dict(r) for r in rows]
 
+    def copies_filtered(self, mode: str, *, kind: str = "all", since: float | None = None,
+                        limit: int = 10, offset: int = 0) -> tuple[list[dict], int]:
+        """Newest-first copy rows for the history screen, plus the total count.
+
+        kind: all | exec | part | skip | err
+        """
+        where = " WHERE mode = ?"
+        args: list[Any] = [mode]
+        if self.scope_wallet:
+            where += " AND wallet = ?"
+            args.append(self.scope_wallet)
+        if since is not None:
+            where += " AND ts >= ?"
+            args.append(float(since))
+        if kind == "exec":
+            where += " AND status = 'FILLED'"
+        elif kind == "part":
+            where += " AND status = 'PARTIAL'"
+        elif kind == "skip":
+            where += " AND status = 'SKIPPED' AND reason NOT LIKE 'error:%'"
+        elif kind == "err":
+            where += " AND status = 'SKIPPED' AND reason LIKE 'error:%'"
+        with self._lock:
+            total = int(self.conn.execute(f"SELECT COUNT(*) FROM copies{where}", args).fetchone()[0])
+            rows = self.conn.execute(
+                f"SELECT * FROM copies{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*args, int(limit), int(offset)],
+            ).fetchall()
+        return [dict(r) for r in rows], total
+
+    def wallet_copy_counts(self, mode: str) -> dict[str, dict[str, int]]:
+        """Per source wallet: copied rows by status (statistics per wallet)."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT wallet, status, COUNT(*) FROM copies WHERE mode = ? GROUP BY wallet, status",
+                (mode,),
+            ).fetchall()
+        out: dict[str, dict[str, int]] = {}
+        for wallet, status, count in rows:
+            out.setdefault(str(wallet), {})[str(status)] = int(count)
+        return out
+
     def fills(self, mode: str, since: float | None = None, limit: int | None = None) -> list[dict]:
         """Every fill, oldest first. ``limit`` None means the whole table."""
         sql = "SELECT * FROM fills WHERE mode = ?"

@@ -166,7 +166,8 @@ class BotConfig:
     copy_agg_price_band: float = 0.03
     # Telegram message for every copied fill (False = only important events).
     notify_fills: bool = True
-    enabled_assets: list[str] = field(default_factory=lambda: list(ASSETS))
+    # Fail closed: new entries are BTC-only unless explicitly widened.
+    enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
     auto_start: bool = False
 

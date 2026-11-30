@@ -1,58 +1,43 @@
-"""Telegram menus. One screen per button, Russian, no trading jargon without a translation."""
+"""Telegram control: transport, routing and confirmation flows.
+
+Screens live in ``tg_views`` (pure functions). This module only moves
+messages, keeps the small conversation state (what input we are waiting
+for) and makes sure nothing important changes without a confirmation:
+switching the copied wallet, the size mode, numeric settings and virtual
+capital all require an explicit ✅ press.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from decimal import Decimal
+import re
+import secrets
+import time
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import aiohttp
 
+from . import tg_views as v
+from .config import ASSETS
+from .copy_wallet import is_valid_wallet_address
 from .engine import TradingEngine
 
 log = logging.getLogger("polybot.telegram")
 
+HISTORY_PAGE = 8
+PERIOD_SECONDS = {"d": 86400, "w": 7 * 86400, "a": None}
+_TAG = re.compile(r"<[^>]+>")
 
-def _kb_main() -> dict:
-    return {"inline_keyboard": [
-        [{"text": "Обзор", "callback_data": "status"}, {"text": "Прибыль", "callback_data": "pnl"}],
-        [{"text": "Позиции", "callback_data": "positions"}, {"text": "Сделки", "callback_data": "fills"}],
-        [{"text": "Рынки", "callback_data": "markets"}, {"text": "Стратегия", "callback_data": "strategy"}],
-        [{"text": "Кошельки", "callback_data": "wallets"}],
-        [{"text": "ADAPTIVE", "callback_data": "mode_adaptive"}, {"text": "EXACT 1:1", "callback_data": "mode_exact"}],
-        [{"text": "Старт", "callback_data": "resume"}, {"text": "Пауза", "callback_data": "pause"}, {"text": "Стоп", "callback_data": "kill"}],
-        [{"text": "Ошибки", "callback_data": "errors"}, {"text": "Помощь", "callback_data": "help"}],
-    ]}
-
-
-def _kb_wallets(profiles: list[dict], active: str) -> dict:
-    rows = []
-    for profile in profiles[:20]:
-        address = str(profile.get("address") or "").lower()
-        short = address[:8] + "…" + address[-6:]
-        prefix = "✓ " if address == active.lower() else ""
-        mode = str(profile.get("size_mode") or "adaptive").upper()
-        rows.append([{"text": f"{prefix}{short} · {mode}", "callback_data": "wallet:" + address}])
-    rows.append([{"text": "➕ Добавить кошелёк", "callback_data": "wallet_add"}])
-    rows.append([{"text": "Назад", "callback_data": "status"}])
-    return {"inline_keyboard": rows}
-
-
-def _kb_kill() -> dict:
-    return {"inline_keyboard": [[
-        {"text": "Да, снять заявки", "callback_data": "kill_confirm"},
-        {"text": "Отмена", "callback_data": "status"},
-    ]]}
-
-
-def _money(value: Any) -> str:
-    try:
-        num = Decimal(str(value))
-    except Exception:  # noqa: BLE001
-        return "—"
-    sign = "+" if num > 0 else ""
-    return f"{sign}{num:.2f}"
+# Callback ids sent by keyboards of the previous bot version. Old messages
+# stay in the chat, so their buttons must still lead somewhere sensible.
+LEGACY = {
+    "status": "bot", "pnl": "pf", "positions": "pos:0", "fills": "h:all:d:0",
+    "markets": "st", "strategy": "set", "errors": "hl", "wallets": "w",
+    "wallet_add": "wadd", "kill": "pause", "kill_confirm": "pause",
+    "mode_adaptive": "smy:adaptive", "mode_exact": "smy:exact",
+}
 
 
 class TelegramController:
@@ -67,21 +52,32 @@ class TelegramController:
         self._session: aiohttp.ClientSession | None = None
         self._out: asyncio.Queue = asyncio.Queue()
         self._send_task: asyncio.Task | None = None
-        self._awaiting_wallet = False
+        # What the next plain text message means: {"kind": ..., "key": ..., "at": ts}
+        self._awaiting: dict[str, Any] | None = None
+        # Confirmation tokens: token -> {"action": ..., "value": ..., "expires": ts}
+        self._pending: dict[str, dict[str, Any]] = {}
+
+    # Backwards-compatible flag used by older tests/tools.
+    @property
+    def _awaiting_wallet(self) -> bool:
+        return bool(self._awaiting and self._awaiting.get("kind", "").startswith("wallet"))
 
     @property
     def _base(self) -> str:
         return f"https://api.telegram.org/bot{self.token}"
 
+    # ---- lifecycle and transport ----------------------------------------
+
     async def start(self) -> None:
         if not self.enabled:
             return
         self._running = True
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40))
+        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40), trust_env=True)
         self.engine.set_notifier(self.notify)
         self._send_task = asyncio.create_task(self._sender(), name="telegram_send")
         self._task = asyncio.create_task(self._poll(), name="telegram")
-        await self.send("Бот запущен. Управление кнопками ниже.", keyboard=_kb_main())
+        text, keyboard = self._main()
+        await self.send("Бот запущен.\n\n" + text, keyboard=keyboard)
 
     async def stop(self) -> None:
         self._running = False
@@ -99,345 +95,97 @@ class TelegramController:
             await self._session.close()
             self._session = None
 
-    async def send(self, text: str, keyboard: dict | None = None) -> None:
+    async def send(self, text: str, keyboard: dict | None = None, *, edit_id: int | None = None,
+                   html: bool = True) -> None:
         if not self.enabled:
             return
-        await self._out.put(((text or "")[:4000], keyboard))
+        await self._out.put(((text or "")[:4000], keyboard, edit_id, html))
+
+    async def notify(self, text: str) -> None:
+        # Engine notes are plain text (no keyboard: that was the 429 spam).
+        await self.send(text, keyboard=None, html=False)
+
+    async def _post(self, method: str, payload: dict) -> tuple[int, str, dict]:
+        assert self._session is not None
+        async with self._session.post(f"{self._base}/{method}", json=payload) as response:
+            body = await response.text()
+            return response.status, body, dict(response.headers)
+
+    async def _deliver(self, text: str, keyboard: dict | None, edit_id: int | None, html: bool) -> None:
+        payload: dict[str, Any] = {"chat_id": self.chat_id, "text": text, "disable_web_page_preview": True}
+        if html:
+            payload["parse_mode"] = "HTML"
+        if keyboard:
+            payload["reply_markup"] = keyboard
+        method = "sendMessage"
+        if edit_id:
+            method = "editMessageText"
+            payload["message_id"] = edit_id
+        delay = 1.2
+        for attempt in range(4):
+            if not self._session:
+                return
+            try:
+                status, body, headers = await self._post(method, payload)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("telegram send: %s", exc)
+                await asyncio.sleep(delay)
+                delay *= 2
+                continue
+            if status == 200:
+                return
+            if status == 429:
+                try:
+                    wait = float(headers.get("Retry-After") or 5)
+                except ValueError:
+                    wait = 5.0
+                await asyncio.sleep(wait)
+                continue
+            if status == 400:
+                if "message is not modified" in body:
+                    return
+                if method == "editMessageText":
+                    # Message too old or deleted: send a fresh one instead.
+                    method = "sendMessage"
+                    payload.pop("message_id", None)
+                    continue
+                if "parse" in body.lower() and payload.get("parse_mode"):
+                    payload.pop("parse_mode", None)
+                    payload["text"] = _TAG.sub("", text)
+                    continue
+            if status in (500, 502, 503, 504) and attempt < 3:
+                await asyncio.sleep(delay)
+                delay *= 2
+                continue
+            log.warning("telegram %s %s", status, body[:180])
+            return
 
     async def _sender(self) -> None:
-        """One message at a time. 429 and 502 back off instead of crashing."""
+        """One message at a time; 429/5xx back off instead of crashing."""
         while self._running:
             try:
-                text, keyboard = await asyncio.wait_for(self._out.get(), timeout=1.0)
+                text, keyboard, edit_id, html = await asyncio.wait_for(self._out.get(), timeout=1.0)
             except asyncio.TimeoutError:
                 continue
             except asyncio.CancelledError:
                 break
-            delay = 1.2
-            for attempt in range(4):
-                if not self._session:
-                    break
-                payload: dict[str, Any] = {
-                    "chat_id": self.chat_id,
-                    "text": text,
-                    "disable_web_page_preview": True,
-                }
-                if keyboard:
-                    payload["reply_markup"] = keyboard
-                try:
-                    async with self._session.post(f"{self._base}/sendMessage", json=payload) as response:
-                        if response.status == 200:
-                            break
-                        body = await response.text()
-                        if response.status == 429:
-                            wait = 5.0
-                            try:
-                                wait = float(response.headers.get("Retry-After") or 5)
-                            except ValueError:
-                                wait = 5.0
-                            log.warning("telegram 429, sleep %.1fs", wait)
-                            await asyncio.sleep(wait)
-                            continue
-                        if response.status in (500, 502, 503, 504) and attempt < 3:
-                            log.warning("telegram %s, retry", response.status)
-                            await asyncio.sleep(delay)
-                            delay *= 2
-                            continue
-                        log.warning("telegram %s %s", response.status, body[:180])
-                        break
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("telegram send: %s", exc)
-                    await asyncio.sleep(delay)
-                    delay *= 2
-            await asyncio.sleep(0.4)
-
-    async def notify(self, text: str) -> None:
-        # No keyboard on every fill: that was the 429 spam.
-        await self.send(text, keyboard=None)
+            await self._deliver(text, keyboard, edit_id, html)
+            await asyncio.sleep(0.35)
 
     async def _answer(self, callback_id: str) -> None:
         if not self._session or not callback_id:
             return
         try:
-            await self._session.post(
-                f"{self._base}/answerCallbackQuery",
-                json={"callback_query_id": callback_id},
-            )
+            await self._post("answerCallbackQuery", {"callback_query_id": callback_id})
         except Exception:  # noqa: BLE001
             pass
-
-    def _status(self) -> str:
-        snap = self.engine.snapshot() or {}
-        state = "пауза" if snap.get("paused") else ("стоп риска" if snap.get("halt_reason") else "торгует")
-        lines = [
-            f"Состояние: {state}",
-            f"Режим: {snap.get('mode', '')}",
-            f"Стратегия: {snap.get('strategy_title', '')}",
-            "",
-            f"Капитал: ${_money(snap.get('equity')).lstrip('+')}",
-            f"Свободно: ${_money(snap.get('cash')).lstrip('+')}",
-            f"В заявках: ${_money(snap.get('reserved')).lstrip('+')}",
-            f"Сегодня: ${_money(snap.get('day_pnl'))}",
-            f"7 дней: ${_money(snap.get('pnl_7d'))}",
-            f"За всё время: ${_money(snap.get('pnl_all'))}",
-            f"Ребейт мейкера: ${_money(snap.get('maker_rebates'))}",
-            f"Ребейт тейкера: ${_money(snap.get('taker_rebates'))}",
-            f"Награды ликвидности: ${_money(snap.get('liquidity_rewards'))}",
-        ]
-        copy = snap.get("copy") or {}
-        if copy:
-            counters = copy.get("counters") or {}
-            lines += [
-                "",
-                f"Копия кошелька: {str(copy.get('target_wallet') or '')[:10]}…",
-                f"Размер: {str(copy.get('size_mode') or '').upper()} · опрос {copy.get('poll_s')} с",
-                f"Скопировано: {counters.get('filled', 0)}"
-                f" · частично {counters.get('partial', 0)}"
-                f" · пропущено {counters.get('skipped', 0)}",
-                f"В очереди: {copy.get('pending', 0)}"
-                f" · задержка {copy.get('last_lag_s', 0)} с",
-            ]
-        if snap.get("halt_reason"):
-            lines.append(f"Причина стопа: {snap.get('halt_reason')}")
-        windows = snap.get("windows") or []
-        lines.append(f"Окон в работе: {len(windows)}")
-        return "\n".join(lines)
-
-    def _pnl(self) -> str:
-        snap = self.engine.snapshot() or {}
-        stats = snap.get("stats") or {}
-        edge = snap.get("edge") or {}
-        coverage = snap.get("mark_coverage") or {}
-        capital_title = "Капитал сейчас" if not coverage.get("entry_fallback") else "Капитал (неполная оценка)"
-        lines = [
-            "Прибыль и убыток",
-            f"Старт: ${_money(snap.get('initial')).lstrip('+')}",
-            f"{capital_title}: ${_money(snap.get('equity')).lstrip('+')}",
-            f"Реализовано (сделки): ${_money(snap.get('realized'))}",
-            f"Нереализовано (бид/кэш; без цены — по входу): ${_money(snap.get('unrealized'))}",
-            f"Сегодня (UTC): ${_money(snap.get('day_pnl'))}",
-            f"7 дней: ${_money(snap.get('pnl_7d'))}",
-            f"За всё время: ${_money(snap.get('pnl_all'))}",
-            f"Комиссия тейкера: ${_money(snap.get('fees_paid')).lstrip('+')}",
-            f"Ребейт мейкера: ${_money(snap.get('maker_rebates'))}",
-            f"Ребейт тейкера: ${_money(snap.get('taker_rebates'))}",
-            f"Награды ликвидности: ${_money(snap.get('liquidity_rewards'))}",
-            f"Газ: ${_money(snap.get('gas_paid')).lstrip('+')}",
-            "",
-            "Отдача на оборот (наши закрытые окна / оборот)",
-        ]
-        for key, title in (("d7", "7 дней"), ("d14", "14 дней"), ("d30", "30 дней")):
-            row = edge.get(key) or {}
-            roi = row.get("roi_pct")
-            lines.append(f"· {title}: {('—' if roi is None else str(roi) + '%')} на ${row.get('notional', 0)}")
-        lines += [
-            "",
-            f"Закрытых окон: {stats.get('markets', 0)}",
-            f"Плюс: {stats.get('wins', 0)} · минус: {stats.get('losses', 0)}",
-            f"Доля плюсовых: {stats.get('win_rate_pct', 0)}%",
-            f"MERGE (справочно; часть уже входит в закрытые окна): {stats.get('merges', 0)} на ${_money(stats.get('merge_pnl', 0))}",
-        ]
-        if coverage.get("positions"):
-            lines.append(
-                "Оценка позиций: "
-                f"свежий бид {coverage.get('fresh', 0)} · "
-                f"сохранённый бид {coverage.get('cached', 0)} · "
-                f"по цене входа {coverage.get('entry_fallback', 0)}"
-            )
-            if coverage.get("entry_fallback", 0):
-                lines.append("ВНИМАНИЕ: для части позиций нет бида; капитал по ним оценён по цене входа.")
-        lines.append("Доходность на оборот — PnL закрытых окон / оборот, не доходность всего капитала.")
-        return "\n".join(lines)
-
-    def _positions(self) -> str:
-        snap = self.engine.snapshot()
-        rows = snap.get("positions") or []
-        if not rows:
-            return "Открытых позиций нет."
-        lines = [f"Открытые позиции (показаны {min(12, len(rows))} из {len(rows)}; оценка по биду/кэшу)"]
-        for row in rows[:12]:
-            lines.append(
-                f"{row['asset']} {row['timeframe']} {row['outcome']}: "
-                f"{row['shares']} шт, вход {row['avg_price']}, сейчас {row['mark']}, "
-                f"результат {_money(row['unrealized'])}"
-            )
-        return "\n".join(lines)
-
-    def _fills(self) -> str:
-        snap = self.engine.snapshot()
-        fills = snap.get("fills") or []
-        if not fills:
-            return "Сделок пока нет."
-        lines = ["Последние сделки"]
-        for fill in fills[:10]:
-            lines.append(
-                f"{fill.get('outcome')} {fill.get('asset')} {fill.get('shares')} @ {fill.get('price')} "
-                f"комиссия {fill.get('fee')}"
-            )
-        return "\n".join(lines)
-
-    def _markets(self) -> str:
-        snap = self.engine.snapshot()
-        rows = snap.get("breakdown") or []
-        if not rows:
-            return "По рынкам ещё нет закрытых окон."
-        lines = ["Результат по рынкам"]
-        for row in rows:
-            lines.append(f"{row['bucket']}: окон {row['markets']}, плюс {row['wins']}, итог ${row['pnl']}")
-        return "\n".join(lines)
-
-    def _strategy(self) -> str:
-        snap = self.engine.snapshot()
-        limits = snap.get("limits") or {}
-        lines = [snap.get("strategy_title") or "Стратегия"]
-        lines.extend(snap.get("strategy_lines") or [])
-        lines.extend([
-            "",
-            f"Размер заявки: ${limits.get('order_clip_usd')}",
-            f"Лимит на окно: ${limits.get('max_window_risk_usd')}",
-            f"Лимит на все окна: ${limits.get('max_total_exposure_usd')}",
-            f"Стоп за день: −${limits.get('max_daily_loss_usd')}",
-            f"Комиссии сейчас: {self.engine.snapshot().get('fee_regime')}",
-        ])
-        return "\n".join(lines)
-
-    def _errors(self) -> str:
-        rows = self.engine.snapshot().get("errors") or []
-        if not rows:
-            return "Ошибок нет."
-        return "Последние ошибки\n" + "\n".join(rows[-8:])
-
-    def _help(self) -> str:
-        return "\n".join([
-            "Кнопки",
-            "Обзор — капитал и состояние",
-            "Прибыль — сегодня, 7 дней, всё время, доля плюсовых окон",
-            "Позиции — что куплено и текущая оценка",
-            "Сделки — последние исполнения",
-            "Рынки — итог по активу и длине окна",
-            "Стратегия — правила и лимиты",
-            "Кошельки — добавить адрес, переключиться и вернуться к истории каждого кошелька",
-            "ADAPTIVE — размер рассчитывается по нашему капиталу и полному балансу кошелька (позиции + свободный pUSD); 30% оставляется в резерве. Если RPC не даёт свежий баланс, новые копии приостанавливаются.",
-            "EXACT — строгое копирование количества акций 1:1; если не хватает средств, сделка пропускается",
-            "Пауза — не ставить новые заявки",
-            "Стоп — снять заявки и слить пары в доллары",
-            "",
-            "Команды: /status /pnl /positions /fills /wallets /addwallet 0x… /pause /resume /kill",
-        ])
-
-    async def _handle(self, action: str) -> tuple[str, dict]:
-        key = (action or "").strip()
-        lowered = key.lower()
-        if self._awaiting_wallet and not lowered.startswith("/"):
-            self._awaiting_wallet = False
-            try:
-                result = await self.engine.switch_copy_wallet(key)
-                active = self.engine.cfg.copy_wallet
-                return (
-                    ("Кошелёк уже активен: " if not result.get("changed") else "Кошелёк переключён: ")
-                    + active + "\nИстория и PAPER-баланс этого кошелька отдельные."
-                    + ("" if self.engine._copy_positions_ready else "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."),
-                    _kb_main(),
-                )
-            except Exception as exc:
-                return f"Не удалось подключить кошелёк: {exc}", _kb_main()
-        key = lowered
-        if key.startswith("/addwallet "):
-            address = key.split(None, 1)[1].strip()
-            try:
-                result = await self.engine.switch_copy_wallet(address)
-                reply = "Кошелёк активен: " + self.engine.cfg.copy_wallet + "\nДля него используется отдельная история PAPER."
-                if not self.engine._copy_positions_ready:
-                    reply += "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."
-                return reply, _kb_main()
-            except Exception as exc:
-                return f"Не удалось подключить кошелёк: {exc}", _kb_main()
-        if key in ("/start", "start", "help", "/help"):
-            return self._help(), _kb_main()
-        if key in ("status", "/status"):
-            return self._status(), _kb_main()
-        if key in ("pnl", "/pnl"):
-            return self._pnl(), _kb_main()
-        if key in ("positions", "/positions"):
-            return self._positions(), _kb_main()
-        if key in ("fills", "/fills", "markets"):
-            return (self._markets() if key == "markets" else self._fills()), _kb_main()
-        if key == "strategy":
-            return self._strategy(), _kb_main()
-        if key == "errors":
-            return self._errors(), _kb_main()
-        if key in ("wallets", "/wallets"):
-            profiles = self.engine.list_copy_wallets()
-            active = self.engine.cfg.copy_wallet.lower()
-            lines = ["Подключённые кошельки", "Активный: " + active, ""]
-            shared = (profiles[0].get("history") or {}) if profiles else {}
-            if shared:
-                account_line = (
-                    "Общий PAPER-счёт: старт " + _money(shared.get("initial"))
-                    + " · свободно " + _money(shared.get("cash"))
-                    + " · реализ. PnL " + _money(shared.get("realized"))
-                )
-                if shared.get("total_pnl") is not None:
-                    account_line += " · общий PnL " + _money(shared.get("total_pnl"))
-                lines.append(account_line)
-                lines.append(
-                    "Баланс и позиции общие; исполнения ниже относятся к каждому источнику отдельно."
-                )
-                lines.append("")
-            for profile in profiles:
-                address = str(profile.get("address") or "")
-                marker = "● " if address.lower() == active else "○ "
-                history = profile.get("history") or {}
-                lines.append(
-                    marker + address
-                    + " · " + str(profile.get("size_mode", "adaptive")).upper()
-                    + " · исполнений " + str(history.get("fills", 0))
-                )
-            lines.append("\nВыбери кошелёк ниже или добавь новый адрес.")
-            return "\n".join(lines), _kb_wallets(profiles, active)
-        if key == "wallet_add":
-            self._awaiting_wallet = True
-            return "Отправь публичный адрес Polymarket-кошелька (0x + 40 символов). Приватный ключ или seed-фразу НЕ отправляй.", _kb_main()
-        if key.startswith("wallet:"):
-            address = key.split(":", 1)[1]
-            try:
-                result = await self.engine.switch_copy_wallet(address)
-                reply = "Активный кошелёк: " + self.engine.cfg.copy_wallet + "\nИстория копирования и атрибуция отдельные; PAPER-баланс и позиции общие для всех кошельков."
-                if not self.engine._copy_positions_ready:
-                    reply += "\nБОТ НА ПАУЗЕ: не удалось безопасно импортировать открытые позиции; проверь ошибки и повтори запуск."
-                return reply, _kb_main()
-            except Exception as exc:
-                return f"Не удалось переключить кошелёк: {exc}", _kb_main()
-        if key in ("mode_adaptive", "/mode_adaptive"):
-            open_positions = self.engine.set_copy_size_mode("adaptive")
-            reply = "Включён ADAPTIVE: размер рассчитывается пропорционально капиталу; 30% капитала защищены резервом."
-            if open_positions:
-                reply += "\nВнимание: уже открытые позиции сохраняют прежний размер; при переключении режима последующие SELL могут не совпасть с объёмом старого входа."
-            return reply, _kb_main()
-        if key in ("mode_exact", "/mode_exact"):
-            open_positions = self.engine.set_copy_size_mode("exact")
-            reply = "Включён EXACT: копируется исходное количество акций 1:1. Если не хватает денег, ликвидности или инвентаря — сделка пропускается."
-            if open_positions:
-                reply += "\nВнимание: уже открытые позиции сохраняют прежний размер; SELL может быть пропущен, если точное количество акций не совпадает с имеющимся PAPER-инвентарём."
-            return reply, _kb_main()
-        if key in ("resume", "/resume"):
-            self.engine.resume()
-            return "Торговля включена.", _kb_main()
-        if key in ("pause", "/pause"):
-            self.engine.pause()
-            return "Пауза. Уже открытое остаётся.", _kb_main()
-        if key in ("kill", "/kill"):
-            return "Снять заявки и слить пары?", _kb_kill()
-        if key == "kill_confirm":
-            result = await self.engine.emergency_kill()
-            return f"Стоп. Результат merge: ${result.get('merged_pnl', 0):.2f}", _kb_main()
-        return self._status(), _kb_main()
 
     async def _poll(self) -> None:
         assert self._session
         while self._running:
             try:
-                params = {"offset": self._offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]}
+                params = {"offset": self._offset, "timeout": 25,
+                          "allowed_updates": '["message","callback_query"]'}
                 async with self._session.get(f"{self._base}/getUpdates", params=params) as response:
                     if response.status != 200:
                         await asyncio.sleep(3)
@@ -445,24 +193,303 @@ class TelegramController:
                     data = await response.json(content_type=None)
                 for update in data.get("result", []):
                     self._offset = max(self._offset, update["update_id"] + 1)
-                    if "message" in update:
-                        message = update["message"]
-                        if str((message.get("chat") or {}).get("id", "")).strip() != self.chat_id:
-                            continue
-                        text = (message.get("text") or "").strip()
-                        if text:
-                            reply, keyboard = await self._handle(text)
-                            await self.send(reply, keyboard=keyboard)
-                    elif "callback_query" in update:
-                        query = update["callback_query"]
-                        chat_id = str(((query.get("message") or {}).get("chat") or {}).get("id", "")).strip()
-                        await self._answer(query.get("id", ""))
-                        if chat_id != self.chat_id:
-                            continue
-                        reply, keyboard = await self._handle(query.get("data") or "status")
-                        await self.send(reply, keyboard=keyboard)
+                    await self._dispatch(update)
             except asyncio.CancelledError:
                 break
             except Exception as exc:  # noqa: BLE001
                 log.warning("poll: %s", exc)
                 await asyncio.sleep(4)
+
+    async def _dispatch(self, update: dict) -> None:
+        if "message" in update:
+            message = update["message"]
+            if str((message.get("chat") or {}).get("id", "")).strip() != self.chat_id:
+                return
+            text = (message.get("text") or "").strip()
+            if text:
+                reply, keyboard = await self.handle(text)
+                await self.send(reply, keyboard=keyboard)
+        elif "callback_query" in update:
+            query = update["callback_query"]
+            message = query.get("message") or {}
+            chat_id = str((message.get("chat") or {}).get("id", "")).strip()
+            await self._answer(query.get("id", ""))
+            if chat_id != self.chat_id:
+                return
+            reply, keyboard = await self.handle(query.get("data") or "m", callback=True)
+            await self.send(reply, keyboard=keyboard, edit_id=message.get("message_id"))
+
+    # ---- routing -------------------------------------------------------------
+
+    async def _handle(self, action: str) -> tuple[str, dict]:
+        """Compatibility entry point (tests, old callers)."""
+        return await self.handle(action, callback=not str(action).startswith(("/", "0x")))
+
+    async def handle(self, action: str, *, callback: bool = False) -> tuple[str, dict]:
+        raw = (action or "").strip()
+        try:
+            if callback:
+                return await self._callback(LEGACY.get(raw, raw))
+            return await self._text(raw)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("telegram handler failed for %r", raw[:40])
+            return f"⚠️ Не удалось выполнить действие: {v.esc(exc)}", v.kb(v.BACK)
+
+    async def _text(self, text: str) -> tuple[str, dict]:
+        lowered = text.lower()
+        if lowered.startswith("/"):
+            self._awaiting = None
+            command, _, arg = lowered.partition(" ")
+            if command == "/addwallet":
+                return await self._probe(arg.strip(), offer_switch=True)
+            mapped = {
+                "/start": "m", "/menu": "m", "/status": "bot", "/portfolio": "pf", "/pnl": "pf",
+                "/positions": "pos:0", "/history": "h:all:d:0", "/fills": "h:all:d:0",
+                "/stats": "st", "/wallet": "w", "/wallets": "w", "/settings": "set",
+                "/health": "hl", "/help": "help", "/pause": "pause", "/resume": "resume",
+            }.get(command)
+            if mapped:
+                return await self._callback(mapped)
+            return v.help_menu()
+        awaiting = self._awaiting
+        if awaiting and time.time() - float(awaiting.get("at", 0)) > 300:
+            self._awaiting = awaiting = None
+        if awaiting is None:
+            if is_valid_wallet_address(text):
+                # A pasted address alone never switches anything: check and ask.
+                return await self._probe(text, offer_switch=True)
+            return self._main()
+        self._awaiting = None
+        kind = awaiting.get("kind")
+        if kind in ("wallet_switch", "wallet_check"):
+            return await self._probe(text, offer_switch=kind == "wallet_switch")
+        if kind == "setting":
+            return self._confirm_setting(awaiting["key"], text)
+        return self._main()
+
+    async def _callback(self, data: str) -> tuple[str, dict]:
+        if not data.startswith("ok:"):
+            self._awaiting = None
+        head, _, rest = data.partition(":")
+        engine = self.engine
+        if head == "m":
+            return self._main()
+        if head == "pf":
+            return v.portfolio(engine.statistics(), engine.capital_view())
+        if head == "bot":
+            return v.bot_status(engine.health(), self._bot_info())
+        if head == "pos":
+            return v.positions(engine.positions_view(), _int(rest))
+        if head == "pd":
+            rows = engine.positions_view()
+            index = _int(rest)
+            return v.position_detail(rows[index] if 0 <= index < len(rows) else None, index)
+        if head == "h":
+            kind, period, page = (rest.split(":") + ["all", "d", "0"])[:3]
+            return self._history(kind, period, _int(page))
+        if head == "st":
+            return v.statistics(engine.statistics())
+        if head == "w":
+            return v.wallet(self._wallet_info())
+        if head == "wadd":
+            self._awaiting = {"kind": "wallet_switch", "at": time.time()}
+            return ("✏️ Отправьте публичный адрес Polymarket-кошелька (0x + 40 символов).\n"
+                    "Перед переключением бот покажет проверку и попросит подтверждение.\n"
+                    "Никогда не отправляйте приватный ключ или seed-фразу.", v.kb([v.btn("Отмена", "w")]))
+        if head == "wchk":
+            self._awaiting = {"kind": "wallet_check", "at": time.time()}
+            return "🔍 Отправьте адрес, который нужно проверить. Ничего не будет переключено.", v.kb([v.btn("Отмена", "w")])
+        if head == "wsw":
+            return await self._switch_wallet(rest)
+        if head == "set":
+            return v.settings(engine.settings(), list(ASSETS))
+        if head == "sm":
+            return v.size_modes(engine.cfg.copy_size_mode)
+        if head == "smy":
+            mode = rest.strip().lower()
+            token = self._remember({"action": "size_mode", "value": mode})
+            text = (f"Переключить размер сделок на <b>{v.MODE_NAME.get(mode, v.esc(mode))}</b>?\n"
+                    "Уже открытые позиции не изменятся.")
+            return v.confirm(text, token, back="sm")
+        if head == "si":
+            return self._prompt_setting(rest)
+        if head == "tg":
+            current = bool(getattr(engine.cfg, rest, False))
+            engine.update_setting(rest, not current)
+            return v.settings(engine.settings(), list(ASSETS))
+        if head == "sa":
+            return v.assets(engine.cfg.enabled_assets, list(ASSETS))
+        if head == "sat":
+            selected = list(engine.cfg.enabled_assets)
+            asset = rest.upper()
+            if asset in selected:
+                if len(selected) == 1:
+                    text, keyboard = v.assets(selected, list(ASSETS))
+                    return "⚠️ Нужен хотя бы один актив.\n\n" + text, keyboard
+                selected.remove(asset)
+            elif asset in ASSETS:
+                selected.append(asset)
+            engine.update_setting("enabled_assets", selected)
+            return v.assets(engine.cfg.enabled_assets, list(ASSETS))
+        if head == "ok":
+            return self._apply(rest)
+        if head == "hl":
+            check = engine.verify_accounting()
+            return v.health(engine.health(), check, self._latency())
+        if head == "help":
+            return v.help_menu()
+        if head == "hp":
+            return v.help_topic(rest)
+        if head == "pause":
+            engine.pause()
+            return v.bot_status(engine.health(), self._bot_info())
+        if head == "resume":
+            engine.resume()
+            text, keyboard = v.bot_status(engine.health(), self._bot_info())
+            if engine.paused:
+                problem = engine.errors[-1].split("|", 1)[-1].strip() if engine.errors else "проверьте «Здоровье системы»"
+                text = f"⚠️ Запуск отклонён: {v.esc(problem)}\n\n" + text
+            return text, keyboard
+        return self._main()
+
+    # ---- screens with data ---------------------------------------------------
+
+    def _main(self) -> tuple[str, dict]:
+        return v.main_menu(self.engine.health(), self.engine.statistics())
+
+    def _latency(self) -> dict:
+        return {
+            name: {"p50": self.engine._latency_percentile(name, 0.50),
+                   "p95": self.engine._latency_percentile(name, 0.95)}
+            for name in ("detection", "decision", "execution", "total", "commit_ms")
+        }
+
+    def _bot_info(self) -> dict:
+        engine = self.engine
+        return {
+            "wallet": engine.cfg.copy_wallet.lower(),
+            "assets": list(engine.cfg.enabled_assets),
+            "size_mode": engine.cfg.copy_size_mode,
+            "last_event_at": engine._copy_last_seen_at or None,
+            "fates": engine.ledger.event_fates(engine.mode),
+            "latency": self._latency(),
+        }
+
+    def _history(self, kind: str, period: str, page: int) -> tuple[str, dict]:
+        seconds = PERIOD_SECONDS.get(period, 86400)
+        since = time.time() - seconds if seconds else None
+        rows, total = self.engine.ledger.copies_filtered(
+            self.engine.mode, kind=kind, since=since, limit=HISTORY_PAGE, offset=page * HISTORY_PAGE,
+        )
+        return v.history(rows, total, kind, period, page, HISTORY_PAGE)
+
+    def _wallet_info(self) -> dict:
+        engine = self.engine
+        counts = engine.ledger.wallet_copy_counts(engine.mode)
+        profiles = []
+        for profile in engine.list_copy_wallets():
+            address = str(profile.get("address") or "").lower()
+            profiles.append({**profile, "address": address, "counts": counts.get(address, {})})
+        return {"active": engine.cfg.copy_wallet.lower(), "profiles": profiles}
+
+    async def _probe(self, address: str, *, offer_switch: bool) -> tuple[str, dict]:
+        address = address.strip()
+        if offer_switch and address.lower() == self.engine.cfg.copy_wallet.lower():
+            return "Этот кошелёк уже копируется.", v.kb([v.btn("🎯 Кошелёк", "w")], v.BACK)
+        result = await self.engine.probe_wallet(address)
+        return v.wallet_probe(result, offer_switch=offer_switch and bool(result.get("valid")))
+
+    async def _switch_wallet(self, address: str) -> tuple[str, dict]:
+        if not is_valid_wallet_address(address):
+            return "❌ Неверный адрес.", v.kb(v.BACK)
+        result = await self.engine.switch_copy_wallet(address)
+        text = ("✅ Теперь копируется кошелёк\n<code>" + self.engine.cfg.copy_wallet + "</code>"
+                if result.get("changed") else "Этот кошелёк уже копируется.")
+        text += "\nБаланс и позиции общие; история ведётся отдельно по каждому кошельку."
+        if not self.engine._copy_positions_ready:
+            text += "\n⏸ Бот на паузе: не удалось безопасно импортировать открытые позиции. Подробности — в «Здоровье системы»."
+        return text, v.kb([v.btn("🎯 Кошелёк", "w")], v.BACK)
+
+    # ---- settings with confirmation ----------------------------------------
+
+    def _current_text(self, key: str) -> str:
+        cfg = self.engine.cfg
+        if key == "reserve_pct":
+            return f"{(1 - cfg.copy_adaptive_utilization) * 100:g}%"
+        if key == "capital":
+            return f"старт {v.usd(self.engine.portfolio.initial_cash)}, свободно {v.usd(self.engine.portfolio.cash)}"
+        value = getattr(cfg, key)
+        return f"{value:g}%" if key.endswith("_pct") else f"{value:g}"
+
+    def _prompt_setting(self, key: str) -> tuple[str, dict]:
+        if key not in v.SETTING_LABEL:
+            return v.settings(self.engine.settings(), list(ASSETS))
+        self._awaiting = {"kind": "setting", "key": key, "at": time.time()}
+        return v.setting_prompt(key, self._current_text(key))
+
+    def _confirm_setting(self, key: str, text: str) -> tuple[str, dict]:
+        from .engine import validate_setting
+
+        label = v.SETTING_LABEL.get(key, (key, ""))[0]
+        try:
+            if key == "capital":
+                amount = Decimal(text.replace(" ", "").replace(",", ".").replace("$", "").replace("−", "-"))
+                if amount == 0 or not amount.is_finite():
+                    raise ValueError("сумма должна быть ненулевой")
+                if self.engine.portfolio.cash + amount < 0:
+                    raise ValueError("нельзя вывести больше свободных денег")
+                token = self._remember({"action": "capital", "value": str(amount)})
+                word = "Пополнить" if amount > 0 else "Вывести"
+                return v.confirm(f"{word} виртуальный капитал на {v.usd(abs(amount))}?\n"
+                                 "Прибыль и история не изменятся.", token)
+            if key == "reserve_pct":
+                pct = float(text.replace(",", ".").replace("%", "").strip())
+                if not 0 <= pct <= 90:
+                    raise ValueError("допустимо от 0 до 90")
+                value = validate_setting("copy_adaptive_utilization", round(1 - pct / 100, 6))
+                token = self._remember({"action": "setting", "key": "copy_adaptive_utilization", "value": value})
+                return v.confirm(f"Установить «{label}» = {pct:g}%?", token)
+            value = validate_setting(key, text)
+        except (ValueError, InvalidOperation) as exc:
+            self._awaiting = {"kind": "setting", "key": key, "at": time.time()}
+            return f"❌ {v.esc(exc)}\nПопробуйте ещё раз или нажмите «Отмена».", v.kb([v.btn("Отмена", "set")])
+        token = self._remember({"action": "setting", "key": key, "value": value})
+        shown = f"{value:g}%" if key.endswith("_pct") else f"{value:g}"
+        return v.confirm(f"Установить «{label}» = {shown}?", token)
+
+    def _remember(self, action: dict) -> str:
+        now = time.time()
+        self._pending = {k: a for k, a in self._pending.items() if a["expires"] > now}
+        token = secrets.token_hex(4)
+        self._pending[token] = {**action, "expires": now + 300}
+        return token
+
+    def _apply(self, token: str) -> tuple[str, dict]:
+        action = self._pending.pop(token, None)
+        if not action or action["expires"] < time.time():
+            return "⌛ Подтверждение устарело. Повторите действие.", v.kb([v.btn("⚙️ Настройки", "set")], v.BACK)
+        engine = self.engine
+        kind = action["action"]
+        if kind == "size_mode":
+            open_positions = engine.set_copy_size_mode(action["value"])
+            text, keyboard = v.settings(engine.settings(), list(ASSETS))
+            note = f"✅ Режим размера: {v.MODE_NAME.get(action['value'], action['value'])}."
+            if open_positions:
+                note += "\nОткрытые позиции сохранили прежний размер; их продажа может не совпасть с кошельком 1:1."
+            return note + "\n\n" + text, keyboard
+        if kind == "setting":
+            engine.update_setting(action["key"], action["value"])
+            text, keyboard = v.settings(engine.settings(), list(ASSETS))
+            return "✅ Сохранено.\n\n" + text, keyboard
+        if kind == "capital":
+            applied = engine.adjust_capital(action["value"])
+            text, keyboard = v.portfolio(engine.statistics(), engine.capital_view())
+            return f"✅ Капитал изменён на {v.usd(applied, sign=True)}.\n\n" + text, keyboard
+        return self._main()
+
+
+def _int(value: str) -> int:
+    try:
+        return max(0, int(str(value).strip()))
+    except ValueError:
+        return 0

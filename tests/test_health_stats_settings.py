@@ -162,3 +162,20 @@ def test_merge_redeem_and_fees_flow_into_statistics():
     assert D(stats["realized"]) == engine.portfolio.realized
     assert set(stats["by_outcome"]) >= {"MERGE", "Up"}
     engine.ledger.close()
+
+
+def test_position_waiting_for_official_result_is_not_a_warning():
+    session, engine = _seeded()
+    engine.running = True
+    session.trades = [trade("0xw", outcome="Up", side="BUY", price="0.60", size="5", ts=1_000_101)]
+    asyncio.run(engine._copy_wallet_tick())
+    engine.verify_accounting()
+    engine._clock = lambda: 1_000_400.0  # market ended, no book any more
+    engine.mark_updated_at.clear()
+    engine._copy_last_seen_at = 1_000_390.0
+    health = engine.health()
+    names = {c["name"]: c["status"] for c in health["components"]}
+    assert names.get("settlement") == "waiting"
+    assert "valuation" not in names
+    assert health["status"] == "ok"
+    engine.ledger.close()

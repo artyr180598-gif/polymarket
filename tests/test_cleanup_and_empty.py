@@ -104,9 +104,13 @@ class EmptyPaperSurfaceTests(unittest.TestCase):
         self.assertEqual(snap["limits"]["max_total_exposure_usd"], 640)
         self.assertEqual(snap["limits"]["max_daily_loss_usd"], 160)
         ctl = TelegramController(engine)
-        for text in (ctl._status(), ctl._pnl(), ctl._positions(), ctl._fills(), ctl._markets(), ctl._strategy(), ctl._errors(), ctl._help()):
+        import asyncio
+        for action in ("m", "pf", "bot", "pos:0", "h:all:d:0", "st", "w", "set", "hl", "help"):
+            text, keyboard = asyncio.run(ctl.handle(action, callback=True))
             self.assertTrue(text)
             self.assertNotIn("Error", text)
+            self.assertNotIn("Не удалось выполнить", text)
+            self.assertTrue(keyboard["inline_keyboard"])
 
     def test_dashboard_tabs_and_state_on_empty_db(self) -> None:
         from fastapi.testclient import TestClient

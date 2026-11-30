@@ -1055,6 +1055,7 @@ class TradingEngine:
         )
         self._session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=12, connect=5),
+            trust_env=True,  # honour standard HTTPS_PROXY / SSL_CERT_FILE if set
             connector=connector,
             headers={"User-Agent": "PolyBot/2 copy-wallet"},
         )
@@ -2042,8 +2043,11 @@ class TradingEngine:
         for bucket in self.aggregator.conflicting(
             token_id=job.token_id, slug=job.slug, kind=job.kind, side=job.side,
         ):
-            await self._execute_aggregate(bucket, now, final=True,
-                                          final_reason="superseded by opposite wallet action")
+            await self._execute_aggregate(
+                bucket, now, final=True,
+                final_reason=("superseded by wallet settlement" if job.kind in ("MERGE", "REDEEM", "SPLIT")
+                              else "superseded by opposite wallet action"),
+            )
         # Ask the book and the metadata at the same time. Two sequential
         # round trips would put the fill a full RTT behind the wallet for no
         # reason: the token id is already in the wallet row.
@@ -4622,10 +4626,27 @@ class TradingEngine:
         add("queue", "warning" if oldest > 60 else "ok",
             f"в очереди {len(pending)} событий, ждут объединения {waiting}"
             + (f", старейшее {oldest:.0f} с" if pending else ""))
-        coverage = self._mark_coverage()
-        if coverage["positions"] and coverage["fresh"] < coverage["positions"]:
-            add("valuation", "warning",
-                f"свежая цена есть у {coverage['fresh']} из {coverage['positions']} позиций")
+        # Positions in markets that already ended have no order book; they wait
+        # for the official result. Only live markets without a fresh price warn.
+        now_clock = self._clock()
+        live_missing = settling = 0
+        for slug, book in self.portfolio.markets.items():
+            if book.closed:
+                continue
+            end = _window_end(slug) or (self.windows[slug].end_ts if slug in self.windows else 0)
+            for outcome, lot in book.outcomes.items():
+                if lot.shares <= 0:
+                    continue
+                updated = self.mark_updated_at.get((slug, outcome))
+                fresh = updated is not None and now_clock - updated <= 30
+                if end and now_clock >= end:
+                    settling += 1
+                elif not fresh:
+                    live_missing += 1
+        if live_missing:
+            add("valuation", "warning", f"нет свежей цены у {live_missing} позиций на открытых рынках")
+        if settling:
+            add("settlement", "waiting", f"ждут официального итога рынка: {settling} позиций")
         if (copy_mode and self.cfg.copy_size_mode == "adaptive"
                 and getattr(self, "_copy_scale_value", None) is None and self.running and uptime > 60):
             add("sizing", "warning", "коэффициент размера ещё не рассчитан (ждём баланс кошелька)")
@@ -4650,6 +4671,53 @@ class TradingEngine:
             "checked_at": now,
             "uptime_s": round(uptime, 1),
         }
+
+    def capital_view(self) -> dict[str, Any]:
+        """Where the money is: free, safety reserve, available for new copies, in positions."""
+        equity_floor = self._conservative_sizing_equity()
+        reserve = _ZERO
+        if self.cfg.copy_size_mode == "adaptive":
+            utilization = D(str(getattr(self.cfg, "copy_adaptive_utilization", 0.70)))
+            reserve = usdc(min(self.portfolio.cash, equity_floor * (D("1") - utilization)))
+        budget = self._buy_budget("")
+        return {
+            "cash": str(self.portfolio.cash),
+            "safety_reserve": str(reserve),
+            "available_for_new": str(budget.amount),
+            "available_binding": budget.binding,
+            "locked_in_orders": str(self.portfolio.reserved),
+            "positions_value": str(self.portfolio.mark_value(self.marks)),
+            "positions_count": sum(
+                1 for book in self.portfolio.markets.values() if not book.closed
+                for lot in book.outcomes.values() if lot.shares > 0
+            ),
+            "waiting_small_trades": sum(len(b.members) for b in self.aggregator.buckets),
+        }
+
+    async def probe_wallet(self, address: str) -> dict[str, Any]:
+        """Read-only check of a public address on the Data API before switching."""
+        address = str(address or "").strip()
+        if not is_valid_wallet_address(address):
+            return {"valid": False, "reason": "неверный формат: нужен 0x и 40 шестнадцатеричных символов"}
+        result: dict[str, Any] = {"valid": True, "address": address.lower(), "reachable": False}
+        if self._session is None:
+            return result
+        payload = await self._wallet_api_page(
+            TRADE_ENDPOINTS[0],
+            {"user": address.lower(), "limit": "5", "taker_only": "false",
+             "_": str(time.time_ns() // 1_000_000)},
+            "Проверка кошелька",
+        )
+        rows = self._page_rows(payload) if payload is not None else None
+        if rows is None:
+            return result
+        result["reachable"] = True
+        own = [row for row in rows if is_target_wallet(row, address)]
+        result["recent_trades"] = len(own)
+        if own:
+            result["last_trade_ts"] = max(self._copy_row_timestamp(row) for row in own)
+            result["name"] = str(own[0].get("name") or own[0].get("pseudonym") or "")
+        return result
 
     def statistics(self) -> dict[str, Any]:
         """Every figure from one source: the portfolio + its journal + the ledger."""
@@ -4701,14 +4769,9 @@ class TradingEngine:
         index = max(0, min(len(values) - 1, math.ceil(percentile * len(values)) - 1))
         return round(values[index], 3)
 
-    def snapshot(self) -> dict[str, Any]:
-        equity = self.portfolio.equity(self.marks)
-        stats = {}
-        try:
-            stats = self.ledger.stats(self.mode)
-        except Exception:  # noqa: BLE001
-            stats = {}
-        positions = []
+    def positions_view(self) -> list[dict[str, Any]]:
+        """Open lots with their mark, mark source and unrealized result."""
+        positions: list[dict[str, Any]] = []
         for slug, book in self.portfolio.markets.items():
             if book.closed:
                 continue
@@ -4739,6 +4802,16 @@ class TradingEngine:
                     "value": str(value),
                     "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source == "best_bid" else None,
                 })
+        return positions
+
+    def snapshot(self) -> dict[str, Any]:
+        equity = self.portfolio.equity(self.marks)
+        stats = {}
+        try:
+            stats = self.ledger.stats(self.mode)
+        except Exception:  # noqa: BLE001
+            stats = {}
+        positions = self.positions_view()
         mark_coverage = self._mark_coverage()
         valuation_complete = self._valuation_complete()
         if valuation_complete:
