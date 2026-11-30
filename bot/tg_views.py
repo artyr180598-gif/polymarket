@@ -734,9 +734,14 @@ def maker_status(health: dict, info: dict) -> tuple[str, dict]:
     ]
     for slug in markets[:4]:
         lines.append(f"  • {market_name(slug)}")
-    lines.append(f"Выставлено заявок: {len(orders)} (заблокировано {usd(info.get('locked'))})")
-    for order in orders[:6]:
-        lines.append(f"  • покупка {outcome_ru(order['outcome'])} по {dec(order['price']):.2f} × {dec(order['remaining']):.1f}")
+    lines.append(f"Выставлено заявок: {len(orders)} на {usd(info.get('locked_resting'))}")
+    for order in orders[:8]:
+        where = f" · {market_name(order['slug'])}" if order.get("slug") else ""
+        lines.append(f"  • покупка {outcome_ru(order['outcome'])} по {dec(order['price']):.2f}"
+                     f" × {dec(order['remaining']):.1f}{where}")
+    if (dec(info.get("locked_cancelled")) or 0) > 0:
+        lines.append(f"Ещё {usd(info.get('locked_cancelled'))} удерживается за недавно снятыми заявками — "
+                     "освободится в течение минуты (страховка от позднего исполнения).")
     lines += [
         "",
         "За 24 часа:",

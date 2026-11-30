@@ -13,8 +13,7 @@ from bot.engine import TradingEngine, Window
 from bot.execution import Fill
 from bot.telegram_ctl import TelegramController
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from audit_ledger import audit  # noqa: E402
+from bot.audit import audit  # noqa: E402
 
 SLUG = "btc-updown-5m-1796074800"
 

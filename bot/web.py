@@ -30,6 +30,41 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
         if not hmac.compare_digest(provided, required):
             raise HTTPException(status_code=401, detail="Неверный PIN")
 
+    def verify_read(
+        x_bot_pin: Optional[str] = Header(default=None),
+        authorization: Optional[str] = Header(default=None),
+    ) -> None:
+        """GET endpoints: the dashboard PIN, or the read-only AUDIT_TOKEN.
+
+        The audit token never authorizes an action (pause/resume/kill/risk).
+        """
+        required = engine.cfg.dashboard_pin
+        if not required:
+            return
+        if hmac.compare_digest((x_bot_pin or "").strip(), required):
+            return
+        token = str(getattr(engine.cfg, "audit_token", "") or "")
+        bearer = (authorization or "").strip()
+        if token and bearer.lower().startswith("bearer ") and hmac.compare_digest(bearer[7:].strip(), token):
+            return
+        raise HTTPException(status_code=401, detail="Неверный PIN")
+
+    @app.get("/api/audit/ledger", dependencies=[Depends(verify_read)])
+    async def audit_ledger() -> JSONResponse:
+        """Independent recomputation from the raw trade tables of the live DB."""
+        import asyncio
+
+        from .audit import audit
+
+        result = await asyncio.to_thread(audit, engine.cfg.db_path)
+        return JSONResponse(result)
+
+    @app.get("/api/activity", dependencies=[Depends(verify_read)])
+    async def activity(kind: str = "all", since: Optional[float] = None, limit: int = 200) -> JSONResponse:
+        rows, total = engine.ledger.activity_feed(engine.mode, kind=kind, since=since,
+                                                  limit=max(1, min(int(limit), 2000)))
+        return JSONResponse({"total": total, "rows": rows})
+
     @app.get("/api/health")
     async def health() -> dict:
         # Liveness for the Railway healthcheck stays HTTP 200; the operational
@@ -47,22 +82,22 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
             "pin_required": bool(engine.cfg.dashboard_pin),
         }
 
-    @app.get("/api/health/details", dependencies=[Depends(verify_pin)])
+    @app.get("/api/health/details", dependencies=[Depends(verify_read)])
     async def health_details() -> JSONResponse:
         return JSONResponse(engine.health())
 
-    @app.get("/api/compare", dependencies=[Depends(verify_pin)])
+    @app.get("/api/compare", dependencies=[Depends(verify_read)])
     async def compare() -> JSONResponse:
         out = {"copy": engine.statistics()}
         if maker is not None:
             out["maker"] = maker.statistics()
         return JSONResponse(out)
 
-    @app.get("/api/statistics", dependencies=[Depends(verify_pin)])
+    @app.get("/api/statistics", dependencies=[Depends(verify_read)])
     async def statistics() -> JSONResponse:
         return JSONResponse(engine.statistics())
 
-    @app.get("/api/audit/export", dependencies=[Depends(verify_pin)])
+    @app.get("/api/audit/export", dependencies=[Depends(verify_read)])
     async def audit_export() -> JSONResponse:
         """Download a PIN-protected, read-only financial audit snapshot."""
         from datetime import datetime, timezone
@@ -149,16 +184,16 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
-    @app.get("/api/state", dependencies=[Depends(verify_pin)])
+    @app.get("/api/state", dependencies=[Depends(verify_read)])
     async def state() -> JSONResponse:
         return JSONResponse(engine.snapshot())
 
-    @app.get("/api/fills", dependencies=[Depends(verify_pin)])
+    @app.get("/api/fills", dependencies=[Depends(verify_read)])
     async def fills(since: Optional[float] = None, limit: Optional[int] = None) -> JSONResponse:
         rows = engine.ledger.fills(engine.mode, since=since, limit=limit)
         return JSONResponse(rows)
 
-    @app.get("/api/copies", dependencies=[Depends(verify_pin)])
+    @app.get("/api/copies", dependencies=[Depends(verify_read)])
     async def copies(since: Optional[float] = None, limit: Optional[int] = None) -> JSONResponse:
         return JSONResponse(engine.copies_report(since=since, limit=limit))
 
