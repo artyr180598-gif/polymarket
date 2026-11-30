@@ -236,7 +236,7 @@ class WalletFilterTests(unittest.TestCase):
         doge_split_row["side"] = ""
         doge_split = book.observe(doge_split_row, now=1_000_050, cfg=cfg)
         doge_merge_row = _buy("0xdoge-merge", slug="doge-updown-5m-1000000",
-                              outcome="", size="0")
+                              outcome="", size="12")
         doge_merge_row["type"] = "MERGE"
         doge_merge = book.observe(doge_merge_row, now=1_000_050, cfg=cfg)
         doge_redeem_row = _buy("0xdoge-redeem", slug="doge-updown-5m-1000000",
