@@ -193,6 +193,11 @@ class PositionImportTests(unittest.TestCase):
 
 
 class WalletFilterTests(unittest.TestCase):
+    def test_environment_asset_allowlist_defaults_to_btc_and_is_respected(self) -> None:
+        with patch.dict(os.environ, {"ENABLED_ASSETS": "BTC"}, clear=False):
+            cfg = BotConfig.from_env(env_file="/dev/null")
+        self.assertEqual(cfg.enabled_assets, ["BTC"])
+
     def test_a_row_is_copied_only_when_its_own_wallet_matches(self) -> None:
         book = CopyBook()
         cfg = _cfg()
@@ -205,6 +210,36 @@ class WalletFilterTests(unittest.TestCase):
         self.assertIsNotNone(job)
         self.assertIsNone(book.observe(real, now=1_000_052, cfg=cfg))
         self.assertEqual(len(book.jobs), 1)
+
+    def test_asset_allowlist_filters_new_exposure_but_allows_closing_events(self) -> None:
+        book = CopyBook()
+        cfg = _cfg(enabled_assets=["BTC"])
+
+        btc_buy = book.observe(_buy("0xbtc", slug="btc-updown-5m-1000000"),
+                               now=1_000_050, cfg=cfg)
+        doge_buy = book.observe(_buy("0xdoge-buy", slug="doge-updown-5m-1000000"),
+                                now=1_000_050, cfg=cfg)
+        doge_sell = book.observe(_buy("0xdoge-sell", side="SELL",
+                                      slug="doge-updown-5m-1000000"),
+                                 now=1_000_050, cfg=cfg)
+        doge_split = book.observe(_buy("0xdoge-split", slug="doge-updown-5m-1000000",
+                                       outcome="", size="0",),
+                                  now=1_000_050, cfg=cfg)
+        doge_merge_row = _buy("0xdoge-merge", slug="doge-updown-5m-1000000",
+                              outcome="", size="0")
+        doge_merge_row["type"] = "MERGE"
+        doge_merge = book.observe(doge_merge_row, now=1_000_050, cfg=cfg)
+        doge_redeem_row = _buy("0xdoge-redeem", slug="doge-updown-5m-1000000",
+                               outcome="Up", size="0")
+        doge_redeem_row["type"] = "REDEEM"
+        doge_redeem = book.observe(doge_redeem_row, now=1_000_050, cfg=cfg)
+
+        self.assertIsNotNone(btc_buy)
+        self.assertIsNone(doge_buy)
+        self.assertIsNotNone(doge_sell)
+        self.assertIsNone(doge_split)
+        self.assertIsNotNone(doge_merge)
+        self.assertIsNotNone(doge_redeem)
 
     def test_distinct_fills_in_one_transaction_are_not_collapsed(self) -> None:
         book = CopyBook()
