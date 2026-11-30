@@ -166,6 +166,27 @@ class Ledger:
                     data TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS journal_mode_seq ON journal(mode, seq);
+                CREATE TABLE IF NOT EXISTS copy_events (
+                    event_id TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    wallet TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL DEFAULT '',
+                    side TEXT NOT NULL DEFAULT '',
+                    slug TEXT NOT NULL DEFAULT '',
+                    outcome TEXT NOT NULL DEFAULT '',
+                    token_id TEXT NOT NULL DEFAULT '',
+                    tx TEXT NOT NULL DEFAULT '',
+                    wallet_size TEXT NOT NULL DEFAULT '',
+                    wallet_price TEXT NOT NULL DEFAULT '',
+                    trade_ts REAL NOT NULL DEFAULT 0,
+                    detected_at REAL NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    reason TEXT NOT NULL DEFAULT '',
+                    batch_id TEXT NOT NULL DEFAULT '',
+                    updated_at REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (mode, wallet, event_id)
+                );
+                CREATE INDEX IF NOT EXISTS copy_events_detected ON copy_events(mode, wallet, detected_at);
                 CREATE TABLE IF NOT EXISTS equity_points (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts REAL NOT NULL,
@@ -252,7 +273,7 @@ class Ledger:
             finally:
                 backup_conn.close()
 
-            tables = ("fills", "merges", "resolutions", "copies", "equity_points", "journal")
+            tables = ("fills", "merges", "resolutions", "copies", "equity_points", "journal", "copy_events")
             counts: dict[str, int] = {}
             try:
                 self.conn.execute("BEGIN IMMEDIATE")
@@ -369,6 +390,99 @@ class Ledger:
                 ),
             )
 
+    # ---- copy event inbox ----------------------------------------------------
+    # One row per observed source event, inserted before the event can be
+    # executed. INSERT OR IGNORE makes observation idempotent across polls and
+    # restarts; ``status`` records the final fate of every event.
+
+    _EVENT_STATUSES = ("PENDING", "QUEUED", "EXECUTED", "PARTIAL", "SKIPPED", "FAILED")
+
+    def _insert_events_locked(self, mode: str, events: list[dict] | None) -> None:
+        now = time.time()
+        for event in events or []:
+            self.conn.execute(
+                """
+                INSERT OR IGNORE INTO copy_events(event_id, mode, wallet, kind, side, slug, outcome,
+                    token_id, tx, wallet_size, wallet_price, trade_ts, detected_at, status, updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?)
+                """,
+                (
+                    str(event["event_id"]), mode, self.scope_wallet, str(event.get("kind") or ""),
+                    str(event.get("side") or ""), str(event.get("slug") or ""),
+                    str(event.get("outcome") or ""), str(event.get("token_id") or ""),
+                    str(event.get("tx") or ""), str(event.get("wallet_size") or ""),
+                    str(event.get("wallet_price") or ""), float(event.get("trade_ts") or 0),
+                    float(event.get("detected_at") or now), now,
+                ),
+            )
+
+    def _set_event_status_locked(self, mode: str, event_id: str, status: str, reason: str = "",
+                                 batch_id: str = "") -> None:
+        if not event_id:
+            return
+        if status not in self._EVENT_STATUSES:
+            raise ValueError(f"unknown event status {status}")
+        self.conn.execute(
+            "UPDATE copy_events SET status = ?, reason = ?, batch_id = ?, updated_at = ? "
+            "WHERE mode = ? AND wallet = ? AND event_id = ?",
+            (status, str(reason or "")[:300], str(batch_id or ""), time.time(), mode,
+             self.scope_wallet, event_id),
+        )
+
+    def set_event_status(self, mode: str, event_id: str, status: str, reason: str = "",
+                         batch_id: str = "") -> None:
+        with self._lock, self.conn:
+            self._set_event_status_locked(mode, event_id, status, reason, batch_id)
+
+    def recent_event_ids(self, mode: str, limit: int = 20000) -> list[str]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT event_id FROM copy_events WHERE mode = ? AND wallet = ? "
+                "ORDER BY detected_at DESC, rowid DESC LIMIT ?",
+                (mode, self.scope_wallet, int(limit)),
+            ).fetchall()
+        return [str(row[0]) for row in reversed(rows)]
+
+    def event_fates(self, mode: str, since: float | None = None) -> dict[str, int]:
+        sql = "SELECT status, COUNT(*) FROM copy_events WHERE mode = ? AND wallet = ?"
+        args: list[Any] = [mode, self.scope_wallet]
+        if since is not None:
+            sql += " AND detected_at >= ?"
+            args.append(float(since))
+        sql += " GROUP BY status"
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    def events(self, mode: str, *, status: str | None = None, limit: int = 50,
+               since: float | None = None) -> list[dict]:
+        sql = "SELECT * FROM copy_events WHERE mode = ? AND wallet = ?"
+        args: list[Any] = [mode, self.scope_wallet]
+        if status:
+            sql += " AND status = ?"
+            args.append(status)
+        if since is not None:
+            sql += " AND detected_at >= ?"
+            args.append(float(since))
+        sql += " ORDER BY detected_at DESC, rowid DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        return [dict(row) for row in rows]
+
+    def skip_reasons(self, mode: str, since: float | None = None, limit: int = 8) -> list[tuple[str, int]]:
+        sql = ("SELECT reason, COUNT(*) AS n FROM copy_events WHERE mode = ? AND wallet = ? "
+               "AND status IN ('SKIPPED','FAILED')")
+        args: list[Any] = [mode, self.scope_wallet]
+        if since is not None:
+            sql += " AND detected_at >= ?"
+            args.append(float(since))
+        sql += " GROUP BY reason ORDER BY n DESC LIMIT ?"
+        args.append(int(limit))
+        with self._lock:
+            rows = self.conn.execute(sql, args).fetchall()
+        return [(str(row[0]), int(row[1])) for row in rows]
+
     def append_journal(self, mode: str, entries: list[dict]) -> None:
         with self._lock, self.conn:
             self._write_journal_locked(mode, entries)
@@ -428,7 +542,7 @@ class Ledger:
 
     def save_copy_checkpoint(
         self, mode: str, portfolio: dict, copy: dict | None, pending: list[dict],
-        journal: list[dict] | None = None,
+        journal: list[dict] | None = None, events: list[dict] | None = None,
     ) -> None:
         """Commit related snapshots together, so a restart cannot mix generations.
 
@@ -441,6 +555,7 @@ class Ledger:
             values.append((self._copy_key("copy", mode), copy))
         with self._lock, self.conn:
             self._write_journal_locked(mode, journal)
+            self._insert_events_locked(mode, events)
             for key, value in values:
                 self.conn.execute(
                     "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
@@ -605,6 +720,11 @@ class Ledger:
     def record_copy(self, **row: Any) -> None:
         with self._lock, self.conn:
             self._write_journal_locked(row["mode"], row.get("journal"))
+            fate = row.get("event_fate")
+            if fate:
+                self._set_event_status_locked(row["mode"], row.get("event_id", ""), *fate)
+            for member_id, member_fate in (row.get("member_fates") or {}).items():
+                self._set_event_status_locked(row["mode"], member_id, *member_fate)
             self._insert(
                 "copies",
                 {

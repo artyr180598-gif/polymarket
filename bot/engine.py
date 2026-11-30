@@ -389,6 +389,8 @@ class TradingEngine:
         if stored_copy is not None:
             self.copy = CopyBook.from_dict(stored_copy)
         self._copy_seed_after_ts = max(self._copy_seed_after_ts, self.copy.seed_cutoff)
+        self._merge_inbox_seen()
+        self._copy_meta_saved = self._copy_meta_sig()
         for event_id in self.ledger.applied_events(self.mode):
             self.copy.mark_applied(event_id)
         self._restored_pending = self.copy.restore_pending(
@@ -803,22 +805,62 @@ class TradingEngine:
             )
         return result
 
-    def _copy_checkpoint(self, *, with_copy_blob: bool) -> None:
-        """Durably save portfolio + pending queue (+ copy blob) in one transaction.
+    def _merge_inbox_seen(self) -> None:
+        """Every event in the inbox was observed: never treat it as new again."""
+        try:
+            ids = self.ledger.recent_event_ids(self.mode, int(self.cfg.copy_seen_limit))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("inbox seen ids: %s", exc)
+            return
+        for event_id in ids:
+            if event_id not in self.copy._seen:
+                self.copy._seen.add(event_id)
+                self.copy.seen_tx.append(event_id)
+        limit = int(self.cfg.copy_seen_limit)
+        if len(self.copy.seen_tx) > limit:
+            drop = self.copy.seen_tx[:-limit]
+            self.copy.seen_tx = self.copy.seen_tx[-limit:]
+            keep = set(self.copy.seen_tx)
+            for old in drop:
+                if old not in keep:
+                    self.copy._seen.discard(old)
+
+    def _copy_meta_sig(self) -> str:
+        """Fields of the copy blob that must be durable immediately when they change."""
+        return json.dumps([
+            bool(self.copy.seeded), bool(self.copy.seeded_activity), float(self.copy.seed_cutoff),
+            sorted(self.copy.feed_catchup.items()), sorted(self.copy.feed_cursor.items()),
+        ])
+
+    def _copy_checkpoint(self, *, with_copy_blob: bool, events: list[dict] | None = None) -> None:
+        """Durably save portfolio + pending queue + new inbox rows in one transaction.
+
+        The multi-megabyte copy blob (seen ids, shadow book) is only included
+        when its seed/cursor state changed; otherwise it is flushed on the
+        slower ``_persist_copy`` cadence, because observed events are already
+        durable in the ``copy_events`` inbox.
 
         Raises on failure: callers must not execute events SQLite could not save.
         """
         blob = self._portfolio_blob()
         entries = self.portfolio.take_journal()
+        sig = self._copy_meta_sig()
+        include_blob = with_copy_blob or sig != self._copy_meta_saved
         try:
             self.ledger.save_copy_checkpoint(
                 self.mode, blob,
-                self._copy_state_blob() if with_copy_blob else None,
-                self.copy.pending_rows(), journal=entries,
+                self._copy_state_blob() if include_blob else None,
+                self.copy.pending_rows(), journal=entries, events=events,
             )
         except Exception:
             self.portfolio.restore_journal(entries)
             raise
+        if include_blob:
+            self._copy_meta_saved = sig
+            self._last_copy_persist = time.monotonic()
+            self._copy_dirty = False
+        else:
+            self._copy_dirty = True
 
     def _copy_state_blob(self) -> dict:
         blob = self.copy.to_dict()
@@ -1740,16 +1782,17 @@ class TradingEngine:
         # transferred between these independent source fills.
         incoming.sort(key=self._copy_event_order)
         queued = 0
+        observed: list[dict] = []
         for row in incoming:
             job = self.copy.observe(row, now=now, cfg=self.cfg)
             if job is not None:
                 self._copy_last_seen_at = now
                 self.copy.bump("observed")
                 queued += 1
-        # Persist the seed, cursors, seen IDs and queue together before execution.
-        # Do not execute if SQLite cannot durably save the observed events.
-        self._copy_checkpoint(with_copy_blob=True)
-        self._last_copy_persist = time.monotonic()
+                observed.append(job.to_dict())
+        # Persist new inbox rows, cursors and the queue together before
+        # execution. Do not execute if SQLite cannot durably save them.
+        self._copy_checkpoint(with_copy_blob=False, events=observed)
 
         # A market that never publishes metadata must not sit in the queue forever.
         for job in list(self.copy.jobs):
@@ -1786,6 +1829,9 @@ class TradingEngine:
                     self.paper.portfolio = self.portfolio
                     self.copy = CopyBook.from_dict(copy_saved)
                     self.copy.restore_pending(self.ledger.load_copy_pending(self.mode))
+                    self._merge_inbox_seen()
+                    for event_id in self.ledger.applied_events(self.mode):
+                        self.copy.mark_applied(event_id)
                     # Resolution flags may have been changed before the failed commit.
                     for slug, win in self.windows.items():
                         restored_book = self.portfolio.markets.get(slug)
@@ -2493,14 +2539,14 @@ class TradingEngine:
             del self._copy_latency_samples[:-1000]
         # Commit the result and corresponding portfolio/copy snapshots in the
         # same transaction. The completed job must not reappear after restart.
-        copy_snapshot = self._copy_state_blob()
+        # The copy blob (seen ids, shadow book) is not rewritten per event:
+        # the inbox row and the copies row make this event's fate durable.
         pending = [item for item in self.copy.pending_rows() if item.get("event_id") != job.event_id]
-        copy_snapshot["jobs"] = pending
         checkpoint = {
             f"portfolio:{self.mode}": self._portfolio_blob(),
-            f"copy:{self.mode}:{self.cfg.copy_wallet.lower()}": copy_snapshot,
             f"copy_pending:{self.mode}:{self.cfg.copy_wallet.lower()}": pending,
         }
+        self._copy_dirty = True
         entries = self.portfolio.take_journal()
         try:
             self._record_copy_row(entries, checkpoint, job, now, scale, status=status, reason=reason,
@@ -2517,8 +2563,12 @@ class TradingEngine:
     def _record_copy_row(self, entries, checkpoint, job, now, scale, *, status, reason, scaled, carry,
                          our_size, our_price, fee, slip, levels, detail_fills, detail_merge,
                          detail_resolution, detection_lag, execution_lag, total_lag) -> None:
+        fate_status = {"FILLED": "EXECUTED", "PARTIAL": "PARTIAL"}.get(status, "SKIPPED")
+        if status == "SKIPPED" and str(reason).startswith("error:"):
+            fate_status = "FAILED"
         self.ledger.record_copy(
             journal=entries,
+            event_fate=(fate_status, reason, getattr(job, "batch_id", "") or ""),
             checkpoint=checkpoint, detail_fills=detail_fills or [], detail_merge=detail_merge,
             detail_resolution=detail_resolution,
             mode=self.mode, slug=job.slug, tx=job.tx, event_id=job.event_id,
