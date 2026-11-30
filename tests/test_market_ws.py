@@ -187,3 +187,14 @@ def test_tape_page_retries_once_and_stays_quiet_on_recovery(tmp_path):
         assert len(engine._error_times) == 1
     finally:
         engine.ledger.close()
+
+
+def test_first_occurrence_is_reported_even_right_after_boot(tmp_path, monkeypatch):
+    engine = _maker(tmp_path)
+    try:
+        monkeypatch.setattr(time, "monotonic", lambda: 5.0)  # host booted 5 s ago
+        engine._note_once("k", "ERROR", "first", 60)
+        engine._note_once("k", "ERROR", "second", 60)
+        assert len(engine._error_times) == 1
+    finally:
+        engine.ledger.close()

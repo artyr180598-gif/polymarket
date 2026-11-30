@@ -855,7 +855,10 @@ class TradingEngine:
     def _note_once(self, key: str, level: str, msg: str, every: float = 30.0) -> None:
         """Log a recurring condition without flooding the event feed."""
         now = time.monotonic()
-        if every > 0 and now - self._note_last.get(key, 0.0) < every:
+        # A key seen for the first time is always reported: monotonic() can be
+        # smaller than ``every`` right after a host boots (fresh container).
+        last = self._note_last.get(key)
+        if every > 0 and last is not None and now - last < every:
             return
         self._note_last[key] = now
         self._note(level, msg)
