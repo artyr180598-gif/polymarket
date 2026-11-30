@@ -2287,18 +2287,20 @@ class TradingEngine:
         """Scope fractional carry to one source transaction and identical execution terms.
 
         Independent wallet transactions must never subsidize one another. Keep
-        token, side and source price in the key so a remainder cannot be applied
-        to a different outcome, direction or price. Rows without a transaction
-        hash are isolated by their stable event id.
+        token, side, source event, price and scale in the key. Carry must
+        never cross source-event boundaries: otherwise a later fill can be
+        enlarged by an earlier fill while the ledger attributes the whole
+        execution to only the later event. A future aggregate queue must keep
+        per-event attribution explicitly rather than reusing this carry map.
         """
         base = f"{job.token_id}|{job.side}"
         mode = getattr(self.cfg, "copy_size_mode", "scale")
         if mode in ("adaptive", "scale"):
-            source = job.tx or job.event_id
+            source = job.event_id or job.tx
             price = format(D(job.wallet_price).normalize(), "f")
             scale_value = format(D(scale).normalize(), "f")
-            return f"{base}|mode:{mode}|tx:{source}|price:{price}|scale:{scale_value}"
-        return base
+            return f"{base}|mode:{mode}|event:{source}|price:{price}|scale:{scale_value}"
+        return f"{base}|event:{job.event_id or job.tx}"
 
     def _size_once(self, job, scale: Decimal, key: str, min_shares: Decimal) -> tuple[Decimal, Decimal]:
         event_id = job.event_id or job.tx
