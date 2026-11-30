@@ -29,6 +29,10 @@ COMPONENT_NAME = {
     "queue": "Очередь событий",
     "valuation": "Оценка позиций",
     "settlement": "Итоги рынков",
+    "stream": "WebSocket стакана",
+    "tape": "Лента сделок рынка",
+    "quoting": "Заявки",
+    "risk": "Стоп риска",
     "sizing": "Расчёт размера",
     "errors": "Ошибки",
 }
