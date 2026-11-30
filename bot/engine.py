@@ -34,6 +34,7 @@ from .books import maker_buy_rows, parse_levels, touch
 from .config import BotConfig
 from .copy_wallet import (
     CopyBook,
+    copy_event_in_scope,
     event_key,
     fee_for_lifts,
     is_target_wallet,
@@ -1781,6 +1782,16 @@ class TradingEngine:
 
     async def _execute_copy(self, job, now: float) -> None:
         if job.done:
+            return
+        # A deployment may restore jobs observed by an older, broader build.
+        # Re-check the active allowlist before any metadata/book request or fill.
+        # Closing and settlement events remain allowed outside the new-entry scope.
+        if not copy_event_in_scope(
+            job.slug, job.kind, job.side,
+            getattr(self.cfg, "enabled_assets", None),
+            getattr(self.cfg, "copy_slug_prefixes", None),
+        ):
+            await self._skip_copy(job, "asset scope (restored pending event)", now)
             return
         if self.copy.was_applied(job.event_id):
             # The fill landed before a restart but the job row survived. Never
