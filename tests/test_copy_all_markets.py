@@ -153,6 +153,33 @@ class MarketCoverageTests(unittest.TestCase):
         self.assertIsNone(job)
         self.assertEqual(book.jobs, [])
 
+    def test_restored_non_btc_pending_job_is_skipped_before_book_access(self) -> None:
+        source_cfg = _cfg(enabled_assets=["ETH"])
+        source_book = CopyBook()
+        source_job = source_book.observe(
+            _row("0xrestored-eth", slug="eth-updown-5m-1000000"),
+            now=1_000_050, cfg=source_cfg,
+        )
+        self.assertIsNotNone(source_job)
+
+        cfg = _cfg(enabled_assets=["BTC"])
+        engine = TradingEngine(cfg)
+        engine.copy.restore_pending([source_job.to_dict()])
+
+        async def unexpected_window_request(*_args, **_kwargs):
+            raise AssertionError("out-of-scope pending job reached market lookup")
+
+        engine._ensure_window = unexpected_window_request  # type: ignore[method-assign]
+        restored = engine.copy.jobs[0]
+        asyncio.run(engine._execute_copy(restored, 1_000_051))
+
+        self.assertTrue(restored.done)
+        rows = engine.ledger.copies("paper")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "SKIPPED")
+        self.assertIn("asset scope", rows[0]["reason"])
+        self.assertNotIn("eth-updown-5m-1000000", engine.portfolio.markets)
+
     def test_environment_cannot_enable_live_and_copy_uses_btc_scope(self) -> None:
         with patch.dict(os.environ, {
             "TRADING_MODE": "live",
