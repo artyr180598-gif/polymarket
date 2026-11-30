@@ -1225,6 +1225,22 @@ class WalletApiTests(unittest.TestCase):
         self.assertEqual([row["transaction_hash"] for row in rows], ["0xfresh", "0xolder"])
         self.assertEqual(len(engine._session.calls), 2)
 
+    def test_identical_rows_in_one_feed_page_keep_both_source_fills(self) -> None:
+        engine = TradingEngine(_cfg())
+        duplicate = _buy("0xidentical", size="10", price="0.40", ts=1_000_100)
+        engine._session = _FakeSession([
+            _FakeResponse({"data": [dict(duplicate), dict(duplicate)],
+                           "pagination": {"has_more": False, "next_cursor": None}}),
+        ])
+        rows = asyncio.run(engine._fetch_wallet_trades(taker_only=False))
+        self.assertEqual(len(rows), 2)
+        self.assertNotEqual(event_key(rows[0]), event_key(rows[1]))
+        first = engine.copy.observe(rows[0], now=1_000_110, cfg=engine.cfg)
+        second = engine.copy.observe(rows[1], now=1_000_111, cfg=engine.cfg)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(len(engine.copy.jobs), 2)
+
     def test_order_book_http_failure_is_not_reported_as_empty_book(self) -> None:
         engine = TradingEngine(_cfg())
         engine._session = _FakeSession([
