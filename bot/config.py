@@ -94,7 +94,7 @@ def _list(name: str, default: str) -> list[str]:
 class BotConfig:
     trading_mode: str = "paper"
     dry_run: bool = False
-    bankroll_usd: float = 1500.0
+    bankroll_usd: float = 4500.0
     strategy_preset: str = "mo_money"
     # copy_wallet mirrors the target account. maker_ladder is the old bot.
     strategy: str = "copy_wallet"
@@ -255,11 +255,11 @@ class BotConfig:
             part.lower()
             for part in _list("COPY_SLUG_PREFIXES", "") + _list("COPY_MARKETS", "")
         ]
-        # The demo bank is $1500 unless the operator sets BANKROLL_USD. A
+        # The demo bank is $4500 unless the operator sets BANKROLL_USD. A
         # fresh copy account runs on exactly that balance; an existing ledger
         # keeps the initial cash it was created with, so this default never
         # rewrites a running account.
-        bankroll_default = "1500"
+        bankroll_default = "4500"
         return cls(
             trading_mode=mode,
             dry_run=_flag("DRY_RUN", "false"),
