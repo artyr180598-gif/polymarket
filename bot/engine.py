@@ -395,10 +395,20 @@ class TradingEngine:
         # backed up before PAPER rows and snapshots are cleared.
         # PAPER-only architecture: there is no live broker in this codebase.
         self.mode = "paper"
+        self._reset_error = ""
         if self.mode == "paper" and cfg.strategy == "copy_wallet" and cfg.paper_reset_id:
             try:
-                reset = self.ledger.backup_and_reset_paper_history(cfg.paper_reset_id)
-                if reset["reset"]:
+                try:
+                    reset = self.ledger.backup_and_reset_paper_history(cfg.paper_reset_id)
+                except Exception as exc:  # noqa: BLE001
+                    # Fail safe: no backup, no reset. Keep the existing history,
+                    # stay paused and tell the operator instead of crash-looping.
+                    self._reset_error = f"{type(exc).__name__}: {exc}"
+                    log.error("PAPER_HISTORY_RESET not applied (history kept): %s", self._reset_error)
+                    reset = {"reset": False, "failed": True}
+                if reset.get("failed"):
+                    pass
+                elif reset["reset"]:
                     log.info(
                         "PAPER_HISTORY_RESET complete backup=%s cleared=%s reset_id=%s",
                         reset["backup_path"], reset["counts"], cfg.paper_reset_id,
@@ -1099,6 +1109,15 @@ class TradingEngine:
                     )
         if self._preset_note:
             self._note("INFO", self._preset_note, notify=True)
+        if self._reset_error:
+            self.paused = True
+            self.manual_pause = True
+            self._note(
+                "ERROR",
+                "Сброс истории НЕ выполнен, старая история сохранена без изменений: "
+                + self._reset_error,
+                notify=True,
+            )
         self.mode = "paper"
         self._release_stale_paper_locks()
         check = self.verify_accounting(full=True)

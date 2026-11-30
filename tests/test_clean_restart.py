@@ -55,3 +55,26 @@ def test_reset_with_backup_starts_a_clean_account_with_the_new_bankroll(tmp_path
         assert len(glob.glob(db + ".pre-reset-*.sqlite3")) == 1
     finally:
         again.ledger.close()
+
+
+def test_failed_backup_keeps_history_and_does_not_crash(tmp_path, monkeypatch):
+    from bot.ledger import Ledger
+
+    db = str(tmp_path / "polybot.db")
+    old = TradingEngine(BotConfig(db_path=db, bankroll_usd=4500, copy_import_positions=False))
+    old.portfolio.cash = Decimal("4400")
+    old.portfolio.initial_cash = Decimal("4400")
+    old._persist(copy=False)
+    old.ledger.close()
+
+    def no_space(self, reset_id):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Ledger, "backup_and_reset_paper_history", no_space)
+    engine = TradingEngine(BotConfig(db_path=db, bankroll_usd=2500, paper_reset_id="r2",
+                                     copy_import_positions=False))
+    try:
+        assert engine.portfolio.cash == Decimal("4400"), "history must be untouched"
+        assert "No space" in engine._reset_error
+    finally:
+        engine.ledger.close()
