@@ -4633,7 +4633,8 @@ class TradingEngine:
         for slug, book in self.portfolio.markets.items():
             if book.closed:
                 continue
-            end = _window_end(slug) or (self.windows[slug].end_ts if slug in self.windows else 0)
+            window = self.windows.get(slug)
+            end = (window.end_ts if window is not None and window.end_ts > 0 else None) or _window_end(slug) or 0
             for outcome, lot in book.outcomes.items():
                 if lot.shares <= 0:
                     continue
