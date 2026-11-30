@@ -142,6 +142,37 @@ def slug_allowed(slug: str, prefixes: list[str] | None) -> bool:
     return bool(text) and any(text.startswith(prefix) for prefix in prefixes)
 
 
+def copy_event_in_scope(
+    slug: str,
+    kind: str,
+    side: str,
+    enabled_assets: list[str] | None,
+    prefixes: list[str] | None = None,
+) -> bool:
+    """Fail closed for new exposure outside the configured asset scope.
+
+    SELL, MERGE and REDEEM are allowed outside the new-entry scope because
+    they can reduce or settle positions imported from an earlier run.
+    An empty/invalid asset list is never interpreted as "all assets".
+    """
+    text = str(slug or "").strip().lower()
+    if not text:
+        return False
+    allowed = {
+        str(asset).strip().upper()
+        for asset in (enabled_assets or [])
+        if str(asset).strip()
+    } or {"BTC"}
+    asset = text.split("-", 1)[0].upper()
+    in_scope = asset in allowed and slug_allowed(text, prefixes)
+    event_kind = str(kind or "TRADE").upper()
+    event_side = str(side or "").upper()
+    close_only = event_kind in ("MERGE", "REDEEM") or (
+        event_kind == "TRADE" and event_side == "SELL"
+    )
+    return in_scope or close_only
+
+
 def _btc_5m(slug: str) -> bool:
     """Retained for callers that still want the old BTC 5-minute scope."""
     if not slug.startswith("btc-updown-5m-"):
@@ -434,22 +465,13 @@ class CopyBook:
         kind = str(row.get("type") or "TRADE").upper()
         slug = str(row.get("slug") or "")
         side = str(row.get("side") or "").upper()
-        enabled_assets = {
-            str(asset).strip().upper()
-            for asset in (getattr(cfg, "enabled_assets", None) or [])
-            if str(asset).strip()
-        }
-        slug_asset = slug.split("-", 1)[0].upper() if slug else ""
-        asset_allowed = not enabled_assets or slug_asset in enabled_assets
-        in_scope = (
-            bool(slug)
-            and asset_allowed
-            and slug_allowed(slug, getattr(cfg, "copy_slug_prefixes", None))
-        )
-        # Existing non-BTC holdings may still need to be reduced or settled.
-        # New BUY/SPLIT exposure is restricted to the configured asset scope.
-        close_only = kind in ("MERGE", "REDEEM") or (kind == "TRADE" and side == "SELL")
-        if not in_scope and not close_only:
+        # Apply the same fail-closed scope at ingestion and execution time.
+        # Existing pending rows are checked again by TradingEngine on restore.
+        if not copy_event_in_scope(
+            slug, kind, side,
+            getattr(cfg, "enabled_assets", None),
+            getattr(cfg, "copy_slug_prefixes", None),
+        ):
             self.bump("filtered")
             return None
         outcome = str(row.get("outcome") or "")
