@@ -30,6 +30,7 @@ from typing import Any, Callable
 import aiohttp
 
 from .accounting import D, Portfolio, floor_to_step, shares_q, usdc
+from .aggregator import Aggregator, AggBucket, allocate
 from .books import maker_buy_rows, parse_levels, touch
 from .config import BotConfig
 from .copy_wallet import (
@@ -397,6 +398,14 @@ class TradingEngine:
         self._restored_pending = self.copy.restore_pending(
             self.ledger.load_copy_pending(self.mode)
         )
+        # Below-minimum source fills waiting to be combined (persisted).
+        self.aggregator = Aggregator.from_list(self.ledger.load_aggregates(self.mode))
+        held_in_buckets = {m.event_id for b in self.aggregator.buckets for m in b.members}
+        if held_in_buckets:
+            # A crash between bucket save and queue save must not run an event twice.
+            for job in self.copy.jobs:
+                if job.event_id in held_in_buckets:
+                    job.done = True
         self._copy_dirty = False
         self._accounting_check: dict[str, Any] = {}
         self._replay = None
@@ -1814,6 +1823,8 @@ class TradingEngine:
             reason = "paused" if self.paused else (self.halt_reason or "halt")
             for job in self.copy.due(now):
                 await self._skip_copy(job, reason, now)
+            for bucket in list(self.aggregator.buckets):
+                await self._finish_bucket(bucket, now, skip_reason=reason)
             self._persist(copy=True)
             return
 
@@ -1871,6 +1882,7 @@ class TradingEngine:
                     f"Медленное исполнение копии {job.slug}: {time.monotonic() - started:.1f} с",
                     30,
                 )
+        await self._flush_aggregates(self._clock())
         self.copy.prune()
         self._book_cache = {
             token: item for token, item in self._book_cache.items()
@@ -1891,11 +1903,19 @@ class TradingEngine:
         ):
             await self._skip_copy(job, "asset scope (restored pending event)", now)
             return
-        if self.copy.was_applied(job.event_id):
+        if self.copy.was_applied(job.event_id) or self.aggregator.holds(job.event_id):
             # The fill landed before a restart but the job row survived. Never
             # apply the same wallet event twice.
             job.done = True
             return
+        # Keep the wallet's order: a pending small-trade bucket on the other
+        # side of this token (or any bucket of a market being merged/redeemed)
+        # is settled before this event moves inventory.
+        for bucket in self.aggregator.conflicting(
+            token_id=job.token_id, slug=job.slug, kind=job.kind, side=job.side,
+        ):
+            await self._execute_aggregate(bucket, now, final=True,
+                                          final_reason="superseded by opposite wallet action")
         # Ask the book and the metadata at the same time. Two sequential
         # round trips would put the fill a full RTT behind the wallet for no
         # reason: the token id is already in the wallet row.
@@ -1967,6 +1987,296 @@ class TradingEngine:
             # what gets the slower cadence.
             self._persist(copy=False)
 
+    # ---- small-trade aggregation ------------------------------------------
+
+    def _can_aggregate(self, job) -> bool:
+        return (
+            bool(getattr(self.cfg, "copy_aggregate", False))
+            and self.cfg.copy_size_mode in ("adaptive", "scale")
+            and job.kind == "TRADE" and job.side in ("BUY", "SELL") and bool(job.token_id)
+        )
+
+    def _save_aggregation(self, fates: dict[str, tuple[str, str, str]]) -> None:
+        self.ledger.save_aggregation(
+            self.mode, self.aggregator.to_list(), self.copy.pending_rows(), fates,
+        )
+
+    async def _aggregate_job(self, job, scale: Decimal, now: float) -> None:
+        """Move a below-minimum event into a compatible bucket (durably)."""
+        bucket = self.aggregator.add(
+            job=job, scale=scale, mode=self.cfg.copy_size_mode,
+            band=D(str(getattr(self.cfg, "copy_agg_price_band", 0.03))),
+            max_events=int(getattr(self.cfg, "copy_agg_max_events", 50)),
+            now=self._clock(),
+        )
+        job.done = True
+        self.copy.bump("aggregated")
+        try:
+            self._save_aggregation({job.event_id: ("QUEUED", "waiting to combine with similar small trades", bucket.batch_id)})
+        except Exception:
+            # Not durable: undo so the event stays in the normal queue.
+            for member in list(bucket.members):
+                if member.event_id == job.event_id:
+                    bucket.members.remove(member)
+            if not bucket.members:
+                self.aggregator.remove(bucket)
+            job.done = False
+            raise
+        log.info(
+            "AGGREGATE %s %s %s id=%s → %s (%d events, target %s)",
+            job.slug, job.side, job.outcome, job.event_id[-12:], bucket.batch_id,
+            len(bucket.members), bucket.total(),
+        )
+
+    async def _flush_aggregates(self, now: float) -> None:
+        window_s = float(getattr(self.cfg, "copy_agg_window_s", 30.0))
+        for bucket in list(self.aggregator.buckets):
+            expired = now - bucket.opened_at >= window_s
+            full = len(bucket.members) >= int(getattr(self.cfg, "copy_agg_max_events", 50))
+            try:
+                await self._execute_aggregate(
+                    bucket, now, final=expired or full,
+                    final_reason="aggregate below minimum after "
+                    + (f"{len(bucket.members)} events" if full else f"{window_s:g}s"),
+                )
+            except asyncio.CancelledError:
+                raise
+            except sqlite3.Error:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                bucket.attempts += 1
+                self._note_once(f"agg:{bucket.batch_id}", "ERROR", f"Объединение мелких сделок {bucket.slug}: {exc}", 15)
+                if bucket.attempts >= int(self.cfg.copy_max_attempts):
+                    await self._finish_bucket(bucket, now, skip_reason=f"error: {exc}")
+
+    async def _execute_aggregate(self, bucket: AggBucket, now: float, *, final: bool,
+                                 final_reason: str) -> bool:
+        """Try to execute a bucket. Returns True when the bucket is finished."""
+        if bucket not in self.aggregator.buckets:
+            return True
+        window = self.windows.get(bucket.slug)
+        if window is None:
+            window = await self._ensure_window(
+                bucket.slug, condition_id=bucket.condition_id, token_id=bucket.token_id,
+                outcome=bucket.outcome,
+            )
+        if window is None:
+            if final:
+                await self._finish_bucket(bucket, now, skip_reason="window unknown")
+                return True
+            return False
+        clock = self._clock()
+        if self.paused or self.halt_reason:
+            await self._finish_bucket(bucket, now, skip_reason="paused" if self.paused else self.halt_reason)
+            return True
+        if window.end_ts > 0 and clock >= window.end_ts + float(self.cfg.copy_late_grace_s):
+            await self._finish_bucket(bucket, now, skip_reason="market closed")
+            return True
+        max_age = float(getattr(self.cfg, "copy_max_event_age_s", 0) or 0)
+        if max_age > 0:
+            stale = [m for m in bucket.members if m.trade_ts and clock - m.trade_ts > max_age]
+            if stale:
+                await self._finish_bucket(bucket, now, skip_reason="stale event", only=stale)
+                if bucket not in self.aggregator.buckets:
+                    return True
+        min_shares = max(window.min_shares, D("0.01"))
+        desired = floor_to_step(bucket.total(), D("0.01"))
+        want = desired
+        if bucket.side == "SELL":
+            want = min(desired, floor_to_step(self._held_shares(bucket.slug, bucket.outcome), D("0.01")))
+            if want <= 0 and self._held_shares(bucket.slug, bucket.outcome) <= 0:
+                await self._finish_bucket(bucket, now, skip_reason="no inventory")
+                return True
+        if want < min_shares:
+            if final:
+                await self._finish_bucket(bucket, now, skip_reason=final_reason)
+                return True
+            return False
+        try:
+            bids, asks = await self._book_for(bucket.token_id)
+        except OrderBookNotFound as exc:
+            await self._finish_bucket(bucket, now, skip_reason=str(exc))
+            return True
+        if not bids and not asks:
+            if final:
+                await self._finish_bucket(bucket, now, skip_reason="empty book")
+                return True
+            return False
+        taken, why = walk_book(
+            bucket.side, bids, asks, want, bucket.limit_reference(), D(str(self.cfg.copy_max_slip)),
+        )
+        if not taken:
+            await self._finish_bucket(bucket, now, skip_reason=why or "book worse than wallet")
+            return True
+        quality = self._book_quality_reason(bucket.token_id, bids, asks)
+        if quality:
+            await self._finish_bucket(bucket, now, skip_reason=quality)
+            return True
+        fee_rate, fee_exp = window.fee_rate, window.fee_exponent
+        note = ""
+        if bucket.side == "BUY":
+            fee = fee_for_lifts(taken, fee_rate, fee_exp)
+            cost = sum((usdc(px * sz) for px, sz in taken), _ZERO)
+            budget = self._buy_budget(bucket.slug)
+            if usdc(cost + fee) > budget.amount + Decimal("0.0000005"):
+                clipped = clip_levels(taken, budget.amount, fee_rate, fee_exp)
+                if sum((sz for _px, sz in clipped), _ZERO) < min_shares:
+                    await self._finish_bucket(bucket, now, skip_reason=budget.binding)
+                    return True
+                taken = clipped
+                note = f"capped by {budget.binding}"
+        applied: list[tuple[Decimal, Decimal]] = []
+        detail_fills: list[dict] = []
+        applied_fee = _ZERO
+        fill_error = ""
+        with self.portfolio.source(bucket.batch_id):
+            for index, (px, sz) in enumerate(taken):
+                level_fee = fee_for_lifts([(px, sz)], fee_rate, fee_exp)
+                kwargs = dict(slug=window.slug, condition_id=window.condition_id,
+                              asset=window.asset, timeframe=window.timeframe,
+                              outcome=bucket.outcome, shares=sz, price=px, fee=level_fee)
+                try:
+                    if bucket.side == "SELL":
+                        self.portfolio.sell_fill(**kwargs)
+                    else:
+                        self.portfolio.buy_fill(**kwargs, order_id=f"{bucket.batch_id}-{index}")
+                except ValueError as exc:
+                    fill_error = str(exc)
+                    break
+                applied.append((px, sz))
+                applied_fee += level_fee
+                detail_fills.append({
+                    "ts": time.time(), "mode": self.mode, "slug": window.slug,
+                    "condition_id": window.condition_id, "asset": window.asset,
+                    "timeframe": window.timeframe, "outcome": bucket.outcome, "role": "TAKER",
+                    "shares": str(sz), "price": str(px), "notional": str(usdc(sz * px)),
+                    "fee": str(level_fee), "order_id": bucket.batch_id,
+                    "placed_at": str(bucket.opened_at), "queue_ahead": "",
+                    "book": json.dumps({"batch_id": bucket.batch_id,
+                                        "members": [m.event_id for m in bucket.members]}),
+                })
+        if not applied:
+            await self._finish_bucket(bucket, now, skip_reason=fill_error or "fill rejected")
+            return True
+        self._consume_cached_book(bucket.token_id, bucket.side, applied)
+        best_bid = max((px for px, _sz in parse_levels(bids)), default=None)
+        if best_bid is not None:
+            self._set_mark(bucket.slug, bucket.outcome, best_bid)
+        got = sum((sz for _px, sz in applied), _ZERO)
+        partial = bool(note) or bool(fill_error) or got + Decimal("0.000001") < desired
+        reasons = [r for r in (note, f"fill rejected: {fill_error}" if fill_error else "") if r]
+        if not reasons and got + Decimal("0.000001") < desired:
+            reasons.append("book shorter than the scaled size" if bucket.side == "BUY" else "capped at holdings")
+        await self._finish_bucket(
+            bucket, now, levels=applied, fee=applied_fee, partial=partial,
+            note="; ".join(reasons), detail_fills=detail_fills,
+        )
+        return True
+
+    async def _finish_bucket(self, bucket: AggBucket, now: float, *, skip_reason: str = "",
+                             only: list | None = None, levels: list | None = None,
+                             fee: Decimal = _ZERO, partial: bool = False, note: str = "",
+                             detail_fills: list | None = None) -> None:
+        """Write one ledger row per member and the bucket's removal in one transaction."""
+        members = list(only) if only is not None else list(bucket.members)
+        if not members:
+            return
+        levels = levels or []
+        got = sum((sz for _px, sz in levels), _ZERO)
+        cost = sum((usdc(px * sz) for px, sz in levels), _ZERO)
+        shares_split = allocate([m.target for m in members], got, cost, fee) if levels else []
+        size = len(bucket.members)
+        rows: list[dict] = []
+        fates: dict[str, tuple[str, str, str]] = {}
+        finished_at = float(now)
+        for index, member in enumerate(members):
+            if levels:
+                m_shares, m_cost, m_fee = shares_split[index]
+                status = "PARTIAL" if partial else "FILLED"
+                reason = f"aggregated {bucket.batch_id} ({size} events)" + (f"; {note}" if note else "")
+                our_price = (m_cost / m_shares) if m_shares > 0 else _ZERO
+                if m_shares <= 0:
+                    status = "SKIPPED"
+                    reason = f"aggregated {bucket.batch_id}: share rounded to zero"
+            else:
+                m_shares = m_cost = m_fee = _ZERO
+                our_price = _ZERO
+                status = "SKIPPED"
+                reason = skip_reason or "aggregate not executed"
+            detection = max(0.0, member.detected_at - member.trade_ts) if member.trade_ts else 0.0
+            self._copy_latency_samples.append({
+                "detection": detection,
+                "execution": max(0.0, finished_at - member.detected_at),
+                "total": max(0.0, finished_at - member.trade_ts) if member.trade_ts else 0.0,
+            })
+            rows.append({
+                "slug": bucket.slug, "tx": member.tx, "event_id": member.event_id,
+                "wallet_ts": member.trade_ts, "detected_at": member.detected_at,
+                "lag_s": detection, "execution_at": finished_at,
+                "execution_lag_s": max(0.0, finished_at - member.detected_at),
+                "total_lag_s": max(0.0, finished_at - member.trade_ts) if member.trade_ts else 0.0,
+                "side": bucket.side, "outcome": bucket.outcome,
+                "wallet_size": member.wallet_size, "wallet_price": member.wallet_price,
+                "scale": member.scale, "scaled_size": member.target,
+                "carry": member.target - m_shares, "status": status, "reason": reason,
+                "our_size": m_shares, "our_price": our_price, "fee": m_fee,
+                "slippage": slippage(bucket.side, our_price, member.wallet_price) if m_shares > 0 else _ZERO,
+                "levels": json.dumps([[str(px), str(sz)] for px, sz in levels]),
+            })
+            fates[member.event_id] = (
+                {"FILLED": "EXECUTED", "PARTIAL": "PARTIAL"}.get(status, "FAILED" if reason.startswith("error:") else "SKIPPED"),
+                reason, bucket.batch_id,
+            )
+        if len(self._copy_latency_samples) > 1000:
+            del self._copy_latency_samples[:-1000]
+        remaining = [m for m in bucket.members if m not in members]
+        before = list(bucket.members)
+        bucket.members = remaining
+        if not remaining:
+            self.aggregator.remove(bucket)
+        checkpoint = {
+            f"portfolio:{self.mode}": self._portfolio_blob(),
+            f"copy_pending:{self.mode}:{self.cfg.copy_wallet.lower()}": self.copy.pending_rows(),
+            f"copy_agg:{self.mode}:{self.cfg.copy_wallet.lower()}": self.aggregator.to_list(),
+        }
+        entries = self.portfolio.take_journal()
+        last = rows[-1]
+        try:
+            self.ledger.record_copy(
+                mode=self.mode, journal=entries, extra_rows=rows[:-1], member_fates=fates,
+                checkpoint=checkpoint, detail_fills=detail_fills or [], **last,
+            )
+        except Exception:
+            self.portfolio.restore_journal(entries)
+            bucket.members = before
+            if bucket not in self.aggregator.buckets:
+                self.aggregator.buckets.append(bucket)
+            raise
+        for row in rows:
+            if row["status"] in ("FILLED", "PARTIAL"):
+                self.copy.mark_applied(row["event_id"])
+                self.copy.bump("partial" if row["status"] == "PARTIAL" else "filled")
+            else:
+                self.copy.bump("skipped")
+        self._copy_dirty = True
+        if levels:
+            asset, timeframe = _asset_timeframe(bucket.slug)
+            direction = "ПОКУПКА" if bucket.side == "BUY" else "ПРОДАЖА"
+            word = "СКОПИРОВАНО (объединено)" if not partial else "СКОПИРОВАНО ЧАСТИЧНО (объединено)"
+            self._note(
+                "INFO",
+                f"{word} · {direction} {bucket.outcome} {asset} {timeframe} · {got} шт. × "
+                f"{(cost / got).quantize(Decimal('0.0001')) if got else 0} = ${cost} · "
+                f"{len(members)} мелких сделок кошелька · комиссия ${usdc(fee)}",
+                notify=True,
+            )
+        else:
+            self._note_once(
+                f"agg-skip:{bucket.batch_id}:{skip_reason}", "INFO",
+                f"SKIPPED {bucket.slug} {bucket.side} {bucket.outcome} {len(members)} мелких сделок "
+                f"({bucket.batch_id}): {skip_reason}", 10,
+            )
+
     def _within_copy_band(self, job, window: Window | None) -> str:
         """Empty when this event may be copied; otherwise the skip reason."""
         if job.kind == "TRADE":
@@ -2015,8 +2325,18 @@ class TradingEngine:
         key = self._copy_size_key(job, scale)
         desired, carry = self._size_once(job, scale, key, min_shares)
         if desired <= 0:
+            if self._can_aggregate(job):
+                if job.side == "SELL" and self._held_shares(job.slug, job.outcome) <= 0:
+                    await self._record_copy(
+                        job, now, scale, status="SKIPPED", reason="no inventory",
+                        scaled=job.wallet_size * scale, carry=carry,
+                    )
+                    job.done = True
+                    return
+                await self._aggregate_job(job, scale, now)
+                return
             await self._record_copy(
-                job, now, scale, status="SKIPPED", reason="below minimum; this source event is not combined with other fills",
+                job, now, scale, status="SKIPPED", reason="below minimum",
                 scaled=job.wallet_size * scale, carry=carry,
             )
             job.done = True

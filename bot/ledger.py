@@ -717,6 +717,32 @@ class Ledger:
             )
             self.conn.commit()
 
+    def load_aggregates(self, mode: str) -> list[dict]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT v FROM kv WHERE k = ?", (self._copy_key("copy_agg", mode),)
+            ).fetchone()
+        if not row:
+            return []
+        try:
+            value = json.loads(row["v"])
+        except (TypeError, ValueError):
+            return []
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+    def save_aggregation(self, mode: str, buckets: list[dict], pending: list[dict],
+                         fates: dict[str, tuple[str, str, str]]) -> None:
+        """Move events into aggregation buckets atomically with the queue."""
+        with self._lock, self.conn:
+            for event_id, fate in fates.items():
+                self._set_event_status_locked(mode, event_id, *fate)
+            for key, value in ((self._copy_key("copy_agg", mode), buckets),
+                               (self._copy_key("copy_pending", mode), pending)):
+                self.conn.execute(
+                    "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
+
     def record_copy(self, **row: Any) -> None:
         with self._lock, self.conn:
             self._write_journal_locked(row["mode"], row.get("journal"))
@@ -725,62 +751,66 @@ class Ledger:
                 self._set_event_status_locked(row["mode"], row.get("event_id", ""), *fate)
             for member_id, member_fate in (row.get("member_fates") or {}).items():
                 self._set_event_status_locked(row["mode"], member_id, *member_fate)
-            self._insert(
-                "copies",
-                {
-                    "ts": row.get("ts", time.time()),
-                    "mode": row["mode"],
-                    "wallet": self.scope_wallet,
-                    "slug": row["slug"],
-                    "tx": row.get("tx", ""),
-                    "event_id": row.get("event_id", ""),
-                    "wallet_ts": row.get("wallet_ts", 0),
-                    "detected_at": row.get("detected_at", 0),
-                    "lag_s": row.get("lag_s", 0),
-                    "execution_at": row.get("execution_at"),
-                    "execution_lag_s": row.get("execution_lag_s"),
-                    "total_lag_s": row.get("total_lag_s"),
-                    "side": row.get("side", ""),
-                    "outcome": row.get("outcome", ""),
-                    "wallet_size": str(row.get("wallet_size", "")),
-                    "wallet_price": str(row.get("wallet_price", "")),
-                    "scale": str(row.get("scale", "")),
-                    "scaled_size": str(row.get("scaled_size", "")),
-                    "carry": str(row.get("carry", "")),
-                    "status": row.get("status", ""),
-                    "reason": row.get("reason", ""),
-                    "our_size": str(row.get("our_size", "")),
-                    "our_price": str(row.get("our_price", "")),
-                    "fee": str(row.get("fee", "")),
-                    "slippage": str(row.get("slippage", "")),
-                    "levels": row.get("levels", ""),
-                },
-            )
-            for fill in row.get("detail_fills") or []:
-                detail = dict(fill)
-                detail.setdefault("wallet", self.scope_wallet)
-                self._insert("fills", detail)
-            if row.get("detail_merge"):
-                detail_merge = dict(row["detail_merge"])
-                detail_merge.setdefault("wallet", self.scope_wallet)
-                self._insert("merges", detail_merge)
-            if row.get("detail_resolution"):
-                winner = str(row["detail_resolution"].get("winner") or "").strip()
-                if not winner or winner.lower() in ("none", "null", "unknown"):
-                    raise ValueError(f"refusing copy resolution without a verified winner: {winner!r}")
-                self._insert("resolutions", row["detail_resolution"], """
-                    ON CONFLICT(mode, slug) DO UPDATE SET ts=excluded.ts,
-                    winner=excluded.winner, pnl=excluded.pnl, payout=excluded.payout,
-                    condition_id=excluded.condition_id
-                """)
-            checkpoint = row.get("checkpoint")
-            if checkpoint is not None:
-                for key, value in checkpoint.items():
-                    self.conn.execute(
-                        "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-                        (key, json.dumps(value, ensure_ascii=False)),
-                    )
-            self.conn.commit()
+            for extra in row.get("extra_rows") or []:
+                self._insert("copies", self._copy_values({**extra, "mode": row["mode"]}))
+            self._insert("copies", self._copy_values(row))
+            self._record_copy_details_locked(row)
+
+    def _copy_values(self, row: dict) -> dict:
+        return {
+            "ts": row.get("ts", time.time()),
+            "mode": row["mode"],
+            "wallet": self.scope_wallet,
+            "slug": row["slug"],
+            "tx": row.get("tx", ""),
+            "event_id": row.get("event_id", ""),
+            "wallet_ts": row.get("wallet_ts", 0),
+            "detected_at": row.get("detected_at", 0),
+            "lag_s": row.get("lag_s", 0),
+            "execution_at": row.get("execution_at"),
+            "execution_lag_s": row.get("execution_lag_s"),
+            "total_lag_s": row.get("total_lag_s"),
+            "side": row.get("side", ""),
+            "outcome": row.get("outcome", ""),
+            "wallet_size": str(row.get("wallet_size", "")),
+            "wallet_price": str(row.get("wallet_price", "")),
+            "scale": str(row.get("scale", "")),
+            "scaled_size": str(row.get("scaled_size", "")),
+            "carry": str(row.get("carry", "")),
+            "status": row.get("status", ""),
+            "reason": row.get("reason", ""),
+            "our_size": str(row.get("our_size", "")),
+            "our_price": str(row.get("our_price", "")),
+            "fee": str(row.get("fee", "")),
+            "slippage": str(row.get("slippage", "")),
+            "levels": row.get("levels", ""),
+        }
+
+    def _record_copy_details_locked(self, row: dict) -> None:
+        for fill in row.get("detail_fills") or []:
+            detail = dict(fill)
+            detail.setdefault("wallet", self.scope_wallet)
+            self._insert("fills", detail)
+        if row.get("detail_merge"):
+            detail_merge = dict(row["detail_merge"])
+            detail_merge.setdefault("wallet", self.scope_wallet)
+            self._insert("merges", detail_merge)
+        if row.get("detail_resolution"):
+            winner = str(row["detail_resolution"].get("winner") or "").strip()
+            if not winner or winner.lower() in ("none", "null", "unknown"):
+                raise ValueError(f"refusing copy resolution without a verified winner: {winner!r}")
+            self._insert("resolutions", row["detail_resolution"], """
+                ON CONFLICT(mode, slug) DO UPDATE SET ts=excluded.ts,
+                winner=excluded.winner, pnl=excluded.pnl, payout=excluded.payout,
+                condition_id=excluded.condition_id
+            """)
+        checkpoint = row.get("checkpoint")
+        if checkpoint is not None:
+            for key, value in checkpoint.items():
+                self.conn.execute(
+                    "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
 
     def copied_redemptions(self, mode: str, slug: str) -> list[tuple[str, str]]:
         with self._lock:
