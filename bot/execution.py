@@ -57,6 +57,9 @@ class PaperBroker:
     portfolio: Portfolio
     orders: dict[str, Resting] = field(default_factory=dict)
     ghosts: dict[str, Resting] = field(default_factory=dict)
+    # Fill a resting bid from maker BUY prints below its price (see
+    # books.apply_trade_print). On for the maker strategy.
+    trade_through: bool = False
 
     def place(
         self,
@@ -184,6 +187,7 @@ class PaperBroker:
                 trade_price=price,
                 trade_size=size,
                 taker_side=taker_side,
+                trade_through=self.trade_through,
             )
             order.queue_ahead = queue
             if got <= 0:

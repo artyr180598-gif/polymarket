@@ -262,3 +262,30 @@ def test_spot_move_wakes_the_quoting_loop():
     assert not event.is_set(), "$1 is noise"
     feed.apply({"e": "trade", "p": "60004", "T": 1_000_200}, now=1_000.2)
     assert event.is_set()
+
+
+def test_print_below_our_bid_fills_us_first_when_trade_through_is_on():
+    from bot.books import apply_trade_print
+
+    kw = dict(queue_ahead=D("50"), remaining=D("10"), our_price=D("0.60"),
+              trade_price=D("0.55"), trade_size=D("4"), taker_side="BUY")
+    assert apply_trade_print(**kw) == (D("50"), D("0")), "old rule unchanged by default"
+    assert apply_trade_print(**kw, trade_through=True) == (D("0"), D("4"))
+    # A print above us, or a taker-side print, never fills a bid.
+    assert apply_trade_print(**{**kw, "trade_price": D("0.65")}, trade_through=True)[1] == 0
+    assert apply_trade_print(**{**kw, "taker_side": "SELL"}, trade_through=True)[1] == 0
+
+
+def test_step_ahead_bids_one_tick_over_the_touch_only_inside_the_model():
+    base = dict(tick=D("0.01"), min_shares=D("5"), share_step=D("0.01"), clip_usd=D("16"),
+                window_spent=D("0"), window_cap=D("80"), side_spent={}, free_cash=D("2500"),
+                total_exposure=D("0"), exposure_cap=D("640"), hedge_cap=D("1.00"))
+    ahead = plan_quotes(_sides(), fair_up=D("0.70"), step_ahead=True, **base)
+    assert max(q.price for q in ahead if q.outcome == "Up") == D("0.61")
+    # Fair 0.62: cap 0.59 is under the touch, so no step ahead.
+    capped = plan_quotes(_sides(), fair_up=D("0.62"), step_ahead=True, **base)
+    assert max(q.price for q in capped if q.outcome == "Up") == D("0.59")
+    # Never at or through the ask (post-only).
+    tight = plan_quotes([SideBook("Up", D("0.60"), D("0.61")), SideBook("Down", D("0.37"), D("0.39"))],
+                        fair_up=D("0.80"), step_ahead=True, **base)
+    assert max(q.price for q in tight if q.outcome == "Up") == D("0.60")

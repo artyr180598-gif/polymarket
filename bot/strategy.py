@@ -156,6 +156,7 @@ def plan_quotes(
     fair_open_min: Decimal = FAIR_OPEN_MIN,
     hedge_over_fair: Decimal = FAIR_HEDGE_OVER,
     fair_move: Decimal = Decimal(0),
+    step_ahead: bool = False,
 ) -> list[Quote]:
     """Up to three resting bids per outcome.
 
@@ -228,7 +229,11 @@ def plan_quotes(
         if not allow_open:
             continue
         if fair is not None:
-            anchor = _on_tick(min(touch, fair[outcome] - edge), tick)
+            top = touch
+            if step_ahead and (ask is None or touch + tick < ask):
+                # One tick better than the best bid: front of the queue.
+                top = touch + tick
+            anchor = _on_tick(min(top, fair[outcome] - edge), tick)
             if anchor > OPEN_BID_MAX or anchor < open_min or touch - anchor > FAIR_MAX_SHADE:
                 continue
             if ask is not None and anchor >= ask:
