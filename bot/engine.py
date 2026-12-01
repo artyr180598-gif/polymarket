@@ -4224,7 +4224,9 @@ class TradingEngine:
         elif self.spot is not None and fair_p is None:
             why = "нет оценки модели (цена BTC)"
         elif budget["window_spent"] + budget["ghost_here"] >= D(str(self.cfg.max_window_risk_usd)):
-            why = "лимит на рынок исчерпан"
+            why = ("лимит на рынок исчерпан" if budget["ghost_here"] <= 0 else
+                   f"лимит на рынок: в позициях ${budget['window_spent']:.0f} + снятые заявки ждут "
+                   f"подтверждения ленты ${budget['ghost_here']:.0f}")
         elif budget["total_exposure"] >= D(str(self.cfg.max_total_exposure_usd)):
             why = "лимит всех позиций исчерпан"
         elif budget["free_cash"] <= 0:
@@ -4239,6 +4241,8 @@ class TradingEngine:
                                   None if s.best_ask is None else float(s.best_ask)] for s in sides},
             "held": {k: float(v) for k, v in held_shares.items()},
             "spent": float(budget["window_spent"] + budget["ghost_here"]),
+            "cost": float(budget["window_spent"]),
+            "ghost": float(budget["ghost_here"]),
             "quotes": len(quotes),
             "top": {o: float(max(q.price for q in quotes if q.outcome == o))
                     for o in {q.outcome for q in quotes}},

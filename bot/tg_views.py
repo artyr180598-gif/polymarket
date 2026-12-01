@@ -325,7 +325,6 @@ def positions(rows: list[dict], page: int, per_page: int = 6) -> tuple[str, dict
     buttons = []
     for offset, row in enumerate(chunk):
         index = page * per_page + offset
-        pnl = row.get("unrealized")
         mark = "" if row.get("mark_source") == "best_bid" else " ≈"
         lines.append(
             f"<b>{index + 1}. {market_name(row['slug'])} · {outcome_ru(row['outcome'])}</b>\n"
@@ -346,7 +345,6 @@ def position_detail(row: dict | None, index: int) -> tuple[str, dict]:
         return "Позиция уже закрыта.", kb([btn("⬅️ К позициям", "pos:0")], BACK)
     shares = dec(row["shares"]) or Decimal(0)
     cost = (dec(row["cost"]) or Decimal(0)) + (dec(row["fees"]) or Decimal(0))
-    pnl = row.get("unrealized")
     source = {"best_bid": "свежая цена покупателя", "cached_bid": "последняя известная цена",
               "entry_fallback": "цена входа (свежей цены нет)"}.get(row.get("mark_source"), "")
     lines = [

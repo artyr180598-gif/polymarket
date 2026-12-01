@@ -393,7 +393,7 @@ def test_cancelled_orders_count_against_the_market_cap(tmp_path):
         engine.paper.cancel(oid)  # ghost: $48 may still fill
         _drive(engine, window)
         assert window.plan["spent"] >= 48 and window.plan["quotes"] == 0
-        assert window.plan["why"] == "лимит на рынок исчерпан"
+        assert window.plan["why"].startswith("лимит на рынок") and window.plan["ghost"] >= 48
     finally:
         engine.ledger.close()
 

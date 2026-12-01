@@ -96,7 +96,6 @@ class WalletProfileStore:
     def _db_path_for(self, address: str, prefer_default: bool = False) -> str:
         if prefer_default:
             return self.default_db_path
-        parent = Path(self.default_db_path).parent
         return self.default_db_path
 
     def ensure(self, address: str, size_mode: str = "adaptive",
