@@ -51,6 +51,16 @@ class SpotFeed:
         self.messages = 0
         self.last_trade_lag_ms: float | None = None
         self._running = False
+        # Set when the price moved >= move_usd since the last signal; the
+        # engine re-prices its bids at once instead of waiting for the timer.
+        self.move_usd = 3.0
+        self._signal_price = 0.0
+        self._moved: asyncio.Event | None = None
+
+    def moved_event(self) -> asyncio.Event:
+        if self._moved is None:
+            self._moved = asyncio.Event()
+        return self._moved
 
     # ---- public --------------------------------------------------------------
 
@@ -87,6 +97,10 @@ class SpotFeed:
         self.messages += 1
         self.last_trade_lag_ms = round((now - ts) * 1000.0, 1)
         self.prices.add(ts, price, now=now)
+        if abs(price - self._signal_price) >= self.move_usd:
+            self._signal_price = price
+            if self._moved is not None:
+                self._moved.set()
 
     def apply_klines(self, rows: Any, now: float | None = None) -> int:
         """Kline rows [openTime ms, o, h, l, close, ...]: close of second k at k.

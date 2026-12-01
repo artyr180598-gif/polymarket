@@ -29,6 +29,8 @@ from dataclasses import dataclass
 TWAP_SECONDS = 60
 TWAP_LAG = 5
 SIGMA_LOOKBACK = 600
+# How long a resting bid can be stale after BTC moves: feed + loop + cancel.
+REACTION_S = 2.0
 
 
 class SecondPrices:
@@ -86,6 +88,10 @@ class FairQuote:
     sd: float
     sigma_1s: float
     spot: float
+    # Typical change of p_up over REACTION_S seconds (one-sigma BTC move).
+    # Fast markets get a wider safety margin: a bid that is fair now can be
+    # stale before it is cancelled, and that is exactly when sellers hit it.
+    move: float = 0.0
 
 
 def sigma_per_second(prices: SecondPrices, now_sec: int, lookback: int = SIGMA_LOOKBACK) -> float | None:
@@ -142,6 +148,11 @@ def fair_up(prices: SecondPrices, start_ts: float, end_ts: float, now: float) ->
     sd = math.sqrt(_var_sum(first, unknown)) * sigma / total if unknown else 0.0
     if sd <= 1e-12:
         p = 1.0 if mean >= start_avg else 0.0
+        move = 0.0
     else:
-        p = _phi((mean - start_avg) / sd)
-    return FairQuote(p_up=p, start_avg=start_avg, expected_end_avg=mean, sd=sd, sigma_1s=sigma, spot=spot)
+        z = (mean - start_avg) / sd
+        p = _phi(z)
+        density = math.exp(-0.5 * z * z) / math.sqrt(2.0 * math.pi)
+        move = min(0.5, density * (unknown / total) * sigma * math.sqrt(REACTION_S) / sd)
+    return FairQuote(p_up=p, start_avg=start_avg, expected_end_avg=mean, sd=sd, sigma_1s=sigma, spot=spot,
+                     move=move)

@@ -1021,15 +1021,15 @@ class Ledger:
         cond = " AND ts >= ?" if since is not None else ""
         if kind in ("all", "fill"):
             parts.append(f"SELECT 'fill' AS kind, ts, slug, outcome, shares, price, notional AS amount, "
-                         f"fee, '' AS winner, '' AS pnl FROM fills WHERE mode = ?{cond}")
+                         f"fee, '' AS winner, '' AS pnl, model_fair AS model FROM fills WHERE mode = ?{cond}")
             args += [mode] + ([float(since)] if since is not None else [])
         if kind in ("all", "merge"):
             parts.append(f"SELECT 'merge' AS kind, ts, slug, '' AS outcome, pairs AS shares, '1' AS price, "
-                         f"pairs AS amount, '0' AS fee, '' AS winner, pnl FROM merges WHERE mode = ?{cond}")
+                         f"pairs AS amount, '0' AS fee, '' AS winner, pnl, '' AS model FROM merges WHERE mode = ?{cond}")
             args += [mode] + ([float(since)] if since is not None else [])
         if kind in ("all", "result"):
             parts.append(f"SELECT 'result' AS kind, ts, slug, '' AS outcome, '' AS shares, '' AS price, "
-                         f"payout AS amount, '0' AS fee, winner, pnl FROM resolutions WHERE mode = ?{cond}")
+                         f"payout AS amount, '0' AS fee, winner, pnl, '' AS model FROM resolutions WHERE mode = ?{cond}")
             args += [mode] + ([float(since)] if since is not None else [])
         if not parts:
             return [], 0

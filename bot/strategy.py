@@ -155,6 +155,7 @@ def plan_quotes(
     min_edge: Decimal = FAIR_MIN_EDGE,
     fair_open_min: Decimal = FAIR_OPEN_MIN,
     hedge_over_fair: Decimal = FAIR_HEDGE_OVER,
+    fair_move: Decimal = Decimal(0),
 ) -> list[Quote]:
     """Up to three resting bids per outcome.
 
@@ -166,13 +167,16 @@ def plan_quotes(
 
     With ``fair_up`` (model probability of Up) every bid is capped at the
     model probability of its side minus ``min_edge``; hedges at that
-    probability plus ``hedge_over_fair``.
+    probability plus ``hedge_over_fair``. ``fair_move`` (how far the
+    probability moves on a typical 2-second BTC move) widens both margins:
+    in a fast market a bid goes stale before it can be cancelled.
     """
     fair: dict[str, Decimal] | None = None
     if fair_up is not None:
         fu = min(max(D(fair_up), Decimal(0)), Decimal(1))
         fair = {"Up": fu, "Down": Decimal(1) - fu}
-    edge = D(min_edge)
+    move = max(D(fair_move), Decimal(0))
+    edge = D(min_edge) + move
     open_min = D(fair_open_min) if fair is not None else OPEN_BID_MIN
     tick = D(tick)
     if tick <= 0:
@@ -211,7 +215,7 @@ def plan_quotes(
         if real[other] > real[outcome]:
             ceiling = hedge_cap_v - held_avg.get(other, Decimal(0))
             if fair is not None:
-                ceiling = min(ceiling, fair[outcome] + D(hedge_over_fair))
+                ceiling = min(ceiling, fair[outcome] + D(hedge_over_fair) - move)
             px = min(touch, ceiling)
             if px < BID_MIN or touch - px > HEDGE_SHADE:
                 continue
