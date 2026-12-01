@@ -88,6 +88,13 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
 
     @app.get("/api/compare", dependencies=[Depends(verify_read)])
     async def compare() -> JSONResponse:
+        if engine.cfg.strategy == "maker_ladder":
+            out = {"main": engine.statistics()}
+            if maker is not None:
+                out["cautious"] = maker.statistics()
+                out["cautious_health"] = maker.health()
+                out["cautious_audit"] = maker.verify_accounting()
+            return JSONResponse(out)
         out = {"copy": engine.statistics()}
         if maker is not None:
             out["maker"] = maker.statistics()

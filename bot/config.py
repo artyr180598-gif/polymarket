@@ -214,6 +214,11 @@ class BotConfig:
     # Size appearing at our price within this many seconds of placement is
     # counted ahead of us (we cannot prove we were first).
     maker_queue_grace_s: float = 1.0
+    # Second PAPER account with the most cautious fill rules (no bid over the
+    # touch, no fills from prints below our price). Same markets, same model:
+    # the lower bound of what the strategy could earn.
+    maker_twin: bool = False
+    maker_twin_db_path: str = ""
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -280,6 +285,24 @@ class BotConfig:
             telegram_chat_id="",
             copy_import_positions=False,
             maker_enabled=False,
+        )
+
+    def cautious_config(self) -> "BotConfig":
+        """The cautious twin of the maker account (own database, no Telegram)."""
+        import dataclasses
+
+        base = os.path.dirname(os.path.abspath(self.db_path)) or "."
+        return dataclasses.replace(
+            self,
+            db_path=self.maker_twin_db_path or os.path.join(base, "polybot-maker-cautious.db"),
+            maker_step_ahead=False,
+            maker_trade_through=False,
+            telegram_bot_token="",
+            telegram_chat_id="",
+            maker_enabled=False,
+            maker_twin=False,
+            paper_reset_id="",
+            paper_reset_once=False,
         )
 
     @property
@@ -401,6 +424,8 @@ class BotConfig:
             maker_trade_through=_flag("MAKER_TRADE_THROUGH", "true"),
             maker_order_latency_s=_float("MAKER_ORDER_LATENCY_S", 0.3, 0.0, 5.0),
             maker_queue_grace_s=_float("MAKER_QUEUE_GRACE_S", 1.0, 0.0, 30.0),
+            maker_twin=_flag("MAKER_TWIN", "false"),
+            maker_twin_db_path=os.getenv("MAKER_TWIN_DB_PATH", "").strip(),
             maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
             maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m") if t.lower() in TIMEFRAMES] or ["5m"],
             enabled_assets=assets,
