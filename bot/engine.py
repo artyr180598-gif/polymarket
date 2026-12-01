@@ -4275,6 +4275,14 @@ class TradingEngine:
         """
         from .books import size_at
 
+        grace = float(getattr(self.cfg, "maker_queue_grace_s", 1.0))
+        if grace > 0:
+            now_q = time.time()
+            for key, order_id in window.orders.items():
+                order = self.paper.orders.get(order_id)
+                if order is not None:
+                    bids_now, _ = books.get(order.outcome, ([], []))
+                    self.paper.observe_level(order_id, size_at(bids_now, order.price), now_q, grace)
         wanted = {f"{q.outcome}@{q.price}": q for q in quotes}
         by_outcome: dict[str, list] = {}
         for quote in quotes:

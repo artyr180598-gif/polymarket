@@ -105,6 +105,23 @@ class PaperBroker:
         )
         return order_id
 
+    def observe_level(self, order_id: str, level_size: Decimal, now: float, grace_s: float) -> None:
+        """Conservative queue: size that shows up at our price soon after we
+        placed is assumed to be ahead of us.
+
+        Our view of the book is a fraction of a second old and faster bots
+        place in the same instant, so 'first at a new price' is not something
+        we can claim with real money. Anything at our level within
+        ``grace_s`` of placement counts as ahead of us.
+        """
+        order = self.orders.get(order_id)
+        if order is None or now - order.placed_at > grace_s:
+            return
+        size = D(level_size)
+        if size > order.queue_ahead:
+            order.queue_ahead = size
+            order.queue_at_placement = max(order.queue_at_placement, size)
+
     def cancel(self, order_id: str) -> None:
         order = self.orders.pop(order_id, None)
         if order is None:
@@ -224,6 +241,7 @@ class PaperBroker:
                     role="MAKER",
                     placed_at=placed_at,
                     queue_ahead=queue_at_placement,
+                    book="through" if D(price) < order.price - Decimal("0.0005") else "level",
                     trade_ts=ts,
                 )
             )
