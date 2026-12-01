@@ -45,6 +45,18 @@ RUNG_SHARES = Decimal("10")
 # Hedge still splits the missing shares across three prices.
 _HEDGE_RUNGS = 3
 SIDE_BUDGET_FRACTION = Decimal("0.80")
+# Fair-value mode (bot/fair_value.py). A bid rests only while it is at least
+# MIN_EDGE under the model's probability for its side. Replaying 72 h of
+# @mo-money's BTC 5m fills, the ones bought >= 3¢ under the model earned
+# +5.3% per dollar (all fills: +3.2%); on our losing night the same filter
+# turns -12% into +15%. With a model the opening band is wide (the edge, not
+# the price, decides), and a bid may sit at most FAIR_MAX_SHADE under the touch.
+FAIR_MIN_EDGE = Decimal("0.03")
+FAIR_OPEN_MIN = Decimal("0.15")
+FAIR_MAX_SHADE = Decimal("0.10")
+# A hedge that completes a pair (sum <= hedge cap) may pay this much over the
+# model: locking the pair is worth a small expected-value cost.
+FAIR_HEDGE_OVER = Decimal("0.02")
 _LEVEL_WEIGHTS = (Decimal("0.50"), Decimal("0.30"), Decimal("0.20"))
 
 
@@ -139,6 +151,10 @@ def plan_quotes(
     ladder_step: Decimal = LADDER_STEP,
     rung_shares: Decimal = RUNG_SHARES,
     allow_open: bool = True,
+    fair_up: Decimal | None = None,
+    min_edge: Decimal = FAIR_MIN_EDGE,
+    fair_open_min: Decimal = FAIR_OPEN_MIN,
+    hedge_over_fair: Decimal = FAIR_HEDGE_OVER,
 ) -> list[Quote]:
     """Up to three resting bids per outcome.
 
@@ -147,7 +163,17 @@ def plan_quotes(
     does not lock a loss). The cap is on the average after the fill.
     With ``allow_open`` False only hedges of an already held side are
     planned: no new favourite ladder.
+
+    With ``fair_up`` (model probability of Up) every bid is capped at the
+    model probability of its side minus ``min_edge``; hedges at that
+    probability plus ``hedge_over_fair``.
     """
+    fair: dict[str, Decimal] | None = None
+    if fair_up is not None:
+        fu = min(max(D(fair_up), Decimal(0)), Decimal(1))
+        fair = {"Up": fu, "Down": Decimal(1) - fu}
+    edge = D(min_edge)
+    open_min = D(fair_open_min) if fair is not None else OPEN_BID_MIN
     tick = D(tick)
     if tick <= 0:
         tick = Decimal("0.01")
@@ -184,6 +210,8 @@ def plan_quotes(
         other = "Down" if outcome == "Up" else "Up"
         if real[other] > real[outcome]:
             ceiling = hedge_cap_v - held_avg.get(other, Decimal(0))
+            if fair is not None:
+                ceiling = min(ceiling, fair[outcome] + D(hedge_over_fair))
             px = min(touch, ceiling)
             if px < BID_MIN or touch - px > HEDGE_SHADE:
                 continue
@@ -194,6 +222,14 @@ def plan_quotes(
         if real[outcome] > real[other] > 0:
             continue
         if not allow_open:
+            continue
+        if fair is not None:
+            anchor = _on_tick(min(touch, fair[outcome] - edge), tick)
+            if anchor > OPEN_BID_MAX or anchor < open_min or touch - anchor > FAIR_MAX_SHADE:
+                continue
+            if ask is not None and anchor >= ask:
+                continue
+            chosen[outcome] = (anchor, ask, None)
             continue
         if touch > OPEN_BID_MAX or touch < OPEN_BID_MIN:
             continue
@@ -238,7 +274,7 @@ def plan_quotes(
             px = _on_tick(raw, tick)
             if px < BID_MIN or px > BID_MAX:
                 continue
-            if balance_to is None and px < OPEN_BID_MIN:
+            if balance_to is None and px < open_min:
                 continue
             if ask is not None and px >= ask:
                 continue

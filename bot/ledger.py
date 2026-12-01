@@ -21,6 +21,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "placed_at": "TEXT NOT NULL DEFAULT ''",
         "queue_ahead": "TEXT NOT NULL DEFAULT ''",
         "book": "TEXT NOT NULL DEFAULT ''",
+        "model_fair": "TEXT NOT NULL DEFAULT ''",
     },
     "merges": {
         "wallet": "TEXT NOT NULL DEFAULT " + "''",
@@ -621,6 +622,42 @@ class Ledger:
         except (TypeError, ValueError):
             return None
 
+    def model_edge_report(self, mode: str, since: float = 0.0) -> list[dict[str, Any]]:
+        """Fills of settled markets grouped by how far under the model they were bought.
+
+        Edge = model probability of the bought side at the print minus the
+        price. Profit of a fill is held to the official result (a merged
+        pair settles the same way). Fills without a model value are skipped.
+        """
+        buckets = (("ниже оценки модели", None, 0.0), ("0–3¢ дешевле модели", 0.0, 0.03),
+                   ("3–8¢ дешевле", 0.03, 0.08), ("8¢+ дешевле", 0.08, None))
+        acc = {name: [0.0, 0.0, 0] for name, _, _ in buckets}
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT f.outcome, f.price, f.shares, f.model_fair, r.winner
+                FROM fills f JOIN resolutions r ON r.mode = f.mode AND r.slug = f.slug
+                WHERE f.mode = ? AND f.ts >= ? AND f.model_fair != '' AND r.winner IN ('Up', 'Down')
+                """,
+                (mode, float(since)),
+            ).fetchall()
+        for row in rows:
+            try:
+                price, shares, fair = float(row["price"]), float(row["shares"]), float(row["model_fair"])
+            except (TypeError, ValueError):
+                continue
+            edge = fair - price
+            spent = price * shares
+            pnl = (shares - spent) if row["outcome"] == row["winner"] else -spent
+            for name, lo, hi in buckets:
+                if (lo is None or edge >= lo) and (hi is None or edge < hi):
+                    acc[name][0] += spent
+                    acc[name][1] += pnl
+                    acc[name][2] += 1
+                    break
+        return [{"bucket": name, "spent": round(v[0], 2), "pnl": round(v[1], 2), "fills": v[2]}
+                for name, v in acc.items()]
+
     def record_fill(self, **row: Any) -> None:
         with self._lock:
             self._insert(
@@ -643,6 +680,7 @@ class Ledger:
                     "placed_at": str(row.get("placed_at", "")),
                     "queue_ahead": str(row.get("queue_ahead", "")),
                     "book": str(row.get("book", "")),
+                    "model_fair": str(row.get("model_fair", "")),
                 },
             )
             self.conn.commit()

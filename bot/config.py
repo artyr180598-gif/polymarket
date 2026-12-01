@@ -191,8 +191,15 @@ class BotConfig:
     # an already held side still quote. In 72 h of @mo-money fills (646 BTC
     # 5m markets) the first minute earned +3.9…+5.8% per dollar and the last
     # two +1…+10%, while minutes 1–3 lost on each of the three days.
+    # Used only without the BTC price model (MAKER_FAIR=false). With the
+    # model the mid-window fills that are cheap vs the model are profitable
+    # (+3.3% / +11.5% in minutes 1 and 2 of @mo-money's fills).
     maker_quiet_from_s: int = 60
     maker_quiet_to_s: int = 180
+    # Live BTC price (public Binance stream) and the fair probability of Up.
+    # Without a fresh price no new ladders are opened (fail closed).
+    maker_fair: bool = True
+    maker_min_edge: float = 0.03
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -373,6 +380,8 @@ class BotConfig:
             maker_keep_ticks=_int("MAKER_KEEP_TICKS", 3, 0, 50),
             maker_quiet_from_s=_int("MAKER_QUIET_FROM_S", 60, 0, 300),
             maker_quiet_to_s=_int("MAKER_QUIET_TO_S", 180, 0, 300),
+            maker_fair=_flag("MAKER_FAIR", "true"),
+            maker_min_edge=_float("MAKER_MIN_EDGE", 0.03, 0.0, 0.30),
             maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
             maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m") if t.lower() in TIMEFRAMES] or ["5m"],
             enabled_assets=assets,
