@@ -59,3 +59,29 @@ def test_compare_api_returns_both_accounts(tmp_path):
     finally:
         main.ledger.close()
         twin.ledger.close()
+
+
+def test_refresh_always_changes_the_message_and_confirms(tmp_path):
+    cfg = _cfg(tmp_path)
+    main = TradingEngine(cfg)
+    try:
+        ctl = TelegramController(main)
+        posted, sent = [], []
+
+        async def post(method, payload):
+            posted.append((method, payload))
+            return 200, "{}", {}
+
+        async def send(text, keyboard=None, edit_id=None, html=True):
+            sent.append((text, edit_id))
+
+        ctl._session = object()
+        ctl._post = post  # type: ignore[method-assign]
+        ctl.send = send  # type: ignore[method-assign]
+        update = {"callback_query": {"id": "q1", "data": "pf",
+                                     "message": {"message_id": 7, "chat": {"id": 1}}}}
+        asyncio.run(ctl._dispatch(update))
+        assert sent and sent[0][1] == 7 and "🕒 обновлено" in sent[0][0]
+        assert ("answerCallbackQuery", {"callback_query_id": "q1", "text": "Обновлено"}) in posted
+    finally:
+        main.ledger.close()
