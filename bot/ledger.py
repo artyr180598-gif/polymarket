@@ -629,7 +629,7 @@ class Ledger:
         price. Profit of a fill is held to the official result (a merged
         pair settles the same way). Fills without a model value are skipped.
         """
-        buckets = (("ниже оценки модели", None, 0.0), ("0–3¢ дешевле модели", 0.0, 0.03),
+        buckets = (("дороже оценки модели", None, 0.0), ("0–3¢ дешевле модели", 0.0, 0.03),
                    ("3–8¢ дешевле", 0.03, 0.08), ("8¢+ дешевле", 0.08, None))
         acc = {name: [0.0, 0.0, 0] for name, _, _ in buckets}
         with self._lock:
