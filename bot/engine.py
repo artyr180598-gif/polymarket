@@ -560,7 +560,7 @@ class TradingEngine:
         self._replay_seq = 0
         self._last_accounting_check = 0.0
         self._ensure_journal_opening()
-        self.paper = PaperBroker(self.portfolio)
+        self.paper = PaperBroker(self.portfolio, trade_through=self._trade_through())
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -3907,7 +3907,7 @@ class TradingEngine:
             # Keep the in-memory PAPER ledger atomic even if a model invariant
             # rejects a row during import or settlement.
             self.portfolio = Portfolio.from_dict(portfolio_before)
-            self.paper = PaperBroker(self.portfolio)
+            self.paper = PaperBroker(self.portfolio, trade_through=self._trade_through())
             self._copy_position_seed_at_by_slug = seed_before
             self._note_once(
                 "positions-import-invalid", "ERROR",
@@ -4201,7 +4201,8 @@ class TradingEngine:
             allow_open=allow_open,
             fair_up=fair_p,
             min_edge=D(str(getattr(self.cfg, "maker_min_edge", 0.03))),
-            fair_move=fair_move,
+            fair_move=fair_move * D(str(getattr(self.cfg, "maker_move_k", 0.5))),
+            step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
         )
         await self._sync_quotes(window, quotes, books)
         await self._merge(window)
@@ -4214,6 +4215,9 @@ class TradingEngine:
         if at is None and not self.spot.healthy(now):
             return None
         return fair_up_model(self.spot.prices, window.start_ts, window.end_ts, now if at is None else at)
+
+    def _trade_through(self) -> bool:
+        return self.cfg.strategy == "maker_ladder" and bool(getattr(self.cfg, "maker_trade_through", True))
 
     def _quiet_phase(self, window: Window) -> bool:
         """5m windows: no new favourite ladders in the middle of the window."""

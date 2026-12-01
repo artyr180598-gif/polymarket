@@ -199,7 +199,16 @@ class BotConfig:
     # Live BTC price (public Binance stream) and the fair probability of Up.
     # Without a fresh price no new ladders are opened (fail closed).
     maker_fair: bool = True
-    maker_min_edge: float = 0.03
+    # Profit in dollars peaks near a 1c threshold on @mo-money's fills
+    # (68% of the volume at +5.0%); 3c keeps half the volume.
+    maker_min_edge: float = 0.01
+    # Extra margin = this x the 2-second move of the probability.
+    maker_move_k: float = 0.5
+    # Bid one tick above the best bid when the model allows (front of the
+    # queue, like the reference wallets).
+    maker_step_ahead: bool = True
+    # Paper fills also from prints below our price (seller swept through us).
+    maker_trade_through: bool = True
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -381,7 +390,10 @@ class BotConfig:
             maker_quiet_from_s=_int("MAKER_QUIET_FROM_S", 60, 0, 300),
             maker_quiet_to_s=_int("MAKER_QUIET_TO_S", 180, 0, 300),
             maker_fair=_flag("MAKER_FAIR", "true"),
-            maker_min_edge=_float("MAKER_MIN_EDGE", 0.03, 0.0, 0.30),
+            maker_min_edge=_float("MAKER_MIN_EDGE", 0.01, 0.0, 0.30),
+            maker_move_k=_float("MAKER_MOVE_K", 0.5, 0.0, 5.0),
+            maker_step_ahead=_flag("MAKER_STEP_AHEAD", "true"),
+            maker_trade_through=_flag("MAKER_TRADE_THROUGH", "true"),
             maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
             maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m") if t.lower() in TIMEFRAMES] or ["5m"],
             enabled_assets=assets,

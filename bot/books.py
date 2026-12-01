@@ -86,6 +86,7 @@ def apply_trade_print(
     trade_price: Decimal,
     trade_size: Decimal,
     taker_side: str,
+    trade_through: bool = False,
 ) -> tuple[Decimal, Decimal]:
     """Return (new_queue_ahead, shares_filled).
 
@@ -93,6 +94,13 @@ def apply_trade_print(
     the size of that print. A maker SELL or a taker BUY traded the ask.
     A print above us traded a better bid. A print below us traded a worse
     bid. We never fill more than the print itself.
+
+    With ``trade_through`` a maker BUY *below* our price fills us too: the
+    seller hit a worse bid while ours was resting at a better price, so in
+    the real book (price-time priority) our bid would have traded first,
+    ahead of the whole queue at our level. Without it a paper bid that is
+    the best bid could never fill, and every sweep through our level was
+    silently missed.
     """
     queue = D(queue_ahead)
     left = D(remaining)
@@ -102,6 +110,8 @@ def apply_trade_print(
     if (taker_side or "").upper() != "BUY":
         return queue, _ZERO
     # Half a thousandth: 0.570000 and 0.57 are the same level, 0.569 is not.
+    if trade_through and D(trade_price) < D(our_price) - Decimal("0.0005"):
+        return _ZERO, min(left, size)
     if abs(D(trade_price) - D(our_price)) > Decimal("0.0005"):
         return queue, _ZERO
     queue -= size
