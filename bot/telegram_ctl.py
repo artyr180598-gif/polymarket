@@ -177,11 +177,14 @@ class TelegramController:
             await self._deliver(text, keyboard, edit_id, html)
             await asyncio.sleep(0.35)
 
-    async def _answer(self, callback_id: str) -> None:
+    async def _answer(self, callback_id: str, text: str = "") -> None:
         if not self._session or not callback_id:
             return
         try:
-            await self._post("answerCallbackQuery", {"callback_query_id": callback_id})
+            payload = {"callback_query_id": callback_id}
+            if text:
+                payload["text"] = text
+            await self._post("answerCallbackQuery", payload)
         except Exception:  # noqa: BLE001
             pass
 
@@ -218,10 +221,15 @@ class TelegramController:
             query = update["callback_query"]
             message = query.get("message") or {}
             chat_id = str((message.get("chat") or {}).get("id", "")).strip()
-            await self._answer(query.get("id", ""))
             if chat_id != self.chat_id:
+                await self._answer(query.get("id", ""))
                 return
             reply, keyboard = await self.handle(query.get("data") or "m", callback=True)
+            # A visible time stamp: a refresh always changes the message, so
+            # Telegram never answers "not modified" and the screen visibly
+            # updates even when the numbers did not move.
+            reply = f"{reply}\n\n🕒 обновлено {time.strftime('%H:%M:%S', time.gmtime())} UTC"
+            await self._answer(query.get("id", ""), "Обновлено")
             await self.send(reply, keyboard=keyboard, edit_id=message.get("message_id"))
 
     # ---- routing -------------------------------------------------------------
