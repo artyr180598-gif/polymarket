@@ -301,6 +301,17 @@ class TelegramController:
                 frames.append(rest)
             engine.update_setting("enabled_timeframes", [t for t in TIMEFRAMES if t in frames])
             return self._settings_screen()
+        if self._maker_mode and head in ("cmp", "mk") and self.maker is not None:
+            if head == "mk" and rest == "pause":
+                self.maker.pause()
+            elif head == "mk" and rest == "resume":
+                self.maker.resume()
+            return v.twin_compare(
+                engine.statistics(), engine.health(),
+                self.maker.statistics(), self.maker.health(),
+                engine.ledger.model_edge_report(engine.mode),
+                self.maker.ledger.model_edge_report(self.maker.mode),
+            )
         if self._maker_mode and head in ("w", "wadd", "wchk", "wsw", "sm", "smy", "sa", "sat", "adv", "cmp"):
             text, keyboard = self._main()
             return "ℹ️ В мейкер-стратегии кошелёк не копируется — этот раздел не используется.\n\n" + text, keyboard
@@ -393,7 +404,8 @@ class TelegramController:
 
     def _main(self) -> tuple[str, dict]:
         if self._maker_mode:
-            return v.maker_main_menu(self.engine.health(), self.engine.statistics())
+            return v.maker_main_menu(self.engine.health(), self.engine.statistics(),
+                                     twin=self.maker.statistics() if self.maker is not None else None)
         return v.main_menu(self.engine.health(), self.engine.statistics())
 
     def _status_screen(self) -> tuple[str, dict]:

@@ -688,6 +688,39 @@ def compare(copy_stats: dict, copy_health: dict, maker_stats: dict | None,
     return "\n".join(lines), kb(*rows, [btn("🔄 Обновить", "cmp")], BACK)
 
 
+def _edge_lines(report: list[dict] | None) -> list[str]:
+    out = []
+    for r in report or []:
+        if not r.get("fills"):
+            continue
+        p = 100 * r["pnl"] / r["spent"] if r["spent"] else 0.0
+        out.append(f"    {r['bucket']}: {usd(r['spent'])} → {usd(r['pnl'], sign=True)} ({p:+.1f}%)")
+    return out or ["    пока нет закрытых рынков"]
+
+
+def twin_compare(main_stats: dict, main_health: dict, twin_stats: dict, twin_health: dict,
+                 main_report: list[dict] | None = None, twin_report: list[dict] | None = None) -> tuple[str, dict]:
+    lines = ["⚖️ <b>Оптимистично / осторожно</b> (оба счёта виртуальные)", ""]
+    lines += _account_lines("📈 Основной учёт", main_stats, main_health)
+    lines += ["  Проверка модели:"] + _edge_lines(main_report)
+    lines.append("")
+    lines += _account_lines("🛡 Осторожный учёт", twin_stats, twin_health)
+    lines += ["  Проверка модели:"] + _edge_lines(twin_report)
+    lines += [
+        "",
+        "Одна стратегия, одни рынки, одна модель. Разница только в бумажных исполнениях:",
+        "• основной — заявка может стоять на 1¢ лучше лучшей цены и исполняется, когда",
+        "  продавец прошёл ниже нашей цены (в настоящем стакане мы были бы первыми);",
+        "• осторожный — только в очереди по текущей цене и только сделками по нашей цене.",
+        "Настоящие деньги, скорее всего, окажутся между ними. Для перехода на реальные",
+        "деньги нужен плюс и в осторожном учёте на сотнях рынков.",
+    ]
+    paused = twin_health.get("status") == "paused"
+    rows = [[btn("▶️ Запустить осторожный счёт", "mk:resume") if paused
+             else btn("⏸ Пауза осторожного счёта", "mk:pause")]]
+    return "\n".join(lines), kb(*rows, [btn("🔄 Обновить", "cmp")], BACK)
+
+
 def help_menu() -> tuple[str, dict]:
     text = "❓ <b>Помощь</b>\n\nВыберите тему."
     rows = [[btn(title, f"hp:{key}")] for key, (title, _) in HELP_TOPICS.items()]
@@ -701,7 +734,7 @@ def help_topic(key: str) -> tuple[str, dict]:
 
 # ---- maker strategy screens ----------------------------------------------------
 
-def maker_main_menu(health: dict, stats: dict) -> tuple[str, dict]:
+def maker_main_menu(health: dict, stats: dict, twin: dict | None = None) -> tuple[str, dict]:
     status = STATUS.get(health.get("status", ""), "❔ Неизвестно")
     lines = [
         "🤖 <b>PolyBot — мейкер-стратегия (PAPER)</b>",
@@ -712,9 +745,13 @@ def maker_main_menu(health: dict, stats: dict) -> tuple[str, dict]:
         f"Капитал: <b>{usd(stats.get('equity'))}</b>" + ("" if stats.get("valuation_complete") else " ≈"),
         f"Итог: {usd(stats.get('total_pnl'), sign=True)} ({pct(stats.get('return_pct'))})",
     ]
+    if twin is not None:
+        lines.append(f"Осторожный учёт (нижняя граница): {usd(twin.get('total_pnl'), sign=True)} "
+                     f"({pct(twin.get('return_pct'))})")
     if not stats.get("accounting_ok", True):
         lines.append("🔴 Найдено расхождение в учёте — откройте «Здоровье системы».")
     keyboard = kb(
+        *([[btn("⚖️ Оптимистично / осторожно", "cmp")]] if twin is not None else []),
         [btn("📊 Мой портфель", "pf"), btn("🤖 Работа бота", "bot")],
         [btn("📈 Открытые позиции", "pos:0"), btn("📜 История", "h:all:d:0")],
         [btn("💰 Статистика", "st"), btn("🧠 Стратегия", "strat")],

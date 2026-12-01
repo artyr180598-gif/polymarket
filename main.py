@@ -35,6 +35,9 @@ def main() -> None:
     # Second PAPER account: the market-making way the copied wallets trade.
     maker = (TradingEngine(cfg.maker_config())
              if cfg.maker_enabled and cfg.strategy == "copy_wallet" else None)
+    if maker is None and cfg.strategy == "maker_ladder" and cfg.maker_twin:
+        # Cautious twin: same strategy and markets, strictest paper fills.
+        maker = TradingEngine(cfg.cautious_config())
     tg = TelegramController(engine, maker=maker)
 
     @asynccontextmanager
