@@ -47,6 +47,13 @@ class SecondPrices:
         if not (price > 0 and math.isfinite(price)):
             return
         sec = int(ts)
+        if self.last_second and self.last_second < sec - 1 and sec - self.last_second <= 120:
+            # Quiet seconds without a trade keep the previous price, exactly
+            # like a Binance 1-second kline (close = previous close). Without
+            # this a calm market looked like a data gap and the model refused
+            # to price whole windows.
+            for gap in range(self.last_second + 1, sec):
+                self.prices.setdefault(gap, self.last_price)
         self.prices[sec] = float(price)
         if sec >= self.last_second:
             self.last_second = sec

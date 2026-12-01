@@ -251,10 +251,12 @@ def _strategy_lines(cfg) -> list[str]:
         *((
             "Цена BTC в реальном времени (публичный поток Binance): бот считает справедливую вероятность «Вверх» "
             "по правилу рынка — средняя цена за последние 60 с окна против средней за 60 с до его начала.",
-            f"Заявка стоит, только пока она дешевле этой вероятности хотя бы на {cfg.maker_min_edge * 100:g}¢; "
-            "если BTC пошёл против неё — заявка снимается.",
+            f"Заявка стоит, только пока она дешевле этой вероятности хотя бы на {cfg.maker_min_edge * 100:g}¢ "
+            "плюс запас на скорость рынка; если BTC пошёл против неё — заявка снимается сразу.",
             "Без свежей цены BTC новые заявки не ставятся.",
-            "Лестница до 6 заявок по 10 акций с шагом 1¢ от лучшей цены вниз.",
+            f"Лестница до {cfg.ladder_rungs} заявок по {cfg.rung_shares:g} акций с шагом 1¢; первая — на 1¢ лучше лучшей цены, "
+            "если это всё ещё дешевле оценки.",
+            "Можно докупать сторону, которой уже больше, — решает перевес по модели, а не баланс сторон.",
         ) if getattr(cfg, "maker_fair", True) else (
             "Вход: сторона-фаворит с ценой 55–95¢, лестница до 6 заявок по 10 акций с шагом 1¢.",
             (f"В 5-минутных окнах с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые лесенки не ставятся."
@@ -423,6 +425,8 @@ class Window:
     prints_seeded: bool = False
     resolved: bool = False
     reported: bool = False
+    # Last quoting decision, for diagnostics (/api/state windows[].plan).
+    plan: dict = field(default_factory=dict)
     # Copy-mode bookkeeping: marks are only cosmetic, so they refresh slower
     # than the trade loop; resolution checks are rate limited too.
     marks_at: float = 0.0
@@ -560,7 +564,7 @@ class TradingEngine:
         self._replay_seq = 0
         self._last_accounting_check = 0.0
         self._ensure_journal_opening()
-        self.paper = PaperBroker(self.portfolio, trade_through=self._trade_through())
+        self.paper = PaperBroker(self.portfolio, trade_through=self._trade_through(), latency_s=self._order_latency())
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -3907,7 +3911,7 @@ class TradingEngine:
             # Keep the in-memory PAPER ledger atomic even if a model invariant
             # rejects a row during import or settlement.
             self.portfolio = Portfolio.from_dict(portfolio_before)
-            self.paper = PaperBroker(self.portfolio, trade_through=self._trade_through())
+            self.paper = PaperBroker(self.portfolio, trade_through=self._trade_through(), latency_s=self._order_latency())
             self._copy_position_seed_at_by_slug = seed_before
             self._note_once(
                 "positions-import-invalid", "ERROR",
@@ -4143,6 +4147,8 @@ class TradingEngine:
             return
 
         if self.paused or self.halt_reason or not in_entry_window(window.seconds_from_start, window.seconds_to_end):
+            window.plan = {"at": round(window.seconds_from_start, 1), "quotes": 0,
+                           "why": "пауза" if self.paused else (self.halt_reason or "вне времени заявок")}
             self._cancel_window(window)
             await self._merge(window)
             return
@@ -4204,6 +4210,33 @@ class TradingEngine:
             fair_move=fair_move * D(str(getattr(self.cfg, "maker_move_k", 0.5))),
             step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
         )
+        if quotes:
+            why = ""
+        elif not books:
+            why = "нет стакана"
+        elif self.spot is not None and fair_p is None:
+            why = "нет оценки модели (цена BTC)"
+        elif budget["window_spent"] >= D(str(self.cfg.max_window_risk_usd)):
+            why = "лимит на рынок исчерпан"
+        elif budget["total_exposure"] >= D(str(self.cfg.max_total_exposure_usd)):
+            why = "лимит всех позиций исчерпан"
+        elif budget["free_cash"] <= 0:
+            why = "нет свободных денег"
+        else:
+            why = "нет перевеса по модели"
+        window.plan = {
+            "at": round(window.seconds_from_start, 1),
+            "fair_up": None if fair_p is None else float(fair_p),
+            "move": float(fair_move),
+            "touch": {s.outcome: [None if s.best_bid is None else float(s.best_bid),
+                                  None if s.best_ask is None else float(s.best_ask)] for s in sides},
+            "held": {k: float(v) for k, v in held_shares.items()},
+            "spent": float(budget["window_spent"]),
+            "quotes": len(quotes),
+            "top": {o: float(max(q.price for q in quotes if q.outcome == o))
+                    for o in {q.outcome for q in quotes}},
+            "why": why,
+        }
         await self._sync_quotes(window, quotes, books)
         await self._merge(window)
 
@@ -4215,6 +4248,9 @@ class TradingEngine:
         if at is None and not self.spot.healthy(now):
             return None
         return fair_up_model(self.spot.prices, window.start_ts, window.end_ts, now if at is None else at)
+
+    def _order_latency(self) -> float:
+        return float(getattr(self.cfg, "maker_order_latency_s", 0.3)) if self.cfg.strategy == "maker_ladder" else 0.0
 
     def _trade_through(self) -> bool:
         return self.cfg.strategy == "maker_ladder" and bool(getattr(self.cfg, "maker_trade_through", True))
@@ -4989,6 +5025,10 @@ class TradingEngine:
                     add("spot", "warning" if live else "waiting",
                         "нет свежей цены BTC — новые заявки не ставятся"
                         + (f" ({sp['last_error']})" if sp["last_error"] else ""))
+            run_min = max(1.0, (now - self._started_at) / 60.0)
+            add("requests", "ok",
+                f"заявок поставлено {self.paper.placed_count}, снято {self.paper.cancel_count} "
+                f"(в среднем {(self.paper.placed_count + self.paper.cancel_count) / run_min:.0f} запросов в минуту)")
             add("quoting", "ok" if live else "waiting",
                 f"рынков в работе {len(live)}, заявок выставлено {resting}")
             if self.halt_reason:
@@ -5380,6 +5420,7 @@ class TradingEngine:
                         and not self.paused and not self.halt_reason
                     ),
                     "copying": self.cfg.strategy == "copy_wallet" and not w.resolved,
+                    "plan": w.plan,
                 }
                 for w in sorted(self.windows.values(), key=lambda w: w.end_ts)
                 if not w.resolved

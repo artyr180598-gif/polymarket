@@ -289,3 +289,59 @@ def test_step_ahead_bids_one_tick_over_the_touch_only_inside_the_model():
     tight = plan_quotes([SideBook("Up", D("0.60"), D("0.61")), SideBook("Down", D("0.37"), D("0.39"))],
                         fair_up=D("0.80"), step_ahead=True, **base)
     assert max(q.price for q in tight if q.outcome == "Up") == D("0.60")
+
+
+def test_model_keeps_buying_the_held_side_while_it_is_cheap():
+    base = dict(tick=D("0.01"), min_shares=D("5"), share_step=D("0.01"), clip_usd=D("48"),
+                window_spent=D("100"), window_cap=D("600"), side_spent={"Up": D("70"), "Down": D("5")},
+                free_cash=D("2000"), total_exposure=D("100"), exposure_cap=D("1800"), hedge_cap=D("1.00"),
+                held_shares={"Up": D("100"), "Down": D("20")}, held_avg={"Up": D("0.70"), "Down": D("0.25")},
+                rung_shares=D("30"))
+    sides = [SideBook("Up", D("0.78"), D("0.80")), SideBook("Down", D("0.20"), D("0.22"))]
+    quotes = plan_quotes(sides, fair_up=D("0.88"), step_ahead=True, **base)
+    ups = [q for q in quotes if q.outcome == "Up"]
+    assert ups and max(q.price for q in ups) == D("0.79"), "cheap held side is still bought"
+    # Without the model the old balancing rule still applies.
+    assert not [q for q in plan_quotes(sides, **base) if q.outcome == "Up"]
+
+
+def test_quiet_seconds_carry_the_last_price_so_the_model_still_prices():
+    prices = SecondPrices()
+    # A trade only every 4 seconds: most seconds have no print.
+    for sec in range(START - 900, START + 60, 4):
+        prices.add(sec + 0.5, 60000.0 + (sec % 7), now=sec)
+    assert prices.coverage(START - 65, START - 5) == 1.0
+    assert fair_up(prices, START, END, START + 60) is not None
+
+
+def _broker(latency=0.0):
+    from bot.accounting import Portfolio
+    from bot.execution import PaperBroker
+
+    port = Portfolio(initial_cash=D("1000"), cash=D("1000"))
+    return PaperBroker(port, trade_through=True, latency_s=latency)
+
+
+def test_one_print_is_shared_by_our_bids_never_counted_twice():
+    broker = _broker()
+    for price in ("0.61", "0.60", "0.59", "0.58"):
+        broker.place(outcome="Up", token_id="t", price=D(price), shares=D("30"),
+                     best_ask=D("0.62"), bid_size_at_price=D("0"))
+    for order in broker.orders.values():
+        order.placed_at = 100.0
+    fills = broker.on_trade("t", D("0.50"), D("45"), "BUY", trade_ts=105)
+    assert sum(f.shares for f in fills) == D("45"), "a 45-share print fills 45 shares in total"
+    assert [f.price for f in fills] == [D("0.61"), D("0.60")], "best price first"
+    assert [f.shares for f in fills] == [D("30"), D("15")]
+
+
+def test_order_latency_keeps_a_late_cancel_exposed():
+    broker = _broker(latency=0.3)
+    oid = broker.place(outcome="Up", token_id="t", price=D("0.60"), shares=D("10"),
+                       best_ask=D("0.62"), bid_size_at_price=D("0"))
+    broker.orders[oid].placed_at = 99.9
+    assert broker.on_trade("t", D("0.55"), D("5"), "BUY", trade_ts=100) == [], "not resting yet"
+    broker.cancel(oid)
+    broker.ghosts[oid].cancel_ts = 104.8
+    fills = broker.on_trade("t", D("0.55"), D("5"), "BUY", trade_ts=105)
+    assert fills and fills[0].shares == D("5"), "cancel at 104.8 reaches the book after 105"

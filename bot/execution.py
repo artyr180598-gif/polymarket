@@ -60,6 +60,14 @@ class PaperBroker:
     # Fill a resting bid from maker BUY prints below its price (see
     # books.apply_trade_print). On for the maker strategy.
     trade_through: bool = False
+    # Real orders reach and leave the CLOB with a delay (API round trip).
+    # An order counts as resting from placed_at + latency until
+    # cancel_ts + latency, so a cancel cannot dodge a print it would not
+    # have dodged with real money.
+    latency_s: float = 0.0
+    # Request counters (a real CLOB API rate-limits placements and cancels).
+    placed_count: int = 0
+    cancel_count: int = 0
 
     def place(
         self,
@@ -81,6 +89,7 @@ class PaperBroker:
         order_id = uuid.uuid4().hex[:12]
         if not self.portfolio.lock(order_id, notional):
             return None
+        self.placed_count += 1
         self.orders[order_id] = Resting(
             order_id=order_id,
             outcome=outcome,
@@ -103,6 +112,7 @@ class PaperBroker:
         # The tape lags the cancel. Keep the order and its cash lock until
         # prints from the resting interval have had time to arrive.
         order.cancel_ts = time.time()
+        self.cancel_count += 1
         self.ghosts[order.order_id] = order
 
     def release_expired_ghosts(
@@ -159,25 +169,35 @@ class PaperBroker:
         taker_side: str,
         trade_ts: float | None = None,
     ) -> list[Fill]:
-        """Fill only from a trade print at our price after we joined the book.
+        """Fill resting bids from one public print, as the real book would.
 
-        A ghost (cancelled, lock still held) fills only while it was resting:
-        ceil(placed_at) <= ts <= floor(cancel_ts).
+        The print's size is shared: a seller who sold ``size`` shares cannot
+        fill more than ``size`` of ours in total. Our bids take it in book
+        priority — best price first, then the earliest placed. A ghost
+        (cancelled, lock still held) fills only while it was resting:
+        ceil(placed_at + latency) <= ts <= floor(cancel_ts + latency).
         """
         fills: list[Fill] = []
-        for order in list(self.orders.values()) + list(self.ghosts.values()):
-            if order.token_id != token_id or order.remaining <= 0:
-                continue
+        if trade_ts is None:
+            return fills
+        ts = float(trade_ts)
+        left = D(size)
+        lat = max(0.0, float(self.latency_s))
+        candidates = [
+            o for o in list(self.orders.values()) + list(self.ghosts.values())
+            if o.token_id == token_id and o.remaining > 0
             # Timestamps are whole seconds. The queue snapshot already
             # includes prints from the second we joined, so anything strictly
             # before the next second is history, not a new fill.
-            if trade_ts is None:
-                continue
-            ts = float(trade_ts)
-            if ts < math.ceil(order.placed_at):
-                continue
-            if order.cancel_ts is not None and ts > math.floor(order.cancel_ts):
-                continue
+            and ts >= math.ceil(o.placed_at + lat)
+            and (o.cancel_ts is None or ts <= math.floor(o.cancel_ts + lat))
+        ]
+        candidates.sort(key=lambda o: (-o.price, o.placed_at))
+        for order in candidates:
+            if left <= 0:
+                # Our better bids took the whole print: with real money this
+                # seller never reached the lower level, so its queue stays.
+                break
             placed_at = order.placed_at
             queue_at_placement = order.queue_at_placement
             queue, got = apply_trade_print(
@@ -185,13 +205,14 @@ class PaperBroker:
                 remaining=order.remaining,
                 our_price=order.price,
                 trade_price=price,
-                trade_size=size,
+                trade_size=left,
                 taker_side=taker_side,
                 trade_through=self.trade_through,
             )
             order.queue_ahead = queue
             if got <= 0:
                 continue
+            left -= got
             order.remaining -= got
             fills.append(
                 Fill(

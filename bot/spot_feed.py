@@ -177,7 +177,13 @@ class SpotFeed:
                         failures = 0
                         # Fill the seconds missed while connecting.
                         await self.backfill(session, 20)
-                        await self._read(ws)
+                        # Official 1-second closes replace live values every
+                        # 30 s (same source the model was validated on).
+                        refresher = asyncio.ensure_future(self._refresh(session))
+                        try:
+                            await self._read(ws)
+                        finally:
+                            refresher.cancel()
                 except asyncio.CancelledError:
                     self.connected = False
                     raise
@@ -202,6 +208,14 @@ class SpotFeed:
                     continue
             await asyncio.sleep(backoff * random.uniform(0.8, 1.2))
             backoff = min(30.0, backoff * 2)
+
+    async def _refresh(self, session: aiohttp.ClientSession) -> None:
+        while self._running:
+            await asyncio.sleep(30)
+            try:
+                await self.backfill(session, 70)
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = f"refresh {type(exc).__name__}: {exc}"[:200]
 
     async def _read(self, ws) -> None:
         while self._running:
