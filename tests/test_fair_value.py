@@ -232,3 +232,33 @@ def test_model_report_groups_settled_fills_by_edge(tmp_path):
         assert "Проверка модели" in text and "8¢+ дешевле" in text
     finally:
         engine.ledger.close()
+
+
+def test_fast_market_widens_the_margin():
+    calm = _plan("0.70")
+    fast = plan_quotes(_sides(), fair_up=D("0.70"), fair_move=D("0.05"), tick=D("0.01"), min_shares=D("5"),
+                       share_step=D("0.01"), clip_usd=D("16"), window_spent=D("0"), window_cap=D("80"),
+                       side_spent={}, free_cash=D("2500"), total_exposure=D("0"), exposure_cap=D("640"),
+                       hedge_cap=D("1.00"))
+    assert max(q.price for q in calm if q.outcome == "Up") == D("0.60")
+    assert all(q.price <= D("0.62") for q in fast if q.outcome == "Up")  # 0.70 - 0.03 - 0.05
+    assert all(q.price <= D("0.22") for q in fast if q.outcome == "Down")
+
+
+def test_model_reports_how_fast_the_probability_moves():
+    prices = _flat(jitter=3.0)
+    q_early = fair_up(prices, START, END, START + 20)
+    q_late = fair_up(prices, START, END, END - 20)
+    assert q_early is not None and q_late is not None
+    assert 0 < q_early.move < 0.5 and q_late.move >= 0
+
+
+def test_spot_move_wakes_the_quoting_loop():
+    feed = SpotFeed()
+    event = feed.moved_event()
+    feed.apply({"e": "trade", "p": "60000", "T": 1_000_000}, now=1_000.0)
+    event.clear()
+    feed.apply({"e": "trade", "p": "60001", "T": 1_000_100}, now=1_000.1)
+    assert not event.is_set(), "$1 is noise"
+    feed.apply({"e": "trade", "p": "60004", "T": 1_000_200}, now=1_000.2)
+    assert event.is_set()

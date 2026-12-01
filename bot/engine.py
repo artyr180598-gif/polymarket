@@ -1788,7 +1788,28 @@ class TradingEngine:
                     self.paper.release_expired_ghosts(time.time(), self.cfg.tape_settle_s)
             except Exception as exc:  # noqa: BLE001
                 self._note_once("trade-loop", "ERROR", f"Торговля: {exc}", 10)
-            await asyncio.sleep(self._loop_interval())
+            await self._wait_next_tick()
+
+    async def _wait_next_tick(self) -> None:
+        """Sleep until the next quoting pass, or earlier if BTC moved.
+
+        A resting bid priced off the old BTC price is what fast sellers hit,
+        so a move of MOVE_USD wakes the loop at once (at most every 0.1 s).
+        """
+        interval = self._loop_interval()
+        if self.spot is None or not self.spot.healthy():
+            await asyncio.sleep(interval)
+            return
+        await asyncio.sleep(0.1)
+        moved = self.spot.moved_event()
+        if moved.is_set():
+            moved.clear()
+            return
+        try:
+            await asyncio.wait_for(moved.wait(), timeout=max(0.0, interval - 0.1))
+        except asyncio.TimeoutError:
+            return
+        moved.clear()
 
     def _loop_interval(self) -> float:
         """0.5 s with a live WebSocket book (no HTTP per tick), 2 s otherwise."""
@@ -4146,10 +4167,12 @@ class TradingEngine:
         # available to those bids: a re-quote cancels them first.
         budget = self._risk_budget(window)
         fair_p: Decimal | None = None
+        fair_move = _ZERO
         if self.spot is not None:
             fq = self._fair(window)
             if fq is not None:
                 fair_p = D(str(round(fq.p_up, 4)))
+                fair_move = D(str(round(fq.move, 4)))
                 self._last_fair[window.slug] = fq.p_up
             else:
                 self._last_fair.pop(window.slug, None)
@@ -4178,6 +4201,7 @@ class TradingEngine:
             allow_open=allow_open,
             fair_up=fair_p,
             min_edge=D(str(getattr(self.cfg, "maker_min_edge", 0.03))),
+            fair_move=fair_move,
         )
         await self._sync_quotes(window, quotes, books)
         await self._merge(window)
