@@ -4109,9 +4109,14 @@ class TradingEngine:
             except OrderBookNotFound:
                 break
             books[outcome] = (bids, asks)
-            best_bid, _, _ = touch(bids, asks)
+            best_bid, best_ask, _ = touch(bids, asks)
             if best_bid is not None:
                 self._set_mark(window.slug, outcome, best_bid)
+            elif best_ask is not None:
+                # A live book with sellers but no buyer at all: an almost
+                # certain loser. Nobody would pay for these shares, so they
+                # are worth $0 right now (fresh, not a stale old bid).
+                self._set_mark(window.slug, outcome, _ZERO)
         now_tape = time.time()
         if self.mode == "paper":
             if now_tape - window.tape_at >= float(getattr(self.cfg, "tape_poll_s", 2.0)):

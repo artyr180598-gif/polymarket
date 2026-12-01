@@ -396,3 +396,33 @@ def test_cancelled_orders_count_against_the_market_cap(tmp_path):
         assert window.plan["why"] == "лимит на рынок исчерпан"
     finally:
         engine.ledger.close()
+
+
+def test_side_without_any_bid_is_marked_zero_not_left_stale(tmp_path):
+    engine = _engine(tmp_path)
+    try:
+        import time as _t
+        window = _window(int(_t.time()) - 200)
+
+        async def book(token):
+            if token == "tu":
+                return [], [{"price": "0.01", "size": "500"}]   # nobody buys Up
+            return [{"price": "0.99", "size": "500"}], []
+
+        async def nothing(_w):
+            return []
+
+        async def no_merge(_w):
+            return D(0)
+
+        engine._book = book  # type: ignore[method-assign]
+        engine._paper_prints = nothing  # type: ignore[method-assign]
+        engine._merge = no_merge  # type: ignore[method-assign]
+        engine.marks[(window.slug, "Up")] = D("0.30")
+        engine.mark_updated_at[(window.slug, "Up")] = engine._clock() - 100
+        asyncio.run(engine._on_window(window))
+        assert engine.marks[(window.slug, "Up")] == 0
+        assert engine._clock() - engine.mark_updated_at[(window.slug, "Up")] < 5
+        assert engine.marks[(window.slug, "Down")] == D("0.99")
+    finally:
+        engine.ledger.close()
