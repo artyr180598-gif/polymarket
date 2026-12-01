@@ -213,32 +213,37 @@ def plan_quotes(
     chosen: dict[str, tuple[Decimal, Decimal | None, Decimal | None]] = {}
     for outcome, (touch, ask) in touches.items():
         other = "Down" if outcome == "Up" else "Up"
-        if real[other] > real[outcome]:
-            ceiling = hedge_cap_v - held_avg.get(other, Decimal(0))
-            if fair is not None:
-                ceiling = min(ceiling, fair[outcome] + D(hedge_over_fair) - move)
-            px = min(touch, ceiling)
-            if px < BID_MIN or touch - px > HEDGE_SHADE:
-                continue
-            if ask is not None and px >= ask:
-                continue
-            chosen[outcome] = (_on_tick(px, tick), ask, real[other] - real[outcome])
-            continue
-        if real[outcome] > real[other] > 0:
-            continue
-        if not allow_open:
-            continue
-        if fair is not None:
+        opening: Decimal | None = None
+        if fair is not None and allow_open:
+            # Model mode: any side that is cheap against the model may be
+            # bought, also the side we already hold more of (the reference
+            # wallet keeps large one-sided positions; the edge decides).
             top = touch
             if step_ahead and (ask is None or touch + tick < ask):
                 # One tick better than the best bid: front of the queue.
                 top = touch + tick
             anchor = _on_tick(min(top, fair[outcome] - edge), tick)
-            if anchor > OPEN_BID_MAX or anchor < open_min or touch - anchor > FAIR_MAX_SHADE:
-                continue
-            if ask is not None and anchor >= ask:
-                continue
-            chosen[outcome] = (anchor, ask, None)
+            if (open_min <= anchor <= OPEN_BID_MAX and touch - anchor <= FAIR_MAX_SHADE
+                    and (ask is None or anchor < ask)):
+                opening = anchor
+        if real[other] > real[outcome]:
+            ceiling = hedge_cap_v - held_avg.get(other, Decimal(0))
+            if fair is not None:
+                ceiling = min(ceiling, fair[outcome] + D(hedge_over_fair) - move)
+            px = min(touch, ceiling)
+            hedge_ok = px >= BID_MIN and touch - px <= HEDGE_SHADE and (ask is None or px < ask)
+            if opening is not None and (not hedge_ok or opening >= _on_tick(px, tick)):
+                chosen[outcome] = (opening, ask, None)
+            elif hedge_ok:
+                chosen[outcome] = (_on_tick(px, tick), ask, real[other] - real[outcome])
+            continue
+        if fair is not None:
+            if opening is not None:
+                chosen[outcome] = (opening, ask, None)
+            continue
+        if real[outcome] > real[other] > 0:
+            continue
+        if not allow_open:
             continue
         if touch > OPEN_BID_MAX or touch < OPEN_BID_MIN:
             continue
@@ -297,7 +302,10 @@ def plan_quotes(
                     continue
             if qty < min_shares:
                 continue
-            if not _pair_ok(outcome, px, qty, held_avg, held_shares, planned_high, pair_cap):
+            # The pair-sum cap protects hedges and the old ladder. A model
+            # opening is judged by its edge, not by the other side's price.
+            if (fair is None or hedging) and not _pair_ok(
+                    outcome, px, qty, held_avg, held_shares, planned_high, pair_cap):
                 continue
             notional = (qty * px).quantize(Decimal("0.000001"))
             if notional > room or notional > side_room or notional <= 0:

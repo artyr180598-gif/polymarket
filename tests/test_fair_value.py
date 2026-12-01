@@ -289,3 +289,26 @@ def test_step_ahead_bids_one_tick_over_the_touch_only_inside_the_model():
     tight = plan_quotes([SideBook("Up", D("0.60"), D("0.61")), SideBook("Down", D("0.37"), D("0.39"))],
                         fair_up=D("0.80"), step_ahead=True, **base)
     assert max(q.price for q in tight if q.outcome == "Up") == D("0.60")
+
+
+def test_model_keeps_buying_the_held_side_while_it_is_cheap():
+    base = dict(tick=D("0.01"), min_shares=D("5"), share_step=D("0.01"), clip_usd=D("48"),
+                window_spent=D("100"), window_cap=D("600"), side_spent={"Up": D("70"), "Down": D("5")},
+                free_cash=D("2000"), total_exposure=D("100"), exposure_cap=D("1800"), hedge_cap=D("1.00"),
+                held_shares={"Up": D("100"), "Down": D("20")}, held_avg={"Up": D("0.70"), "Down": D("0.25")},
+                rung_shares=D("30"))
+    sides = [SideBook("Up", D("0.78"), D("0.80")), SideBook("Down", D("0.20"), D("0.22"))]
+    quotes = plan_quotes(sides, fair_up=D("0.88"), step_ahead=True, **base)
+    ups = [q for q in quotes if q.outcome == "Up"]
+    assert ups and max(q.price for q in ups) == D("0.79"), "cheap held side is still bought"
+    # Without the model the old balancing rule still applies.
+    assert not [q for q in plan_quotes(sides, **base) if q.outcome == "Up"]
+
+
+def test_quiet_seconds_carry_the_last_price_so_the_model_still_prices():
+    prices = SecondPrices()
+    # A trade only every 4 seconds: most seconds have no print.
+    for sec in range(START - 900, START + 60, 4):
+        prices.add(sec + 0.5, 60000.0 + (sec % 7), now=sec)
+    assert prices.coverage(START - 65, START - 5) == 1.0
+    assert fair_up(prices, START, END, START + 60) is not None

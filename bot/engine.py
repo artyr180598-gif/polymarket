@@ -423,6 +423,8 @@ class Window:
     prints_seeded: bool = False
     resolved: bool = False
     reported: bool = False
+    # Last quoting decision, for diagnostics (/api/state windows[].plan).
+    plan: dict = field(default_factory=dict)
     # Copy-mode bookkeeping: marks are only cosmetic, so they refresh slower
     # than the trade loop; resolution checks are rate limited too.
     marks_at: float = 0.0
@@ -4143,6 +4145,8 @@ class TradingEngine:
             return
 
         if self.paused or self.halt_reason or not in_entry_window(window.seconds_from_start, window.seconds_to_end):
+            window.plan = {"at": round(window.seconds_from_start, 1), "quotes": 0,
+                           "why": "пауза" if self.paused else (self.halt_reason or "вне времени заявок")}
             self._cancel_window(window)
             await self._merge(window)
             return
@@ -4204,6 +4208,33 @@ class TradingEngine:
             fair_move=fair_move * D(str(getattr(self.cfg, "maker_move_k", 0.5))),
             step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
         )
+        if quotes:
+            why = ""
+        elif not books:
+            why = "нет стакана"
+        elif self.spot is not None and fair_p is None:
+            why = "нет оценки модели (цена BTC)"
+        elif budget["window_spent"] >= D(str(self.cfg.max_window_risk_usd)):
+            why = "лимит на рынок исчерпан"
+        elif budget["total_exposure"] >= D(str(self.cfg.max_total_exposure_usd)):
+            why = "лимит всех позиций исчерпан"
+        elif budget["free_cash"] <= 0:
+            why = "нет свободных денег"
+        else:
+            why = "нет перевеса по модели"
+        window.plan = {
+            "at": round(window.seconds_from_start, 1),
+            "fair_up": None if fair_p is None else float(fair_p),
+            "move": float(fair_move),
+            "touch": {s.outcome: [None if s.best_bid is None else float(s.best_bid),
+                                  None if s.best_ask is None else float(s.best_ask)] for s in sides},
+            "held": {k: float(v) for k, v in held_shares.items()},
+            "spent": float(budget["window_spent"]),
+            "quotes": len(quotes),
+            "top": {o: float(max(q.price for q in quotes if q.outcome == o))
+                    for o in {q.outcome for q in quotes}},
+            "why": why,
+        }
         await self._sync_quotes(window, quotes, books)
         await self._merge(window)
 
@@ -5380,6 +5411,7 @@ class TradingEngine:
                         and not self.paused and not self.halt_reason
                     ),
                     "copying": self.cfg.strategy == "copy_wallet" and not w.resolved,
+                    "plan": w.plan,
                 }
                 for w in sorted(self.windows.values(), key=lambda w: w.end_ts)
                 if not w.resolved
