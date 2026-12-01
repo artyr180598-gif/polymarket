@@ -224,7 +224,7 @@ def maker_portfolio(stats: dict, capital: dict) -> tuple[str, dict]:
         f"🔒 Стоит в заявках: {usd(capital.get('locked_in_orders'))}"
         "  (деньги под выставленные заявки, вернутся при отмене)",
         f"📦 В купленных акциях: {usd(capital.get('positions_value'))}"
-        f" ({capital.get('positions_count', 0)} шт., куплено за {usd(capital.get('positions_cost'))})",
+        f" (позиций: {capital.get('positions_count', 0)}, куплено за {usd(capital.get('positions_cost'))})",
         f"✅ Можно ещё поставить в заявки: {usd(capital.get('available_for_new'))}"
         f" (лимит всех позиций {usd(capital.get('total_cap'))}, на рынок {usd(capital.get('window_cap'))})",
         "",
@@ -304,6 +304,17 @@ def bot_status(health: dict, info: dict) -> tuple[str, dict]:
     return "\n".join(lines), kb([toggle, btn("🔄 Обновить", "bot")], [btn("🧾 Здоровье системы", "hl")], BACK)
 
 
+def _pnl_text(row: dict) -> str:
+    """Result of an open lot: live, estimated at the last price, or awaiting the result."""
+    if row.get("unrealized") is not None and not row.get("ended"):
+        return usd(row["unrealized"], sign=True)
+    estimate = row.get("estimate")
+    if row.get("ended"):
+        return ("рынок закрыт, ждём официального итога"
+                + (f" · по последней цене ≈ {usd(estimate, sign=True)}" if estimate is not None else ""))
+    return f"≈ {usd(estimate, sign=True)} (по последней цене)" if estimate is not None else "≈ нет цены"
+
+
 def positions(rows: list[dict], page: int, per_page: int = 6) -> tuple[str, dict]:
     if not rows:
         return "📈 <b>Открытые позиции</b>\n\nОткрытых позиций нет.", kb(BACK)
@@ -319,7 +330,7 @@ def positions(rows: list[dict], page: int, per_page: int = 6) -> tuple[str, dict
         lines.append(
             f"<b>{index + 1}. {market_name(row['slug'])} · {outcome_ru(row['outcome'])}</b>\n"
             f"   {dec(row['shares']):.2f} шт · вход {dec(row['avg_price']):.3f} · сейчас {dec(row['mark']):.3f}{mark}\n"
-            f"   результат: {usd(pnl, sign=True) if pnl is not None else '≈ нет свежей цены'}"
+            f"   результат: {_pnl_text(row)}"
         )
         buttons.append(btn(f"🔎 {index + 1}", f"pd:{index}"))
     nav = []
@@ -348,7 +359,7 @@ def position_detail(row: dict | None, index: int) -> tuple[str, dict]:
         f"Текущая цена: {dec(row['mark']):.4f} ({source}"
         + (f", {row['mark_age_s']:.0f} с назад" if row.get("mark_age_s") is not None else "") + ")",
         f"Текущая оценка: {usd(row['value'])}",
-        f"Прибыль/убыток: {usd(pnl, sign=True) if pnl is not None else '≈ нет свежей цены'}",
+        f"Прибыль/убыток: {_pnl_text(row)}",
         "",
         "Если рынок закроется в пользу этой ставки, каждая акция принесёт $1, иначе $0.",
         f"<code>{esc(row['slug'])}</code>",

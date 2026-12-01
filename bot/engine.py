@@ -4192,7 +4192,9 @@ class TradingEngine:
             min_shares=window.min_shares,
             share_step=Decimal("0.01"),
             clip_usd=D(str(self.cfg.order_clip_usd)),
-            window_spent=budget["window_spent"],
+            # Cancelled orders can still be filled by prints from before the
+            # cancel (with real money too), so they count against the cap.
+            window_spent=budget["window_spent"] + budget["ghost_here"],
             window_cap=D(str(self.cfg.max_window_risk_usd)),
             side_spent=side_spent,
             free_cash=budget["free_cash"],
@@ -4216,7 +4218,7 @@ class TradingEngine:
             why = "нет стакана"
         elif self.spot is not None and fair_p is None:
             why = "нет оценки модели (цена BTC)"
-        elif budget["window_spent"] >= D(str(self.cfg.max_window_risk_usd)):
+        elif budget["window_spent"] + budget["ghost_here"] >= D(str(self.cfg.max_window_risk_usd)):
             why = "лимит на рынок исчерпан"
         elif budget["total_exposure"] >= D(str(self.cfg.max_total_exposure_usd)):
             why = "лимит всех позиций исчерпан"
@@ -4231,7 +4233,7 @@ class TradingEngine:
             "touch": {s.outcome: [None if s.best_bid is None else float(s.best_bid),
                                   None if s.best_ask is None else float(s.best_ask)] for s in sides},
             "held": {k: float(v) for k, v in held_shares.items()},
-            "spent": float(budget["window_spent"]),
+            "spent": float(budget["window_spent"] + budget["ghost_here"]),
             "quotes": len(quotes),
             "top": {o: float(max(q.price for q in quotes if q.outcome == o))
                     for o in {q.outcome for q in quotes}},
@@ -4606,7 +4608,9 @@ class TradingEngine:
             self._note("ERROR", f"MERGE учёт {window.slug}: {exc}")
             return _ZERO
         self.ledger.record_merge(mode=self.mode, slug=window.slug, pairs=pairs, pnl=pnl, tx=tx)
-        self._note("INFO", f"MERGE {pairs} пар · результат ${pnl} · {window.asset} {window.timeframe}", notify=True)
+        # Dozens of merges per market flooded the chat; the market's closing
+        # message carries the total (it includes every merge).
+        self._note("INFO", f"MERGE {pairs} пар · результат ${pnl} · {window.asset} {window.timeframe}")
         self._persist()
         return pnl
 
@@ -5284,6 +5288,10 @@ class TradingEngine:
                     "mark_age_s": round(mark_age_s, 1) if mark_age_s is not None else None,
                     "value": str(value),
                     "unrealized": str(usdc(value - lot.cost - lot.fees)) if mark_source == "best_bid" else None,
+                    # Estimate at the last known price, always available.
+                    "estimate": str(usdc(value - lot.cost - lot.fees)),
+                    "ended": bool(slug in self.windows and self.windows[slug].end_ts > 0
+                                  and self.windows[slug].seconds_to_end <= 0),
                 })
         return positions
 

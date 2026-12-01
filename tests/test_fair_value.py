@@ -226,7 +226,7 @@ def test_model_report_groups_settled_fills_by_edge(tmp_path):
                               winner="Up", pnl="0", payout="10")
         report = {r["bucket"]: r for r in led.model_edge_report("paper")}
         assert report["8¢+ дешевле"]["fills"] == 1 and report["8¢+ дешевле"]["pnl"] == 4.0
-        assert report["ниже оценки модели"]["fills"] == 1 and report["ниже оценки модели"]["pnl"] == -4.0
+        assert report["дороже оценки модели"]["fills"] == 1 and report["дороже оценки модели"]["pnl"] == -4.0
         assert sum(r["fills"] for r in report.values()) == 2, "unsettled and model-less fills are skipped"
         text, _ = _a.run(TelegramController(engine).handle("strat", callback=True))
         assert "Проверка модели" in text and "8¢+ дешевле" in text
@@ -362,3 +362,37 @@ def test_size_that_appears_at_our_price_right_after_placement_is_ahead_of_us():
                         best_ask=D("0.72"), bid_size_at_price=D("0"))
     broker.orders[oid2].placed_at = 100.0
     assert broker.on_trade("t", D("0.65"), D("5"), "BUY", trade_ts=103)[0].book == "through"
+
+
+def test_position_result_text_never_hides_the_number():
+    from bot.tg_views import _pnl_text
+
+    assert _pnl_text({"unrealized": "5", "estimate": "5", "ended": False}) == "+$5.00"
+    stale = _pnl_text({"unrealized": None, "estimate": "-2.5", "ended": False})
+    assert "−$2.50" in stale or "-$2.50" in stale
+    closed = _pnl_text({"unrealized": None, "estimate": "12", "ended": True})
+    assert "ждём официального итога" in closed and "+$12.00" in closed
+
+
+def test_cancelled_orders_count_against_the_market_cap(tmp_path):
+    import time as _t
+
+    engine = _engine(tmp_path)
+    try:
+        engine.cfg.max_window_risk_usd = 45.0
+        now = int(_t.time())
+        start = now - 60
+        rnd = random.Random(3)
+        for sec in range(start - 900, now + 1):
+            engine.spot.prices.add(sec, 60000.0 + rnd.gauss(0, 1.0), now=sec)
+        for sec in range(start + 1, now + 1):
+            engine.spot.prices.add(sec, 60150.0, now=sec)
+        window = _window(start)
+        oid = engine.paper.place(outcome="Up", token_id="tu", price=D("0.60"), shares=D("80"),
+                                 best_ask=D("0.62"), bid_size_at_price=D("0"))
+        engine.paper.cancel(oid)  # ghost: $48 may still fill
+        _drive(engine, window)
+        assert window.plan["spent"] >= 48 and window.plan["quotes"] == 0
+        assert window.plan["why"] == "лимит на рынок исчерпан"
+    finally:
+        engine.ledger.close()
