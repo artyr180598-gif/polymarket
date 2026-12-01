@@ -288,7 +288,8 @@ class TelegramController:
         if head == "strat":
             from .engine import _strategy_lines
 
-            return v.strategy(_strategy_lines(engine.cfg))
+            report = engine.ledger.model_edge_report(engine.mode) if self._maker_mode else None
+            return v.strategy(_strategy_lines(engine.cfg), report)
         if head == "tf":
             from .config import TIMEFRAMES
 

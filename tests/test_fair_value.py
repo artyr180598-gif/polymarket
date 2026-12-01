@@ -1,0 +1,234 @@
+"""BTC price model, spot feed parsing and fair-value quoting."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import random
+from decimal import Decimal
+
+from bot.fair_value import SecondPrices, _var_sum, fair_up, window_avg
+from bot.spot_feed import SpotFeed
+from bot.strategy import SideBook, plan_quotes
+
+D = Decimal
+START = 1_796_100_000
+END = START + 300
+
+
+def _flat(price=60000.0, start=START - 900, end=END, jitter=3.0, seed=1):
+    rnd = random.Random(seed)
+    prices = SecondPrices()
+    p = price
+    for sec in range(start, end):
+        p += rnd.gauss(0, jitter)
+        prices.add(sec, p, now=sec)
+    return prices
+
+
+def test_var_sum_matches_brute_force_random_walk_formula():
+    for first, count in ((1, 1), (1, 5), (3, 4), (60, 60)):
+        brute = sum(min(first + i, first + j) for i in range(count) for j in range(count))
+        assert _var_sum(first, count) == brute
+
+
+def test_settlement_average_uses_seconds_65_to_5_before_the_mark():
+    prices = SecondPrices()
+    for sec in range(START - 100, START + 10):
+        prices.add(sec, 100.0 if START - 65 <= sec < START - 5 else 999.0, now=sec)
+    assert window_avg(prices, START) == 100.0
+
+
+def test_no_model_without_the_start_average():
+    prices = SecondPrices()
+    for sec in range(START + 10, START + 100):  # feed started after the window
+        prices.add(sec, 60000.0, now=sec)
+    assert fair_up(prices, START, END, START + 100) is None
+
+
+def test_probability_tracks_the_move_and_converges_at_the_end():
+    prices = _flat(jitter=2.0)
+    start_avg = window_avg(prices, START)
+    # Push the price $200 above the start average for the last two minutes.
+    for sec in range(START + 180, END):
+        prices.add(sec, start_avg + 200, now=sec)
+    mid = fair_up(prices, START, END, START + 200)
+    late = fair_up(prices, START, END, END - 2)
+    assert mid is not None and late is not None
+    assert mid.p_up > 0.9 and late.p_up > 0.999
+    # A move down gives the mirror image.
+    for sec in range(START + 180, END):
+        prices.add(sec, start_avg - 200, now=sec)
+    assert fair_up(prices, START, END, START + 200).p_up < 0.1
+
+
+def test_even_window_is_near_half():
+    prices = SecondPrices()
+    rnd = random.Random(7)
+    for sec in range(START - 900, START + 30):
+        prices.add(sec, 60000.0 + rnd.choice((-1.0, 1.0)), now=sec)
+    q = fair_up(prices, START, END, START + 30)
+    assert q is not None and 0.3 < q.p_up < 0.7 and math.isfinite(q.sd)
+
+
+def test_spot_feed_parses_binance_trades_and_klines():
+    feed = SpotFeed()
+    feed.apply({"e": "trade", "p": "60853.03", "T": 1_796_115_151_407}, now=1_796_115_151.5)
+    feed.apply({"e": "trade", "p": "60860.00", "T": 1_796_115_151_900}, now=1_796_115_152.0)
+    feed.apply({"e": "bogus"})
+    feed.apply({"e": "trade", "p": "nan?", "T": 1})
+    assert feed.prices.at(1_796_115_151) == 60860.0  # last print of the second
+    assert feed.healthy(1_796_115_155) and not feed.healthy(1_796_115_170)
+    added = feed.apply_klines([[1_796_115_100_000, "1", "1", "1", "60000.5", "0"],
+                               ["bad"], [1_796_115_151_000, "1", "1", "1", "1.0", "0"]])
+    assert added == 1, "a kline must not overwrite the live newest second"
+    assert feed.prices.at(1_796_115_100) == 60000.5
+
+
+def _sides(up_bid="0.60", up_ask="0.62", down_bid="0.37", down_ask="0.39"):
+    return [SideBook("Up", D(up_bid), D(up_ask)), SideBook("Down", D(down_bid), D(down_ask))]
+
+
+def _plan(fair, **kw):
+    base = dict(tick=D("0.01"), min_shares=D("5"), share_step=D("0.01"), clip_usd=D("16"),
+                window_spent=D("0"), window_cap=D("80"), side_spent={}, free_cash=D("2500"),
+                total_exposure=D("0"), exposure_cap=D("640"), hedge_cap=D("1.00"))
+    base.update(kw)
+    return plan_quotes(_sides(), fair_up=None if fair is None else D(fair), **base)
+
+
+def test_bids_stay_at_least_the_edge_under_the_model():
+    quotes = _plan("0.70")  # Up worth 70¢, Down 30¢
+    ups = [q for q in quotes if q.outcome == "Up"]
+    assert ups and max(q.price for q in ups) <= D("0.67")
+    assert ups[0].price == D("0.60"), "touch is already 10¢ under fair: quote at the touch"
+    downs = [q for q in quotes if q.outcome == "Down"]
+    # Down's touch (37¢) is above its 30¢ value: only bids at <= 27¢ may rest.
+    assert all(q.price <= D("0.27") for q in downs)
+
+
+def test_overpriced_side_is_not_bought_and_far_cap_is_skipped():
+    assert _plan("0.50") == [] or all(q.price <= D("0.47") for q in _plan("0.50"))
+    # Up touch 60¢, fair 45¢: cap 42¢ is 18¢ under the touch -> no Up ladder.
+    assert not [q for q in _plan("0.45") if q.outcome == "Up"]
+
+
+def test_underdog_can_open_when_the_model_says_it_is_cheap():
+    quotes = _plan("0.45")  # Down worth 55¢, bid 37¢
+    downs = [q for q in quotes if q.outcome == "Down"]
+    assert downs and downs[0].price == D("0.37")
+
+
+def test_hedge_is_capped_near_the_model():
+    held = dict(held_shares={"Up": D("20")}, held_avg={"Up": D("0.60")})
+    hedges = _plan("0.90", **held)  # Down worth 10¢: do not pay 37¢ for it
+    assert not [q for q in hedges if q.outcome == "Down"]
+    hedges = _plan("0.62", **held)  # Down worth 38¢: hedge up to 40¢ allowed
+    assert [q for q in hedges if q.outcome == "Down"]
+
+
+def _engine(tmp_path):
+    from bot.engine import TradingEngine
+    from tests.copy_harness import cfg
+
+    return TradingEngine(cfg(db_path=str(tmp_path / "f.db"), strategy="maker_ladder", bankroll_usd=2500))
+
+
+def _window(start):
+    from bot.engine import Window
+
+    return Window(slug=f"btc-updown-5m-{start}", asset="BTC", timeframe="5m", condition_id="c",
+                  tokens={"Up": "tu", "Down": "td"}, start_ts=start, end_ts=start + 300,
+                  tick=D("0.01"), min_shares=D("5"), fee_rate=D("0"), fee_exponent=D("1"))
+
+
+def _drive(engine, window):
+    async def book(token):
+        if token == "tu":
+            return [{"price": "0.60", "size": "100"}], [{"price": "0.62", "size": "100"}]
+        return [{"price": "0.37", "size": "100"}], [{"price": "0.39", "size": "100"}]
+
+    async def no_prints(_w):
+        return []
+
+    async def no_merge(_w):
+        return D(0)
+
+    engine._book = book  # type: ignore[method-assign]
+    engine._paper_prints = no_prints  # type: ignore[method-assign]
+    engine._merge = no_merge  # type: ignore[method-assign]
+    engine.paused = False
+    asyncio.run(engine._on_window(window))
+
+
+def test_engine_opens_nothing_without_a_fresh_btc_price(tmp_path):
+    import time
+
+    engine = _engine(tmp_path)
+    try:
+        now = int(time.time())
+        window = _window(now - 60)
+        _drive(engine, window)
+        assert engine.paper.orders == {}, "fail closed: no price model, no ladder"
+        assert engine.health()  # health still renders
+    finally:
+        engine.ledger.close()
+
+
+def test_engine_quotes_under_the_model_and_records_it_on_fills(tmp_path):
+    import time
+
+    from bot.execution import Fill
+
+    engine = _engine(tmp_path)
+    try:
+        now = int(time.time())
+        start = now - 60
+        rnd = random.Random(3)
+        for sec in range(start - 900, now + 1):
+            engine.spot.prices.add(sec, 60000.0 + rnd.gauss(0, 1.0), now=sec)
+        for sec in range(start + 1, now + 1):  # BTC well above the start: Up is likely
+            engine.spot.prices.add(sec, 60150.0, now=sec)
+        window = _window(start)
+        _drive(engine, window)
+        orders = list(engine.paper.orders.values())
+        assert orders and all(o.outcome == "Up" for o in orders)
+        p_up = engine._last_fair[window.slug]
+        assert p_up > 0.9
+        assert all(o.price <= D(str(p_up)) - D("0.03") for o in orders)
+        order = orders[0]
+        engine._apply_fill(window, Fill(order_id=order.order_id, outcome="Up", shares=D("5"),
+                                        price=order.price, fee=D("0"), role="MAKER", trade_ts=now))
+        row = engine.ledger.conn.execute("SELECT model_fair FROM fills").fetchone()
+        assert row and float(row["model_fair"]) > 0.9
+        assert engine.verify_accounting(full=True)["ok"]
+        engine.running = True
+        assert any(c["name"] == "spot" for c in engine.health()["components"])
+        engine.running = False
+    finally:
+        engine.ledger.close()
+
+
+def test_model_report_groups_settled_fills_by_edge(tmp_path):
+    import asyncio as _a
+
+    from bot.telegram_ctl import TelegramController
+
+    engine = _engine(tmp_path)
+    try:
+        led = engine.ledger
+        common = dict(mode="paper", condition_id="c", asset="BTC", timeframe="5m", role="MAKER",
+                      fee="0", order_id="o")
+        led.record_fill(slug="s1", outcome="Up", shares="10", price="0.60", notional="6", model_fair="0.70", **common)
+        led.record_fill(slug="s1", outcome="Down", shares="10", price="0.40", notional="4", model_fair="0.38", **common)
+        led.record_fill(slug="s2", outcome="Up", shares="10", price="0.50", notional="5", model_fair="", **common)
+        led.record_resolution(mode="paper", slug="s1", condition_id="c", asset="BTC", timeframe="5m",
+                              winner="Up", pnl="0", payout="10")
+        report = {r["bucket"]: r for r in led.model_edge_report("paper")}
+        assert report["8¢+ дешевле"]["fills"] == 1 and report["8¢+ дешевле"]["pnl"] == 4.0
+        assert report["ниже оценки модели"]["fills"] == 1 and report["ниже оценки модели"]["pnl"] == -4.0
+        assert sum(r["fills"] for r in report.values()) == 2, "unsettled and model-less fills are skipped"
+        text, _ = _a.run(TelegramController(engine).handle("strat", callback=True))
+        assert "Проверка модели" in text and "8¢+ дешевле" in text
+    finally:
+        engine.ledger.close()

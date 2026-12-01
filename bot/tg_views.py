@@ -739,8 +739,19 @@ def maker_status(health: dict, info: dict) -> tuple[str, dict]:
         "",
         f"Рынков в работе сейчас: {len(markets)}",
     ]
+    fair = info.get("fair") or {}
     for slug in markets[:4]:
-        lines.append(f"  • {market_name(slug)}")
+        p = fair.get(slug)
+        model = (f" · модель: Вверх {p * 100:.0f}% / Вниз {(1 - p) * 100:.0f}%" if p is not None
+                 else (" · модель: нет цены BTC, новые заявки не ставятся" if info.get("spot") is not None else ""))
+        lines.append(f"  • {market_name(slug)}{model}")
+    spot = info.get("spot")
+    if spot is not None:
+        if spot.get("healthy"):
+            lines.append(f"Цена BTC: ${spot.get('price') or 0:,.0f} (Binance, задержка {spot.get('lag_ms') or 0:.0f} мс). "
+                         f"Заявки только на {float(info.get('min_edge') or 0) * 100:g}¢+ дешевле оценки модели.")
+        else:
+            lines.append("⚠️ Нет свежей цены BTC — новые заявки не ставятся, пока поток не восстановится.")
     lines.append(f"Выставлено заявок: {len(orders)} на {usd(info.get('locked_resting'))}")
     for order in orders[:8]:
         where = f" · {market_name(order['slug'])}" if order.get("slug") else ""
@@ -795,14 +806,24 @@ def maker_history(rows: list[dict], total: int, kind: str, period: str, page: in
     return "\n".join(lines)[:3900], kb(filters, periods, nav, BACK)
 
 
-def strategy(lines_in: list[str]) -> tuple[str, dict]:
+def strategy(lines_in: list[str], model_report: list[dict] | None = None) -> tuple[str, dict]:
     lines = ["🧠 <b>Как работает стратегия</b>", ""] + [f"• {esc(x)}" for x in lines_in] + [
         "",
-        "Откуда прибыль: мы покупаем по цене заявки (ниже рынка) и не платим комиссию.",
+        "Откуда прибыль: покупаем только то, что дешевле оценки по живой цене BTC, без комиссии.",
         "Если куплены обе стороны в сумме дешевле $1 — разница наша при любом исходе.",
         "Если куплена одна сторона — исход решает рынок (бывают минусовые рынки).",
-        "На дистанции так зарабатывают @mo-money и похожие кошельки (+$10.5k за 7 дней).",
+        "У @mo-money после покупки цена в среднем идёт в его сторону (+3–4% за 30 с) — он видит цену BTC раньше стакана.",
     ]
+    if model_report is not None:
+        lines += ["", "<b>Проверка модели</b> (закрытые рынки, сделка держится до итога):"]
+        if not any(r["fills"] for r in model_report):
+            lines.append("  пока нет закрытых рынков с оценкой модели")
+        for r in model_report:
+            if not r["fills"]:
+                continue
+            pct = 100 * r["pnl"] / r["spent"] if r["spent"] else 0.0
+            lines.append(f"  {r['bucket']}: потрачено {usd(r['spent'])}, итог {usd(r['pnl'], sign=True)} ({pct:+.1f}%), сделок {r['fills']}")
+        lines.append("Если модель права, чем дешевле сделки относительно оценки, тем лучше итог.")
     return "\n".join(lines), kb([btn("📜 История", "h:all:d:0"), btn("⚙️ Лимиты", "set")], BACK)
 
 

@@ -52,6 +52,8 @@ from .ledger import Ledger
 from .market_ws import MarketStream
 from .risk import REASON_CASH, buy_budget, clip_levels, spread_of
 from .wallet_profiles import WalletProfileStore
+from .fair_value import fair_up as fair_up_model
+from .spot_feed import SpotFeed
 from .strategy import in_entry_window, plan_quotes
 
 log = logging.getLogger(__name__)
@@ -246,14 +248,22 @@ def _strategy_lines(cfg) -> list[str]:
         "Только бумага (PAPER): виртуальные деньги, реальных ордеров нет.",
         f"Рынки: {', '.join(cfg.enabled_assets)} «Вверх или Вниз», окна {frames}.",
         "Бот заранее ставит лимитные заявки на покупку и ждёт, пока продавцы сами их исполнят (мейкер, без комиссии).",
-        "Вход: сторона-фаворит с ценой 55–95¢, лестница до 6 заявок по 10 акций с шагом 1¢.",
+        *((
+            "Цена BTC в реальном времени (публичный поток Binance): бот считает справедливую вероятность «Вверх» "
+            "по правилу рынка — средняя цена за последние 60 с окна против средней за 60 с до его начала.",
+            f"Заявка стоит, только пока она дешевле этой вероятности хотя бы на {cfg.maker_min_edge * 100:g}¢; "
+            "если BTC пошёл против неё — заявка снимается.",
+            "Без свежей цены BTC новые заявки не ставятся.",
+            "Лестница до 6 заявок по 10 акций с шагом 1¢ от лучшей цены вниз.",
+        ) if getattr(cfg, "maker_fair", True) else (
+            "Вход: сторона-фаворит с ценой 55–95¢, лестница до 6 заявок по 10 акций с шагом 1¢.",
+            (f"В 5-минутных окнах с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые лесенки не ставятся."
+             if cfg.maker_quiet_to_s > cfg.maker_quiet_from_s else "Пауза в середине окна выключена."),
+        )),
         f"Когда одна сторона куплена — заявки на вторую так, чтобы пара стоила не дороже ${cfg.pair_sum_hedge:g}.",
         "Пара «Вверх+Вниз» дешевле $1 сразу обменивается на $1 (MERGE) — прибыль фиксируется без риска.",
         "Остаток ждёт официального итога рынка: выигравшая сторона платит $1, проигравшая $0.",
         "Заявки стоят с 1-й секунды окна до 3 секунд до его конца. Продаж нет.",
-        (f"В 5-минутных окнах с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые лесенки не ставятся "
-         "(у @mo-money эти минуты убыточны), докупается только вторая сторона пары."
-         if cfg.maker_quiet_to_s > cfg.maker_quiet_from_s else "Пауза в середине окна выключена."),
         f"Лимиты: заявка ${cfg.order_clip_usd:g}, рынок ${cfg.max_window_risk_usd:g}, все позиции ${cfg.max_total_exposure_usd:g}, стоп при дневном убытке {('$' + format(cfg.max_daily_loss_usd, 'g')) if cfg.max_daily_loss_usd else 'выключен'}.",
     ]
 
@@ -605,6 +615,11 @@ class TradingEngine:
         self.stream: MarketStream | None = (
             MarketStream() if cfg.strategy == "maker_ladder" and getattr(cfg, "maker_ws", True) else None
         )
+        # Live BTC spot for the fair-value model (read-only public stream).
+        self.spot: SpotFeed | None = (
+            SpotFeed() if cfg.strategy == "maker_ladder" and getattr(cfg, "maker_fair", True) else None
+        )
+        self._last_fair: dict[str, float] = {}
         self._last_book_ok = 0.0
         self._last_tape_ok = 0.0
         self._last_db_ok = 0.0
@@ -1231,11 +1246,15 @@ class TradingEngine:
             self._tasks.append(asyncio.create_task(self._copy_wallet_loop(), name="copy-wallet"))
         if self.stream is not None and self._session is not None:
             self._tasks.append(asyncio.create_task(self.stream.run(self._session), name="market-ws"))
+        if self.spot is not None and self._session is not None:
+            self._tasks.append(asyncio.create_task(self.spot.run(self._session), name="spot-feed"))
 
     async def stop(self) -> None:
         self.running = False
         if self.stream is not None:
             self.stream.stop()
+        if self.spot is not None:
+            self.spot.stop()
         for task in self._tasks:
             task.cancel()
         if self._tasks:
@@ -4084,6 +4103,7 @@ class TradingEngine:
         self._drop_finished_orders(window)
 
         if window.seconds_to_end <= 0:
+            self._last_fair.pop(window.slug, None)
             self._cancel_window(window)
             await self._merge(window)
             if (not window.resolved and window.slug not in self.portfolio.markets
@@ -4125,6 +4145,18 @@ class TradingEngine:
         # Collateral already locked by this window's own resting bids is still
         # available to those bids: a re-quote cancels them first.
         budget = self._risk_budget(window)
+        fair_p: Decimal | None = None
+        if self.spot is not None:
+            fq = self._fair(window)
+            if fq is not None:
+                fair_p = D(str(round(fq.p_up, 4)))
+                self._last_fair[window.slug] = fq.p_up
+            else:
+                self._last_fair.pop(window.slug, None)
+            # Fail closed: no price model, no new ladders (hedges still quote).
+            allow_open = fair_p is not None
+        else:
+            allow_open = not self._quiet_phase(window)
         quotes = plan_quotes(
             sides,
             tick=window.tick,
@@ -4143,10 +4175,21 @@ class TradingEngine:
             ladder_rungs=self.cfg.ladder_rungs,
             ladder_step=D(str(self.cfg.ladder_step)),
             rung_shares=D(str(self.cfg.rung_shares)),
-            allow_open=not self._quiet_phase(window),
+            allow_open=allow_open,
+            fair_up=fair_p,
+            min_edge=D(str(getattr(self.cfg, "maker_min_edge", 0.03))),
         )
         await self._sync_quotes(window, quotes, books)
         await self._merge(window)
+
+    def _fair(self, window: Window, at: float | None = None):
+        """Model probability of Up for this window, or None without fresh prices."""
+        if self.spot is None or window.end_ts <= 0 or window.start_ts <= 0:
+            return None
+        now = time.time()
+        if at is None and not self.spot.healthy(now):
+            return None
+        return fair_up_model(self.spot.prices, window.start_ts, window.end_ts, now if at is None else at)
 
     def _quiet_phase(self, window: Window) -> bool:
         """5m windows: no new favourite ladders in the middle of the window."""
@@ -4263,13 +4306,19 @@ class TradingEngine:
             # buy_fill and released only when the order is fully matched.
             self.portfolio.unlock(fill.order_id)
         notional = usdc(fill.shares * fill.price)
+        model_fair = ""
+        if self.spot is not None:
+            fq = self._fair(window, at=(fill.trade_ts or time.time()))
+            if fq is not None:
+                side_p = fq.p_up if fill.outcome == "Up" else 1.0 - fq.p_up
+                model_fair = f"{side_p:.4f}"
         self.ledger.record_fill(
             mode=self.mode, slug=window.slug, condition_id=window.condition_id,
             asset=window.asset, timeframe=window.timeframe, outcome=fill.outcome,
             role=fill.role, shares=fill.shares, price=fill.price, notional=notional,
             fee=fill.fee, order_id=fill.order_id,
             placed_at=fill.placed_at, queue_ahead=fill.queue_ahead,
-            book=fill.book,
+            book=fill.book, model_fair=model_fair,
         )
         side = "Вверх" if fill.outcome == "Up" else "Вниз"
         role = "Мейкер" if fill.role == "MAKER" else "Тейкер"
@@ -4903,6 +4952,15 @@ class TradingEngine:
                     add("stream", "warning" if live else "waiting",
                         "WebSocket стакана не подключён — работаем через HTTP раз в 2 с"
                         + (f" ({st['last_error']})" if st["last_error"] else ""))
+            if self.spot is not None:
+                sp = self.spot.status()
+                if self.spot.healthy(now):
+                    add("spot", "ok", f"цена BTC в реальном времени: ${sp['price']:,.0f}, задержка "
+                        f"{sp['lag_ms'] or 0:.0f} мс ({sp['source']})")
+                else:
+                    add("spot", "warning" if live else "waiting",
+                        "нет свежей цены BTC — новые заявки не ставятся"
+                        + (f" ({sp['last_error']})" if sp["last_error"] else ""))
             add("quoting", "ok" if live else "waiting",
                 f"рынков в работе {len(live)}, заявок выставлено {resting}")
             if self.halt_reason:
@@ -4953,6 +5011,10 @@ class TradingEngine:
             "halt_reason": self.halt_reason,
             "assets": list(self.cfg.enabled_assets),
             "timeframes": list(self.cfg.enabled_timeframes),
+            "fair": {slug: round(p, 4) for slug, p in self._last_fair.items()
+                     if slug in self.windows and not self.windows[slug].resolved},
+            "spot": self.spot.status() if self.spot is not None else None,
+            "min_edge": getattr(self.cfg, "maker_min_edge", 0.03),
         }
 
     def capital_view(self) -> dict[str, Any]:

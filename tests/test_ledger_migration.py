@@ -134,6 +134,7 @@ class OldLedgerMigrationTests(unittest.TestCase):
                 "fills.placed_at",
                 "fills.queue_ahead",
                 "fills.book",
+                "fills.model_fair",
                 "merges.wallet",
                 "merges.pnl",
                 "merges.tx",

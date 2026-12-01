@@ -33,6 +33,7 @@ class Fill:
     placed_at: float = 0.0
     queue_ahead: Decimal = _ZERO
     book: str = ""
+    trade_ts: float = 0.0  # time of the public print that filled us
 
 
 @dataclass
@@ -198,6 +199,7 @@ class PaperBroker:
                     role="MAKER",
                     placed_at=placed_at,
                     queue_ahead=queue_at_placement,
+                    trade_ts=ts,
                 )
             )
             if order.remaining <= Decimal("0.0000005"):
