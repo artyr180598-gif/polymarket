@@ -138,12 +138,15 @@ def plan_quotes(
     ladder_rungs: int = LADDER_RUNGS,
     ladder_step: Decimal = LADDER_STEP,
     rung_shares: Decimal = RUNG_SHARES,
+    allow_open: bool = True,
 ) -> list[Quote]:
     """Up to three resting bids per outcome.
 
     With a flat book the two sides stay under $0.99. Once one side is held,
     the other may be bid up to ``hedge_cap`` (default $1.00, so the pair
     does not lock a loss). The cap is on the average after the fill.
+    With ``allow_open`` False only hedges of an already held side are
+    planned: no new favourite ladder.
     """
     tick = D(tick)
     if tick <= 0:
@@ -189,6 +192,8 @@ def plan_quotes(
             chosen[outcome] = (_on_tick(px, tick), ask, real[other] - real[outcome])
             continue
         if real[outcome] > real[other] > 0:
+            continue
+        if not allow_open:
             continue
         if touch > OPEN_BID_MAX or touch < OPEN_BID_MIN:
             continue

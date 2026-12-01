@@ -179,7 +179,7 @@ class BotConfig:
     # on both outcomes, MERGE of pairs under $1, REDEEM after the result.
     maker_enabled: bool = False
     maker_bankroll_usd: float = 0.0  # 0 = same as BANKROLL_USD
-    maker_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m"])
+    maker_timeframes: list[str] = field(default_factory=lambda: ["5m"])
     # Real-time order books over the public market WebSocket and a fast loop.
     maker_ws: bool = True
     maker_loop_s: float = 0.5
@@ -187,6 +187,12 @@ class BotConfig:
     # A resting bid survives a touch move while it is at most this many ticks
     # below the planned ladder (keeps queue position instead of re-placing).
     maker_keep_ticks: int = 3
+    # 5m windows: no NEW favourite ladders between these seconds; hedges of
+    # an already held side still quote. In 72 h of @mo-money fills (646 BTC
+    # 5m markets) the first minute earned +3.9…+5.8% per dollar and the last
+    # two +1…+10%, while minutes 1–3 lost on each of the three days.
+    maker_quiet_from_s: int = 60
+    maker_quiet_to_s: int = 180
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -197,8 +203,11 @@ class BotConfig:
     # A lower per-window cap lets more of them exist inside the account cap.
     max_window_risk_usd: float = 80.0
     max_total_exposure_usd: float = 640.0
-    max_daily_loss_usd: float = 160.0
-    max_consecutive_losses: int = 10
+    # 0 = off. The maker strategy is meant to run through losing days the
+    # way the reference wallets do (their worst day was about -$1 000 to
+    # -$2 000 before a positive week); exposure caps still bound each market.
+    max_daily_loss_usd: float = 0.0
+    max_consecutive_losses: int = 0
     min_merge_shares: float = 1.0
     # After one side is held, the other side's average may reach this.
     # 1.00 means the pair does not lock a loss. The wallet's median is 1.03,
@@ -362,8 +371,10 @@ class BotConfig:
             maker_loop_s=_float("MAKER_LOOP_S", 0.5, 0.2, 5.0),
             tape_poll_s=_float("TAPE_POLL_S", 2.0, 1.0, 30.0),
             maker_keep_ticks=_int("MAKER_KEEP_TICKS", 3, 0, 50),
+            maker_quiet_from_s=_int("MAKER_QUIET_FROM_S", 60, 0, 300),
+            maker_quiet_to_s=_int("MAKER_QUIET_TO_S", 180, 0, 300),
             maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
-            maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m,15m") if t.lower() in TIMEFRAMES] or ["5m", "15m"],
+            maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m") if t.lower() in TIMEFRAMES] or ["5m"],
             enabled_assets=assets,
             enabled_timeframes=frames,
             # Explicit operator resume is required after every restart.
@@ -371,8 +382,8 @@ class BotConfig:
             order_clip_usd=_float("ORDER_CLIP_USD", 16.0, 1.0),
             max_window_risk_usd=_float("MAX_WINDOW_RISK_USD", 80.0, 5.0),
             max_total_exposure_usd=_float("MAX_TOTAL_EXPOSURE_USD", 640.0, 10.0),
-            max_daily_loss_usd=_float("MAX_DAILY_LOSS_USD", 160.0, 5.0),
-            max_consecutive_losses=_int("MAX_CONSECUTIVE_LOSSES", 10, 0),
+            max_daily_loss_usd=_float("MAX_DAILY_LOSS_USD", 0.0, 0.0),
+            max_consecutive_losses=_int("MAX_CONSECUTIVE_LOSSES", 0, 0),
             min_merge_shares=_float("MIN_MERGE_SHARES", 1.0, 0.01),
             pair_sum_hedge=_float("PAIR_SUM_HEDGE", 1.0, 0.90, 1.20),
             ladder_rungs=_int("LADDER_RUNGS", 6, 1),

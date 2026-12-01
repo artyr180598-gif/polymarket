@@ -810,7 +810,7 @@ MAKER_SETTING_LABEL = {
     "order_clip_usd": ("Размер заявки, $", "Сколько долларов в одной заявке-ступени."),
     "max_window_risk_usd": ("Лимит на один рынок, $", "Максимум денег в одном 5/15-минутном рынке."),
     "max_total_exposure_usd": ("Лимит всех позиций, $", "Максимум денег во всех рынках вместе (с заявками)."),
-    "max_daily_loss_usd": ("Стоп дневного убытка, $", "Если за день (UTC) убыток больше — новые заявки не ставятся до завтра."),
+    "max_daily_loss_usd": ("Стоп дневного убытка, $", "Если за день (UTC) убыток больше — новые заявки не ставятся до завтра. 0 — выключено (бот торгует и в минусовые дни)."),
     "max_consecutive_losses": ("Стоп серии убыточных рынков", "Пауза после стольких убыточных рынков подряд. 0 — выключено."),
 }
 
@@ -822,7 +822,7 @@ def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
         f"Размер заявки: ${cfg['order_clip_usd']:g}",
         f"Лимит на рынок: ${cfg['max_window_risk_usd']:g}",
         f"Лимит всех позиций: ${cfg['max_total_exposure_usd']:g}",
-        f"Стоп дневного убытка: ${cfg['max_daily_loss_usd']:g}",
+        f"Стоп дневного убытка: {('$' + format(cfg['max_daily_loss_usd'], 'g')) if cfg['max_daily_loss_usd'] else 'выкл'}",
         f"Стоп серии убыточных рынков: {cfg['max_consecutive_losses'] or 'выкл'}",
         f"Окна: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])}",
         f"Активы: {', '.join(cfg['enabled_assets'])}",

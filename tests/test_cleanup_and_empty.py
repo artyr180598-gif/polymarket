@@ -102,7 +102,7 @@ class EmptyPaperSurfaceTests(unittest.TestCase):
         self.assertEqual(snap["limits"]["order_clip_usd"], 16)
         self.assertEqual(snap["limits"]["max_window_risk_usd"], 80)
         self.assertEqual(snap["limits"]["max_total_exposure_usd"], 640)
-        self.assertEqual(snap["limits"]["max_daily_loss_usd"], 160)
+        self.assertEqual(snap["limits"]["max_daily_loss_usd"], 0)
         ctl = TelegramController(engine)
         import asyncio
         for action in ("m", "pf", "bot", "pos:0", "h:all:d:0", "st", "w", "set", "hl", "help"):
@@ -398,9 +398,12 @@ class EmptyPaperSurfaceTests(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertIn(order_id, engine.paper.ghosts)
         # The window has ended, so no newer print will arrive. The cap lets go.
+        # The ghost never filled, so nothing is held: the market is closed
+        # without asking the API for an official result.
         engine.paper.ghosts[order_id].cancel_ts = time.time() - 60
         asyncio.run(engine._on_window(window))
-        self.assertEqual(called, [window.slug])
+        self.assertEqual(called, [])
+        self.assertTrue(window.resolved)
         self.assertNotIn(order_id, engine.paper.ghosts)
 
     def test_realized_stats_include_merges_in_open_windows(self) -> None:

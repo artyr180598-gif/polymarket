@@ -87,7 +87,7 @@ SETTINGS_SPEC: dict[str, tuple] = {
     "order_clip_usd": ("float", 1.0, 1000.0),
     "max_window_risk_usd": ("float", 5.0, 100000.0),
     "max_total_exposure_usd": ("float", 10.0, 1000000.0),
-    "max_daily_loss_usd": ("float", 5.0, 1000000.0),
+    "max_daily_loss_usd": ("float", 0.0, 1000000.0),
     "max_consecutive_losses": ("int", 0, 1000),
     "enabled_timeframes": ("timeframes",),
 }
@@ -251,7 +251,10 @@ def _strategy_lines(cfg) -> list[str]:
         "Пара «Вверх+Вниз» дешевле $1 сразу обменивается на $1 (MERGE) — прибыль фиксируется без риска.",
         "Остаток ждёт официального итога рынка: выигравшая сторона платит $1, проигравшая $0.",
         "Заявки стоят с 1-й секунды окна до 3 секунд до его конца. Продаж нет.",
-        f"Лимиты: заявка ${cfg.order_clip_usd:g}, рынок ${cfg.max_window_risk_usd:g}, все позиции ${cfg.max_total_exposure_usd:g}, стоп при дневном убытке ${cfg.max_daily_loss_usd:g}.",
+        (f"В 5-минутных окнах с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые лесенки не ставятся "
+         "(у @mo-money эти минуты убыточны), докупается только вторая сторона пары."
+         if cfg.maker_quiet_to_s > cfg.maker_quiet_from_s else "Пауза в середине окна выключена."),
+        f"Лимиты: заявка ${cfg.order_clip_usd:g}, рынок ${cfg.max_window_risk_usd:g}, все позиции ${cfg.max_total_exposure_usd:g}, стоп при дневном убытке {('$' + format(cfg.max_daily_loss_usd, 'g')) if cfg.max_daily_loss_usd else 'выключен'}.",
     ]
 
 
@@ -575,6 +578,7 @@ class TradingEngine:
         # not clear this flag when the UTC day rolls.
         self.paused = self.manual_pause or not cfg.auto_start
         self.halt_reason = ""
+        self._halt_day = ""
         self.errors: list[str] = []
         self._error_times: list[float] = []
         self.events: list[str] = []
@@ -1291,7 +1295,7 @@ class TradingEngine:
         if max_window_risk_usd is not None:
             self.cfg.max_window_risk_usd = max(5.0, float(max_window_risk_usd))
         if max_daily_loss_usd is not None:
-            self.cfg.max_daily_loss_usd = max(5.0, float(max_daily_loss_usd))
+            self.cfg.max_daily_loss_usd = max(0.0, float(max_daily_loss_usd))
         if enabled_assets is not None:
             from .config import ASSETS
             selected = [
@@ -1795,12 +1799,19 @@ class TradingEngine:
         if self._valuation_complete():
             self.portfolio.roll_day(equity)
         reason = ""
-        if self.portfolio.day_pnl(equity) <= -D(str(self.cfg.max_daily_loss_usd)):
+        daily = D(str(self.cfg.max_daily_loss_usd))
+        if daily > 0 and self.portfolio.day_pnl(equity) <= -daily:
             reason = f"дневной лимит −${self.cfg.max_daily_loss_usd:.0f}"
+        elif (daily > 0 and self.halt_reason.startswith("дневной лимит")
+              and self._halt_day == self.portfolio.day_key):
+            # Latched until the UTC day rolls: marks moving back above the
+            # line must not switch trading on and off (and spam the chat).
+            reason = self.halt_reason
         elif self.cfg.max_consecutive_losses and self.consecutive_losses >= self.cfg.max_consecutive_losses:
             reason = f"{self.consecutive_losses} убыточных окон подряд"
         if reason and reason != self.halt_reason:
             self.halt_reason = reason
+            self._halt_day = self.portfolio.day_key
             if self.cfg.strategy != "copy_wallet":
                 self._cancel_all()
             self._note("ERROR", f"Стоп риска: {reason}", notify=True)
@@ -4075,6 +4086,13 @@ class TradingEngine:
         if window.seconds_to_end <= 0:
             self._cancel_window(window)
             await self._merge(window)
+            if (not window.resolved and window.slug not in self.portfolio.markets
+                    and not self._ghosts_for(window)):
+                # Never traded in this market: nothing to settle or report, so
+                # do not poll the official result (and do not log about it).
+                window.resolved = True
+                window.reported = True
+                return
             # The official result can take minutes; ask at most every 10 s
             # (the quoting loop runs every 0.5 s).
             if (window.seconds_to_end < -8 and not self._ghosts_for(window)
@@ -4125,9 +4143,18 @@ class TradingEngine:
             ladder_rungs=self.cfg.ladder_rungs,
             ladder_step=D(str(self.cfg.ladder_step)),
             rung_shares=D(str(self.cfg.rung_shares)),
+            allow_open=not self._quiet_phase(window),
         )
         await self._sync_quotes(window, quotes, books)
         await self._merge(window)
+
+    def _quiet_phase(self, window: Window) -> bool:
+        """5m windows: no new favourite ladders in the middle of the window."""
+        if window.timeframe != "5m":
+            return False
+        start = float(getattr(self.cfg, "maker_quiet_from_s", 0) or 0)
+        end = float(getattr(self.cfg, "maker_quiet_to_s", 0) or 0)
+        return end > start and start <= window.seconds_from_start < end
 
     async def _sync_quotes(self, window: Window, quotes, books) -> None:
         """Keep queue position: cancel only orders that became unsafe or useless.
