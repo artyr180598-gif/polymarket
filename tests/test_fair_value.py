@@ -345,3 +345,20 @@ def test_order_latency_keeps_a_late_cancel_exposed():
     broker.ghosts[oid].cancel_ts = 104.8
     fills = broker.on_trade("t", D("0.55"), D("5"), "BUY", trade_ts=105)
     assert fills and fills[0].shares == D("5"), "cancel at 104.8 reaches the book after 105"
+
+
+def test_size_that_appears_at_our_price_right_after_placement_is_ahead_of_us():
+    broker = _broker()
+    oid = broker.place(outcome="Up", token_id="t", price=D("0.61"), shares=D("30"),
+                       best_ask=D("0.62"), bid_size_at_price=D("0"))
+    broker.orders[oid].placed_at = 100.0
+    broker.observe_level(oid, D("50"), now=100.6, grace_s=1.0)   # a faster bot joined
+    broker.observe_level(oid, D("500"), now=102.0, grace_s=1.0)  # later arrivals are behind us
+    assert broker.orders[oid].queue_ahead == D("50")
+    assert broker.on_trade("t", D("0.61"), D("40"), "BUY", trade_ts=101) == []
+    fills = broker.on_trade("t", D("0.61"), D("40"), "BUY", trade_ts=102)
+    assert fills[0].shares == D("30") and fills[0].book == "level"
+    oid2 = broker.place(outcome="Up", token_id="t", price=D("0.70"), shares=D("10"),
+                        best_ask=D("0.72"), bid_size_at_price=D("0"))
+    broker.orders[oid2].placed_at = 100.0
+    assert broker.on_trade("t", D("0.65"), D("5"), "BUY", trade_ts=103)[0].book == "through"
