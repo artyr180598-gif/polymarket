@@ -1,11 +1,11 @@
 """Live-safety guard (owner's decision 02.12: real mode exists, OFF by default).
 
-* The exchange SDK is imported only inside ``live_broker.create_session_client``
+* The exchange SDK is imported only inside ``live_broker.create_owner_client``
   (lazily), never at module level, so the paper bot cannot load a signer.
-* Real trading needs LIVE_ENABLED **and** the Deposit Wallet **and** the
-  Session Key; anything less runs PAPER.
+* Real trading needs LIVE_ENABLED **and** the Deposit Wallet **and** its owner
+  key **and** the Relayer key + address; anything less runs PAPER.
 * A real account always starts stopped; nothing resumes it automatically.
-* The Session Key never appears in reprs, logs, exports or the API.
+* The owner key and the Relayer key never appear in reprs, logs, exports or the API.
 """
 
 from __future__ import annotations
@@ -55,8 +55,9 @@ def test_no_private_key_is_committed():
         assert not pattern.search(path.read_text(encoding="utf-8")), path.name
 
 
-def test_live_needs_switch_wallet_and_session_key(tmp_path, monkeypatch):
-    for key in ("LIVE_ENABLED", "POLYMARKET_DEPOSIT_WALLET", "POLYMARKET_SESSION_PRIVATE_KEY"):
+def test_live_needs_switch_wallet_and_every_credential(tmp_path, monkeypatch):
+    for key in ("LIVE_ENABLED", "POLYMARKET_DEPOSIT_WALLET", "POLYMARKET_PRIVATE_KEY",
+                "POLYMARKET_RELAYER_API_KEY", "POLYMARKET_RELAYER_API_KEY_ADDRESS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("TRADING_MODE", "live")
     monkeypatch.setenv("STRATEGY", "maker_ladder")
@@ -65,7 +66,9 @@ def test_live_needs_switch_wallet_and_session_key(tmp_path, monkeypatch):
     cfg = BotConfig.from_env(env_file=os.devnull)
     assert cfg.trading_mode == "paper" and not cfg.live_ready
     for kwargs in ({}, {"live_enabled": True}, {"live_enabled": True, "polymarket_deposit_wallet": "0xW"},
-                   {"polymarket_deposit_wallet": "0xW", "polymarket_session_key": SECRET}):
+                   {"live_enabled": True, "polymarket_deposit_wallet": "0xW", "polymarket_private_key": SECRET},
+                   {"polymarket_deposit_wallet": "0xW", "polymarket_private_key": SECRET,
+                    "polymarket_relayer_api_key": "rk", "polymarket_relayer_address": "0xR"}):
         config = BotConfig(db_path=str(tmp_path / "x.db"), strategy="maker_ladder", **kwargs).live_config()
         engine = TradingEngine(config)
         try:
@@ -76,7 +79,8 @@ def test_live_needs_switch_wallet_and_session_key(tmp_path, monkeypatch):
 
 def _live_cfg(tmp_path) -> BotConfig:
     return BotConfig(db_path=str(tmp_path / "main.db"), strategy="maker_ladder", live_enabled=True,
-                     polymarket_deposit_wallet="0xW", polymarket_session_key=SECRET).live_config()
+                     polymarket_deposit_wallet="0xW", polymarket_private_key=SECRET,
+                     polymarket_relayer_api_key="relayer-secret", polymarket_relayer_address="0xR").live_config()
 
 
 def test_real_account_always_starts_stopped(tmp_path):
@@ -94,14 +98,14 @@ def test_main_never_resumes_the_real_account():
     assert "live.resume(" not in text
 
 
-def test_session_key_never_leaks(tmp_path):
+def test_credentials_never_leak(tmp_path):
     cfg = _live_cfg(tmp_path)
-    assert SECRET not in repr(cfg)
+    assert SECRET not in repr(cfg) and "relayer-secret" not in repr(cfg)
     engine = TradingEngine(cfg)
     try:
         blobs = [repr(engine.cfg), str(engine.snapshot()), str(engine.health()), str(engine.live_view()),
                  str(engine.settings())]
-        assert not any(SECRET in blob for blob in blobs)
+        assert not any(SECRET in blob or "relayer-secret" in blob for blob in blobs)
     finally:
         engine.ledger.close()
 

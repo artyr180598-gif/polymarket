@@ -16,8 +16,8 @@ accounting are the exact code the paper accounts run:
   network) the exchange cancels all its orders by itself after ~10 s.
 
 The client is injected, so tests run against a fake exchange and the SDK
-is imported only by ``create_session_client``. The bot holds a Session Key:
-it can trade for the Deposit Wallet but cannot withdraw funds.
+is imported only by ``create_owner_client``. The account is a dedicated
+trading account holding only the money meant for the bot.
 """
 
 from __future__ import annotations
@@ -40,14 +40,20 @@ _UNITS = Decimal(10) ** 6  # pUSD and CTF shares use 6 decimals
 _OPEN_STATUSES = {"LIVE", "OPEN", "DELAYED", "UNMATCHED", "PENDING"}
 
 
-async def create_session_client(*, session_private_key: str, deposit_wallet: str) -> Any:
-    """SDK client for the Deposit Wallet, signing with the Session Key.
+async def create_owner_client(*, private_key: str, deposit_wallet: str, relayer_api_key: str,
+                              relayer_address: str) -> Any:
+    """SDK client for the dedicated trading account (owner signer + Relayer key).
 
-    Imported lazily: the paper bot never loads the signing library.
+    Merge and redeem are wallet transactions that only the owner signer can
+    submit through the Relayer, so a trading-only Session Key is not enough
+    for this strategy. Imported lazily: the paper bot never loads a signer.
     """
-    from polymarket import AsyncSecureClient  # noqa: PLC0415
+    from polymarket import AsyncSecureClient, RelayerApiKey  # noqa: PLC0415
 
-    return await AsyncSecureClient.create(private_key=session_private_key, wallet=deposit_wallet)
+    return await AsyncSecureClient.create(
+        private_key=private_key, wallet=deposit_wallet,
+        api_key=RelayerApiKey(key=relayer_api_key, address=relayer_address),
+    )
 
 
 @dataclass
@@ -347,6 +353,16 @@ class LiveBroker:
         handle = await self.client.redeem_positions(condition_id=condition_id)
         await handle.wait()
         return True
+
+    async def ensure_trading_approvals(self) -> bool:
+        """Grant the standard trading allowances if any are missing (gasless)."""
+        state = await self.client.get_trading_approvals_state()
+        if getattr(state, "is_fully_approved", False):
+            return True
+        handle = await self.client.setup_trading_approvals()
+        await handle.wait()
+        state = await self.client.get_trading_approvals_state()
+        return bool(getattr(state, "is_fully_approved", False))
 
     async def collateral_balance(self) -> Decimal:
         info = await self.client.get_balance_allowance(asset_type="COLLATERAL")

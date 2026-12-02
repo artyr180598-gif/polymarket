@@ -8,3 +8,5 @@ python-dotenv==1.2.3
 pytest==9.1.1
 # Test client for the dashboard API tests.
 httpx==0.29.0
+# Real-money mode only (imported lazily; OFF unless LIVE_ENABLED + credentials).
+polymarket-client==0.21.0

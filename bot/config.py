@@ -229,10 +229,14 @@ class BotConfig:
     live_total_exposure_usd: float = 60.0
     live_rung_shares: float = 5.0
     live_daily_loss_usd: float = 20.0
-    # Deposit Wallet address (public) and the bot's Session Key (secret: can
-    # trade for the wallet, cannot withdraw). Never logged or exported.
+    # Dedicated trading account (owner's decision 02.12): the Deposit Wallet
+    # address (public), its owner key and the Relayer API key (secrets: merge
+    # and redeem need the owner signer). Keep only trading money on it.
+    # Secrets are never logged, exported or shown.
     polymarket_deposit_wallet: str = ""
-    polymarket_session_key: str = field(default="", repr=False)
+    polymarket_private_key: str = field(default="", repr=False)
+    polymarket_relayer_api_key: str = field(default="", repr=False)
+    polymarket_relayer_address: str = ""
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -321,8 +325,9 @@ class BotConfig:
 
     @property
     def live_ready(self) -> bool:
-        """Real trading is possible only with the switch and both secrets."""
-        return bool(self.live_enabled and self.polymarket_deposit_wallet and self.polymarket_session_key
+        """Real trading is possible only with the switch and every credential."""
+        return bool(self.live_enabled and self.polymarket_deposit_wallet and self.polymarket_private_key
+                    and self.polymarket_relayer_api_key and self.polymarket_relayer_address
                     and self.strategy == "maker_ladder")
 
     def live_config(self) -> "BotConfig":
@@ -481,7 +486,9 @@ class BotConfig:
             live_rung_shares=_float("LIVE_RUNG_SHARES", 5.0, 5.0, 10_000.0),
             live_daily_loss_usd=_float("LIVE_DAILY_LOSS_USD", 20.0, 1.0, 1_000_000.0),
             polymarket_deposit_wallet=os.getenv("POLYMARKET_DEPOSIT_WALLET", "").strip(),
-            polymarket_session_key=os.getenv("POLYMARKET_SESSION_PRIVATE_KEY", "").strip(),
+            polymarket_private_key=os.getenv("POLYMARKET_PRIVATE_KEY", "").strip(),
+            polymarket_relayer_api_key=os.getenv("POLYMARKET_RELAYER_API_KEY", "").strip(),
+            polymarket_relayer_address=os.getenv("POLYMARKET_RELAYER_API_KEY_ADDRESS", "").strip(),
             maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
             maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m") if t.lower() in TIMEFRAMES] or ["5m"],
             enabled_assets=assets,

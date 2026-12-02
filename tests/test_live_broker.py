@@ -100,6 +100,16 @@ class FakeExchange:
     async def redeem_positions(self, *, condition_id):
         return _Handle(self.tx, ("redeem", condition_id))
 
+    approved = True
+
+    async def get_trading_approvals_state(self):
+        return SimpleNamespace(is_fully_approved=self.approved)
+
+    async def setup_trading_approvals(self):
+        self.calls.append(("approve",))
+        self.approved = True
+        return _Handle(self.tx, ("approve",))
+
     async def get_balance_allowance(self, *, asset_type):
         return SimpleNamespace(balance=self.balance, allowances={})
 
@@ -232,13 +242,15 @@ def test_emergency_stop_cancels_everything_on_the_exchange():
 
 def _engine(tmp_path, balance="100"):
     cfg = BotConfig(db_path=str(tmp_path / "main.db"), strategy="maker_ladder", live_enabled=True,
-                    polymarket_deposit_wallet="0xW", polymarket_session_key=SECRET,
+                    polymarket_deposit_wallet="0xW", polymarket_private_key=SECRET,
+                    polymarket_relayer_api_key="relayer-secret", polymarket_relayer_address="0xR",
                     live_capital_usd=100).live_config()
     engine = TradingEngine(cfg)
     ex = FakeExchange(balance)
 
     async def factory(**kwargs):
-        assert kwargs == {"session_private_key": SECRET, "deposit_wallet": "0xW"}
+        assert kwargs == {"private_key": SECRET, "deposit_wallet": "0xW",
+                          "relayer_api_key": "relayer-secret", "relayer_address": "0xR"}
         return ex
     engine._live_client_factory = factory
     engine.paper.client = ex
@@ -444,9 +456,37 @@ def test_broker_calls_match_the_official_sdk():
         "merge_positions": {"condition_id", "amount"},
         "redeem_positions": {"condition_id"},
         "get_balance_allowance": {"asset_type"},
+        "get_trading_approvals_state": set(),
+        "setup_trading_approvals": set(),
     }
     for name, params in expected.items():
         sig = inspect.signature(getattr(client, name))
         assert params <= set(sig.parameters), (name, sig)
     create = inspect.signature(client.create)
-    assert {"private_key", "wallet"} <= set(create.parameters)
+    assert {"private_key", "wallet", "api_key"} <= set(create.parameters)
+    assert {"key", "address"} <= set(inspect.signature(sdk.RelayerApiKey).parameters)
+
+
+def test_missing_trading_approvals_are_granted_on_connect(tmp_path):
+    engine, ex = _engine(tmp_path)
+    ex.approved = False
+    try:
+        asyncio.run(engine._live_start())
+        assert ("approve",) in ex.calls and engine._live_error == ""
+    finally:
+        _stop(engine)
+
+
+def test_connection_error_never_echoes_a_credential(tmp_path):
+    engine, ex = _engine(tmp_path)
+
+    async def broken(**kwargs):
+        raise RuntimeError(f"bad key {kwargs['private_key']} / {kwargs['relayer_api_key']}")
+    engine._live_client_factory = broken
+    try:
+        asyncio.run(engine._live_start())
+        assert engine.paused and "подключение" in engine._live_error
+        assert SECRET not in engine._live_error and "relayer-secret" not in engine._live_error
+        assert not any(SECRET in e for e in engine.errors + engine.events)
+    finally:
+        _stop(engine)

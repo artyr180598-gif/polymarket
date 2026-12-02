@@ -47,7 +47,7 @@ from .copy_wallet import (
     wallet_of,
 )
 from .execution import Fill, PaperBroker, Resting
-from .live_broker import LiveBroker, create_session_client
+from .live_broker import LiveBroker, create_owner_client
 from .fees import fallback_taker_fee_rate, fee_regime_label
 from .ledger import Ledger
 from .market_ws import MarketStream
@@ -579,7 +579,7 @@ class TradingEngine:
             self.paused = True
         else:
             self.paper = PaperBroker(self.portfolio, trade_through=self._trade_through(), latency_s=self._order_latency())
-        self._live_client_factory = create_session_client
+        self._live_client_factory = create_owner_client
         self._live_error = ""
         self._live_offset: Decimal | None = None
         self._live_balance: Decimal | None = None
@@ -4698,15 +4698,24 @@ class TradingEngine:
         """Connect the real account; any problem keeps it stopped."""
         try:
             client = await self._live_client_factory(
-                session_private_key=self.cfg.polymarket_session_key,
+                private_key=self.cfg.polymarket_private_key,
                 deposit_wallet=self.cfg.polymarket_deposit_wallet,
+                relayer_api_key=self.cfg.polymarket_relayer_api_key,
+                relayer_address=self.cfg.polymarket_relayer_address,
             )
             self.paper.client = client
             # Clean slate: nothing from an earlier run may keep resting.
             await client.cancel_all()
+            if not await self.paper.ensure_trading_approvals():
+                self._live_error = "разрешения на торговлю (approvals) не выставлены — откройте счёт на polymarket.com"
             await self._live_reconcile(initial=True)
         except Exception as exc:  # noqa: BLE001
-            self._live_error = f"подключение к бирже: {type(exc).__name__}: {exc}"[:240]
+            # Never echo exception text that could contain a credential.
+            text = str(exc)
+            for secret in (self.cfg.polymarket_private_key, self.cfg.polymarket_relayer_api_key):
+                if secret:
+                    text = text.replace(secret, "***")
+            self._live_error = f"подключение к бирже: {type(exc).__name__}: {text}"[:240]
             self.paused = True
             self._note("ERROR", "Реальный счёт остановлен — " + self._live_error, notify=True)
             return

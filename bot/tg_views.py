@@ -743,7 +743,8 @@ def live_state_text(view: dict) -> str:
 
 def live_not_configured() -> tuple[str, dict]:
     return ("💵 <b>Реальный счёт не настроен.</b>\n\nНужны переменные Railway LIVE_ENABLED=true, "
-            "POLYMARKET_DEPOSIT_WALLET и POLYMARKET_SESSION_PRIVATE_KEY (см. docs/LIVE_RU.md)."), kb(BACK)
+            "POLYMARKET_DEPOSIT_WALLET, POLYMARKET_PRIVATE_KEY, POLYMARKET_RELAYER_API_KEY и "
+            "POLYMARKET_RELAYER_API_KEY_ADDRESS (см. docs/LIVE_RU.md)."), kb(BACK)
 
 
 def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
