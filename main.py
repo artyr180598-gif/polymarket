@@ -38,7 +38,10 @@ def main() -> None:
     if maker is None and cfg.strategy == "maker_ladder" and cfg.maker_twin:
         # Cautious twin: same strategy and markets, strictest paper fills.
         maker = TradingEngine(cfg.cautious_config())
-    tg = TelegramController(engine, maker=maker)
+    # Real-money account: only with LIVE_ENABLED + Deposit Wallet + Session
+    # Key. It always starts STOPPED; only the owner switches it on (Telegram).
+    live = TradingEngine(cfg.live_config()) if cfg.live_ready else None
+    tg = TelegramController(engine, maker=maker, live=live)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -67,6 +70,12 @@ def main() -> None:
                     maker.resume()
             except Exception:
                 log.exception("maker.start failed; copy account keeps running")
+        if live is not None:
+            try:
+                # Connects and checks the wallet; trading stays OFF.
+                await live.start()
+            except Exception:
+                log.exception("live.start failed; paper accounts keep running")
         try:
             await tg.start()
         except Exception:
@@ -87,8 +96,13 @@ def main() -> None:
                     await maker.stop()
                 except Exception:
                     pass
+            if live is not None:
+                try:
+                    await live.stop()  # cancels every real order first
+                except Exception:
+                    pass
 
-    app = create_app(engine, lifespan=lifespan, maker=maker)
+    app = create_app(engine, lifespan=lifespan, maker=maker, live=live)
 
     port = int(cfg.dashboard_port)
     host = cfg.dashboard_host

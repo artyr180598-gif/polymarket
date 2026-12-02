@@ -219,6 +219,20 @@ class BotConfig:
     # the lower bound of what the strategy could earn.
     maker_twin: bool = False
     maker_twin_db_path: str = ""
+    # Real-money account (maker strategy, own database). OFF unless
+    # LIVE_ENABLED=true AND both secrets are set; even then it starts paused
+    # and trades only after the owner switches it on in Telegram.
+    live_enabled: bool = False
+    live_db_path: str = ""
+    live_capital_usd: float = 100.0
+    live_window_risk_usd: float = 20.0
+    live_total_exposure_usd: float = 60.0
+    live_rung_shares: float = 5.0
+    live_daily_loss_usd: float = 20.0
+    # Deposit Wallet address (public) and the bot's Session Key (secret: can
+    # trade for the wallet, cannot withdraw). Never logged or exported.
+    polymarket_deposit_wallet: str = ""
+    polymarket_session_key: str = field(default="", repr=False)
     # Fail closed: new entries are BTC-only unless explicitly widened.
     enabled_assets: list[str] = field(default_factory=lambda: ["BTC"])
     enabled_timeframes: list[str] = field(default_factory=lambda: ["5m", "15m", "1h", "4h"])
@@ -303,6 +317,39 @@ class BotConfig:
             maker_twin=False,
             paper_reset_id="",
             paper_reset_once=False,
+        )
+
+    @property
+    def live_ready(self) -> bool:
+        """Real trading is possible only with the switch and both secrets."""
+        return bool(self.live_enabled and self.polymarket_deposit_wallet and self.polymarket_session_key
+                    and self.strategy == "maker_ladder")
+
+    def live_config(self) -> "BotConfig":
+        """The real-money maker account: same strategy, small limits, own database."""
+        import dataclasses
+
+        base = os.path.dirname(os.path.abspath(self.db_path)) or "."
+        capital = float(self.live_capital_usd)
+        return dataclasses.replace(
+            self,
+            trading_mode="live",
+            db_path=self.live_db_path or os.path.join(base, "polybot-live.db"),
+            bankroll_usd=capital,
+            max_window_risk_usd=min(float(self.live_window_risk_usd), capital),
+            max_total_exposure_usd=min(float(self.live_total_exposure_usd), capital),
+            rung_shares=float(self.live_rung_shares),
+            order_clip_usd=min(float(self.order_clip_usd), float(self.live_window_risk_usd)),
+            max_daily_loss_usd=float(self.live_daily_loss_usd),
+            max_consecutive_losses=0,
+            maker_trade_through=False,
+            maker_twin=False,
+            maker_enabled=False,
+            telegram_bot_token="",
+            telegram_chat_id="",
+            paper_reset_id="",
+            paper_reset_once=False,
+            auto_start=False,
         )
 
     @property
@@ -426,6 +473,15 @@ class BotConfig:
             maker_queue_grace_s=_float("MAKER_QUEUE_GRACE_S", 1.0, 0.0, 30.0),
             maker_twin=_flag("MAKER_TWIN", "false"),
             maker_twin_db_path=os.getenv("MAKER_TWIN_DB_PATH", "").strip(),
+            live_enabled=_flag("LIVE_ENABLED", "false"),
+            live_db_path=os.getenv("LIVE_DB_PATH", "").strip(),
+            live_capital_usd=_float("LIVE_CAPITAL_USD", 100.0, 5.0, 1_000_000.0),
+            live_window_risk_usd=_float("LIVE_WINDOW_RISK_USD", 20.0, 5.0, 100_000.0),
+            live_total_exposure_usd=_float("LIVE_TOTAL_EXPOSURE_USD", 60.0, 5.0, 1_000_000.0),
+            live_rung_shares=_float("LIVE_RUNG_SHARES", 5.0, 5.0, 10_000.0),
+            live_daily_loss_usd=_float("LIVE_DAILY_LOSS_USD", 20.0, 1.0, 1_000_000.0),
+            polymarket_deposit_wallet=os.getenv("POLYMARKET_DEPOSIT_WALLET", "").strip(),
+            polymarket_session_key=os.getenv("POLYMARKET_SESSION_PRIVATE_KEY", "").strip(),
             maker_bankroll_usd=_float("MAKER_BANKROLL_USD", 0.0, 0.0),
             maker_timeframes=[t.lower() for t in _list("MAKER_TIMEFRAMES", "5m") if t.lower() in TIMEFRAMES] or ["5m"],
             enabled_assets=assets,
