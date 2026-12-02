@@ -301,7 +301,9 @@ class TelegramController:
         if head == "tf":
             from .config import TIMEFRAMES
 
-            if self._maker_mode and getattr(engine.cfg, "maker_fair", True) and rest != "5m":
+            if (self._maker_mode and getattr(engine.cfg, "maker_fair", True) and rest != "5m"
+                    and rest not in engine.cfg.enabled_timeframes):
+                # Turning an unsupported window off is fine; turning one on is not.
                 text, keyboard = self._settings_screen()
                 return ("ℹ️ Модель цены проверена только на 5-минутных рынках BTC. "
                         "Другие окна включить нельзя.\n\n" + text), keyboard
