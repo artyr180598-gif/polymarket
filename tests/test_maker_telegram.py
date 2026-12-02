@@ -79,9 +79,10 @@ def test_maker_settings_validate_confirm_and_timeframe_toggle(tmp_path):
         assert engine.cfg.enabled_timeframes == ["5m"]
         asyncio.run(tg.handle("tf:5m", callback=True))  # never empty
         assert engine.cfg.enabled_timeframes == ["5m"]
-        asyncio.run(tg.handle("tf:1h", callback=True))
-        assert engine.cfg.enabled_timeframes == ["5m", "1h"]
-        assert engine.ledger.load_settings()["enabled_timeframes"] == ["5m", "1h"]
+        # The price model covers BTC 5m only: other windows cannot be enabled.
+        text, _ = asyncio.run(tg.handle("tf:1h", callback=True))
+        assert "только на 5-минутных" in text
+        assert engine.cfg.enabled_timeframes == ["5m"]
     finally:
         engine.ledger.close()
 
