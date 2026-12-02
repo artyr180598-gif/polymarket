@@ -426,3 +426,39 @@ def test_side_without_any_bid_is_marked_zero_not_left_stale(tmp_path):
         assert engine.marks[(window.slug, "Down")] == D("0.99")
     finally:
         engine.ledger.close()
+
+
+def test_model_prices_only_btc_five_minute_windows(tmp_path):
+    from bot.engine import Window
+    from bot.fair_value import model_supports
+
+    assert model_supports("BTC", "5m") and model_supports("btc", "5M")
+    assert not model_supports("BTC", "15m") and not model_supports("ETH", "5m")
+    engine = _engine(tmp_path)
+    try:
+        import time as _t
+        now = int(_t.time())
+        for sec in range(now - 1200, now + 1):
+            engine.spot.prices.add(sec, 60000.0 + (sec % 5), now=sec)
+        for asset, tf, dur in (("BTC", "5m", 300), ("BTC", "15m", 900), ("BTC", "1h", 3600), ("ETH", "5m", 300)):
+            w = Window(slug=f"{asset.lower()}-updown-{tf}-{now - 60}", asset=asset, timeframe=tf, condition_id="c",
+                       tokens={"Up": "a", "Down": "b"}, start_ts=now - 60, end_ts=now - 60 + dur,
+                       tick=D("0.01"), min_shares=D("5"), fee_rate=D("0"), fee_exponent=D("1"))
+            assert (engine._fair(w) is not None) == (asset == "BTC" and tf == "5m"), (asset, tf)
+    finally:
+        engine.ledger.close()
+
+
+def test_telegram_refuses_other_timeframes_in_maker_mode(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    engine = _engine(tmp_path)
+    try:
+        engine.cfg.enabled_timeframes = ["5m"]
+        ctl = TelegramController(engine)
+        text, keyboard = asyncio.run(ctl.handle("tf:1h", callback=True))
+        assert "только на 5-минутных" in text
+        assert engine.cfg.enabled_timeframes == ["5m"]
+        assert "tf:1h" not in str(keyboard) and "tf:5m" in str(keyboard)
+    finally:
+        engine.ledger.close()

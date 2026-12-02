@@ -53,6 +53,7 @@ from .market_ws import MarketStream
 from .risk import REASON_CASH, buy_budget, clip_levels, spread_of
 from .wallet_profiles import WalletProfileStore
 from .fair_value import fair_up as fair_up_model
+from .fair_value import model_supports
 from .spot_feed import SpotFeed
 from .strategy import in_entry_window, plan_quotes
 
@@ -4254,6 +4255,11 @@ class TradingEngine:
     def _fair(self, window: Window, at: float | None = None):
         """Model probability of Up for this window, or None without fresh prices."""
         if self.spot is None or window.end_ts <= 0 or window.start_ts <= 0:
+            return None
+        if not model_supports(window.asset, window.timeframe):
+            # The model, its price feed (BTCUSDT) and its validation cover BTC
+            # 5-minute windows only. Anything else gets no price, so no new
+            # ladders (fail closed) even if it is enabled by mistake.
             return None
         now = time.time()
         if at is None and not self.spot.healthy(now):

@@ -26,11 +26,20 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+# Validated on BTC 5-minute windows (877 markets) with the BTCUSDT feed.
+# Other assets need their own feed; other timeframes may resolve by other
+# rules and need more history than the feed keeps (30 min).
+SUPPORTED = {("BTC", "5m")}
+
 TWAP_SECONDS = 60
 TWAP_LAG = 5
 SIGMA_LOOKBACK = 600
 # How long a resting bid can be stale after BTC moves: feed + loop + cancel.
 REACTION_S = 2.0
+
+
+def model_supports(asset: str, timeframe: str) -> bool:
+    return (str(asset).upper(), str(timeframe).lower()) in SUPPORTED
 
 
 class SecondPrices:

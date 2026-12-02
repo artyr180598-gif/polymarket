@@ -301,6 +301,10 @@ class TelegramController:
         if head == "tf":
             from .config import TIMEFRAMES
 
+            if self._maker_mode and getattr(engine.cfg, "maker_fair", True) and rest != "5m":
+                text, keyboard = self._settings_screen()
+                return ("ℹ️ Модель цены проверена только на 5-минутных рынках BTC. "
+                        "Другие окна включить нельзя.\n\n" + text), keyboard
             frames = list(engine.cfg.enabled_timeframes)
             if rest in frames:
                 if len(frames) > 1:
@@ -425,7 +429,8 @@ class TelegramController:
         from .config import TIMEFRAMES
 
         if self._maker_mode:
-            return v.maker_settings(self.engine.settings(), list(TIMEFRAMES))
+            frames = ["5m"] if getattr(self.engine.cfg, "maker_fair", True) else list(TIMEFRAMES)
+            return v.maker_settings(self.engine.settings(), frames)
         return v.settings(self.engine.settings(), list(ASSETS))
 
     def _compare(self) -> tuple[str, dict]:
