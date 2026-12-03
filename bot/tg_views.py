@@ -222,15 +222,18 @@ def main_menu(health: dict, stats: dict) -> tuple[str, dict]:
     return "\n".join(lines), keyboard
 
 
-def maker_portfolio(stats: dict, capital: dict, twin: dict | None = None) -> tuple[str, dict]:
-    """Итоги: money, results and where the money is, on one screen."""
+def maker_portfolio(stats: dict, capital: dict, twin: dict | None = None,
+                    title: str = "📊 Итоги", cautious: bool = False,
+                    paused: bool = False) -> tuple[str, dict]:
+    """One account: money, results and where the money is, on one screen."""
     approx = "" if stats.get("valuation_complete") else " ≈"
     dd = stats.get("drawdown") or {}
     avg = stats.get("averages") or {}
     wins, losses = int(stats.get("wins", 0) or 0), int(stats.get("losses", 0) or 0)
     merged = (stats.get("by_outcome") or {}).get("MERGE")
     lines = [
-        "📊 <b>Итоги</b>",
+        f"<b>{title}</b>",
+        *(["Засчитывает покупку, только если сделка прошла ровно по нашей цене."] if cautious else []),
         "",
         f"💰 На счёте: <b>{usd(stats.get('equity'))}</b>{approx} (старт {usd(stats.get('initial'))})",
         f"📈 Прибыль: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})",
@@ -247,8 +250,7 @@ def maker_portfolio(stats: dict, capital: dict, twin: dict | None = None) -> tup
     lines.append(f"📉 Самое большое падение: {usd(-(dec(dd.get('max_usd')) or 0), sign=True)} "
                  f"({pct(-(dd.get('max_pct') or 0))})")
     if twin is not None:
-        lines.append(f"🛡 Строгий подсчёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))}) "
-                     "— засчитывает покупку, только если сделка прошла ровно по нашей цене")
+        lines.append(f"🛡 Осторожный счёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))})")
     lines += [
         "",
         "<b>Где деньги сейчас</b>",
@@ -257,9 +259,15 @@ def maker_portfolio(stats: dict, capital: dict, twin: dict | None = None) -> tup
         f"Можно вложить ещё {usd(capital.get('available_for_new'))} "
         f"(до {usd(capital.get('window_cap'))} в рынок, до {usd(capital.get('total_cap'))} всего)",
     ]
+    if cautious:
+        rows = [[btn("⚖️ Сравнить с обычным", "cmp")],
+                [btn("▶️ Запустить осторожный счёт", "mk:resume") if paused
+                 else btn("⏸ Пауза осторожного счёта", "mk:pause")],
+                [btn("🔄 Обновить", "tw")]]
+        return "\n".join(lines), kb(*rows, BACK)
     rows = [[btn("📈 Ставки сейчас", "pos:0"), btn("📜 История", "h:all:d:0")]]
     if twin is not None:
-        rows.append([btn("🛡 Сравнить со строгим подсчётом", "cmp")])
+        rows.append([btn("🛡 Осторожный счёт", "tw"), btn("⚖️ Сравнить оба", "cmp")])
     rows.append([btn("🔄 Обновить", "pf")])
     return "\n".join(lines), kb(*rows, BACK)
 
@@ -759,20 +767,20 @@ def twin_compare(main_stats: dict, main_health: dict, twin_stats: dict, twin_hea
         "",
         "Бот один и тот же и торгует одинаково. Разница только в том, насколько строго",
         "считается, купили бы мы на самом деле:",
-        "📈 основной — считает чуть оптимистичнее;",
-        "🛡 строгий подсчёт — засчитывает покупку, только если по нашей цене реально прошла сделка.",
+        "💼 обычный — считает чуть оптимистичнее;",
+        "🛡 осторожный — засчитывает покупку, только если по нашей цене реально прошла сделка.",
         "С настоящими деньгами результат, скорее всего, будет где-то между ними.",
         "",
     ]
-    lines += _twin_lines("📈 Основной счёт", main_stats, main_health)
+    lines += _twin_lines("💼 Обычный счёт", main_stats, main_health)
     lines += ["  Насколько дёшево бот покупал по сравнению со своей оценкой:"] + _edge_lines(main_report)
     lines.append("")
-    lines += _twin_lines("🛡 Строгий подсчёт", twin_stats, twin_health)
+    lines += _twin_lines("🛡 Осторожный счёт", twin_stats, twin_health)
     lines += ["  Насколько дёшево бот покупал по сравнению со своей оценкой:"] + _edge_lines(twin_report)
-    lines += ["", "На реальные деньги стоит переходить, когда в плюсе и строгий подсчёт — на сотнях рынков."]
+    lines += ["", "На реальные деньги стоит переходить, когда в плюсе и осторожный счёт — на сотнях рынков."]
     paused = twin_health.get("status") == "paused"
-    rows = [[btn("▶️ Запустить строгий подсчёт", "mk:resume") if paused
-             else btn("⏸ Пауза строгого подсчёта", "mk:pause")]]
+    rows = [[btn("▶️ Запустить осторожный счёт", "mk:resume") if paused
+             else btn("⏸ Пауза осторожного счёта", "mk:pause")]]
     return "\n".join(lines), kb(*rows, [btn("🔄 Обновить", "cmp")], BACK)
 
 
@@ -932,12 +940,13 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
         ("🟢 <b>Торгует на РЕАЛЬНЫЕ деньги</b>" if live_on
          else "Сейчас учебные деньги — виртуальные, настоящие не тратятся"),
         "",
+        ("💵 <b>Реальный счёт</b>" if live_on else "💼 <b>Обычный счёт</b>"),
         f"💰 На счёте: <b>{usd(stats.get('equity'))}</b>{approx} (старт {usd(stats.get('initial'))})",
         f"📈 Прибыль: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})"
         f" · сегодня {usd(stats.get('day_pnl'), sign=True)}",
     ]
     if twin is not None:
-        lines.append(f"🛡 Строгий подсчёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))})")
+        lines.append(f"🛡 Осторожный счёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))})")
     if live is not None:
         lines.append("💵 Реальный счёт: " + live_short(live))
     if not stats.get("accounting_ok", True):
@@ -950,10 +959,11 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
               else btn("🔀 Сейчас учебные деньги → включить реальные", "lv:on"))
     keyboard = kb(
         [switch],
+        [btn("📊 Итоги" if live_on else "💼 Обычный счёт", "pf")]
+        + ([btn("🛡 Осторожный счёт", "tw")] if twin is not None else []),
         [btn("📈 Ставки сейчас", "pos:0"), btn("📜 История", "h:all:d:0")],
-        [btn("📊 Итоги", "pf"), btn("🤖 Что делает бот", "bot")],
-        [btn("⚙️ Настройки", "set"), btn("🧾 Проверка", "hl")],
-        [btn("💵 Реальный счёт", "lv")] if live is not None else [],
+        [btn("🤖 Что делает бот", "bot"), btn("⚙️ Настройки", "set")],
+        [btn("🧾 Проверка", "hl")] + ([btn("💵 Реальный счёт", "lv")] if live is not None else []),
         [btn("❓ Помощь", "help")],
     )
     return "\n".join(lines), keyboard
@@ -1159,15 +1169,15 @@ MAKER_HELP = {
         "Обмен пары (MERGE) — «Вверх» + «Вниз» вместе всегда стоят $1, биржа меняет их на $1.",
         "Итог рынка — какая сторона победила, когда 5 минут прошли.",
         "«Зафиксировано» — прибыль закрытых рынков и обменов пар; «в идущих рынках» — оценка по текущим ценам.",
-        "Строгий подсчёт — второй учебный счёт: засчитывает покупку, только если сделка прошла ровно по нашей цене. "
-        "С настоящими деньгами результат, скорее всего, между ним и основным.",
+        "Осторожный счёт — второй учебный счёт: засчитывает покупку, только если сделка прошла ровно по нашей цене. "
+        "С настоящими деньгами результат, скорее всего, между ним и обычным.",
         "Падение от максимума (просадка) — насколько счёт опустился от своей лучшей суммы.",
         "≈ — сумма примерная: часть рынков ещё не закончилась.",
     ]),
     "risk": ("Риски", [
         "Бывают рынки и даже дни в минус: если купленная сторона проиграла.",
         "Учебный счёт только моделирует, купили бы мы на самом деле. С настоящими деньгами "
-        "результат может быть хуже, поэтому есть строгий подсчёт.",
+        "результат может быть хуже, поэтому есть осторожный счёт.",
         "Стоп на день останавливает новые ставки до следующего дня (UTC).",
         "Реальные деньги включаются только вами, кнопкой и подтверждением. После перезапуска бота они всегда выключены.",
     ]),

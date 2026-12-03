@@ -34,11 +34,18 @@ def test_engines_use_separate_books_and_the_screen_shows_both(tmp_path):
         assert main.paper.trade_through is True and twin.paper.trade_through is False
         ctl = TelegramController(main, maker=twin)
         text, keyboard = asyncio.run(ctl.handle("cmp", callback=True))
-        assert "Основной счёт" in text and "Строгий подсчёт" in text
+        assert "Обычный счёт" in text and "Осторожный счёт" in text
         menu, menu_kb = asyncio.run(ctl.handle("menu", callback=True))
-        assert "Строгий подсчёт" in menu
+        assert "Обычный счёт" in menu and "Осторожный счёт" in menu
+        labels = str(menu_kb)
+        assert "💼 Обычный счёт" in labels and "🛡 Осторожный счёт" in labels, "both accounts one tap from the menu"
         summary, summary_kb = asyncio.run(ctl.handle("pf", callback=True))
-        assert "Строгий подсчёт" in summary and "cmp" in str(summary_kb), "comparison one tap from Итоги"
+        assert "Осторожный счёт" in summary and "cmp" in str(summary_kb) and "'tw'" in str(summary_kb)
+        own, own_kb = asyncio.run(ctl.handle("tw", callback=True))
+        assert own.startswith("<b>🛡 Осторожный счёт</b>") and "На счёте" in own
+        assert "mk:" in str(own_kb) and "cmp" in str(own_kb)
+        paused, paused_kb = asyncio.run(ctl.handle("mk:pause", callback=True))
+        assert twin.paused and "mk:resume" in str(paused_kb) and "Осторожный счёт" in paused
     finally:
         main.ledger.close()
         twin.ledger.close()
