@@ -4952,7 +4952,12 @@ class TradingEngine:
             try:
                 await self._live_reconcile()
             except Exception as exc:  # noqa: BLE001
-                self._note_once("live-reconcile", "WARNING", f"Сверка с биржей: {exc}", 120)
+                from .live_broker import LiveBroker
+
+                text = f"{type(exc).__name__}: {exc}"
+                if any(word in text for word in LiveBroker.TRANSIENT):
+                    text = "кратковременный обрыв связи с биржей, повтор через 30 с"
+                self._note_once("live-reconcile", "WARNING", f"Сверка с биржей: {text}", 120)
 
     def live_view(self) -> dict[str, Any]:
         status = self.paper.status() if self.mode == "live" else {}
