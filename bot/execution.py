@@ -174,6 +174,14 @@ class PaperBroker:
             released.append(order_id)
         return released
 
+    def release_ghost(self, order_id: str) -> bool:
+        """Drop a cancelled order that provably cannot fill and return its cash."""
+        order = self.ghosts.pop(order_id, None)
+        if order is None:
+            return False
+        self.portfolio.unlock(order_id)
+        return True
+
     def cancel_all(self) -> None:
         for order_id in list(self.orders):
             self.cancel(order_id)

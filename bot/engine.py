@@ -4208,6 +4208,7 @@ class TradingEngine:
                 settled_tape_ts=window.settled_tape_ts or None,
                 token_ids=set(window.tokens.values()),
             )
+            self._release_quiet_ghosts(window)
         self._drop_finished_orders(window)
 
         if window.seconds_to_end <= 0:
@@ -5035,6 +5036,44 @@ class TradingEngine:
             "was_on": self.live_was_on,
             "broker": status,
         }
+
+    GHOST_DELIVERY_S = 3.0
+
+    def _release_quiet_ghosts(self, window: Window) -> int:
+        """Paper only: free a cancelled bid at once when the real-time trade
+        stream shows no match that could have filled it.
+
+        The public tape lags 5–60 s, and until it catches up every cancelled
+        bid kept its cash and its place in the market budget. With a $10
+        budget a few re-quotes blocked the market for most of its life. The
+        stream sees every match within about a second; a bid with no sale at
+        or below its price (and no buy of the other outcome at about 1 − its
+        price) from placement until a few seconds after the cancel cannot
+        have filled. Any gap in the stream keeps the old, slow rule.
+        """
+        if self.stream is None or not isinstance(self.paper, PaperBroker):
+            return 0
+        tokens = window.tokens
+        if len(tokens) != 2:
+            return 0
+        other_of = {tokens["Up"]: tokens["Down"], tokens["Down"]: tokens["Up"]} if {"Up", "Down"} <= set(tokens) else {}
+        if not other_of:
+            return 0
+        now = time.time()
+        lat = max(0.0, float(getattr(self.paper, "latency_s", 0.0)))
+        released = 0
+        for order in self._ghosts_for(window):
+            if order.cancel_ts is None or now < order.cancel_ts + lat + self.GHOST_DELIVERY_S:
+                continue
+            other = other_of.get(order.token_id)
+            if other is None:
+                continue
+            since = (order.placed_at or order.cancel_ts) - 1.0
+            if self.stream.no_fill_possible(order.token_id, other, order.price, since, now):
+                if self.paper.release_ghost(order.order_id):
+                    released += 1
+        self.ghosts_released_fast = getattr(self, "ghosts_released_fast", 0) + released
+        return released
 
     def _ghosts_for(self, window: Window) -> list[Resting]:
         tokens = set(window.tokens.values())
