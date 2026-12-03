@@ -928,3 +928,23 @@ def test_failed_connection_is_retried_without_switching_trading_on(tmp_path):
         asyncio.run(go())
     finally:
         _stop(engine)
+
+
+def test_last_fills_are_booked_on_shutdown(tmp_path):
+    engine, ex = _engine(tmp_path)
+    window = _window()
+    engine.windows[window.slug] = window
+
+    async def go():
+        await engine._live_start()
+        engine.resume()
+        oid = engine.paper.place(outcome="Up", token_id="tu", price=D("0.40"), shares=D("10"),
+                                 best_ask=D("0.45"), bid_size_at_price=D("0"), condition_id="0xc")
+        await engine.paper.process_actions()
+        ex.fill(engine.paper.state[oid].exchange_id, "10")    # filled as we shut down
+        engine._tasks = []
+        await engine.stop()
+    asyncio.run(go())
+    book = engine.portfolio.markets[window.slug]
+    assert book.outcomes["Up"].shares == D("10"), "the last fill reached the books before closing"
+    assert engine.portfolio.reserved == 0 and engine.portfolio.check_invariants() == []
