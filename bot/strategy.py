@@ -272,7 +272,14 @@ def plan_quotes(
     room_window = D(window_cap) - D(window_spent)
     room_account = D(exposure_cap) - D(total_exposure)
     room = min(room_window, room_account, D(free_cash))
-    if room <= 0:
+    # A hedge completes pairs at most $1 a pair, so it lowers this market's
+    # worst case instead of raising it: the market budget does not bind it
+    # (the account cap and free cash still do). With a small budget the first
+    # side used to eat the whole budget and the pair could never be closed.
+    room_hedge = min(room_account, D(free_cash))
+    # Shares still missing on each side to complete pairs we already hold.
+    missing = {o: max(real[("Down" if o == "Up" else "Up")] - real[o], Decimal(0)) for o in ("Up", "Down")}
+    if room <= 0 and not (room_hedge > 0 and any(missing[o] > 0 for o in chosen)):
         return []
 
     quotes: list[Quote] = []
@@ -302,16 +309,26 @@ def plan_quotes(
                     continue
             if qty < min_shares:
                 continue
+            # Only completes pairs (no more than the missing shares, one
+            # minimum order of slack): risk goes down, so no market budget.
+            closes_pairs = missing[outcome] > 0 and qty <= max(missing[outcome], min_shares)
             # The pair-sum cap protects hedges and the old ladder. A model
             # opening is judged by its edge, not by the other side's price.
-            if (fair is None or hedging) and not _pair_ok(
+            if (fair is None or hedging or closes_pairs) and not _pair_ok(
                     outcome, px, qty, held_avg, held_shares, planned_high, pair_cap):
                 continue
             notional = (qty * px).quantize(Decimal("0.000001"))
-            if notional > room or notional > side_room or notional <= 0:
+            if notional <= 0:
                 continue
+            if hedging or closes_pairs:
+                if notional > room_hedge:
+                    continue
+            elif notional > room or notional > side_room:
+                continue
+            missing[outcome] = max(missing[outcome] - qty, Decimal(0))
             quotes.append(Quote(outcome=outcome, price=px, shares=qty, notional=notional))
             room -= notional
+            room_hedge -= notional
             side_room -= notional
             planned_high[outcome] = max(planned_high.get(outcome, px), px)
             # Subsequent levels on this side see the shares we just planned,
