@@ -585,6 +585,7 @@ class TradingEngine:
         self._live_balance: Decimal | None = None
         self._live_mismatch = 0
         self._live_checked_at = 0.0
+        self._live_rpc = ""
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -4697,11 +4698,20 @@ class TradingEngine:
     async def _live_start(self) -> None:
         """Connect the real account; any problem keeps it stopped."""
         try:
+            rpc_url = None
+            if self._session is not None:
+                from .live_broker import RPC_FALLBACKS, pick_rpc
+                candidates = [str(getattr(self.cfg, "polygon_rpc_url", "") or "")] + list(RPC_FALLBACKS)
+                rpc_url = await pick_rpc(self._session, list(dict.fromkeys(candidates)))
+                if rpc_url is None:
+                    raise ConnectionError("ни один узел блокчейна Polygon не ответил с сервера")
+                self._live_rpc = rpc_url.split("//", 1)[-1].split("/", 1)[0]
             client = await self._live_client_factory(
                 private_key=self.cfg.polymarket_private_key,
                 deposit_wallet=self.cfg.polymarket_deposit_wallet,
                 relayer_api_key=self.cfg.polymarket_relayer_api_key,
                 relayer_address=self.cfg.polymarket_relayer_address,
+                rpc_url=rpc_url,
             )
             self.paper.client = client
             # Clean slate: nothing from an earlier run may keep resting.
@@ -4768,6 +4778,7 @@ class TradingEngine:
             "window_cap": self.cfg.max_window_risk_usd,
             "total_cap": self.cfg.max_total_exposure_usd,
             "daily_stop": self.cfg.max_daily_loss_usd,
+            "rpc": self._live_rpc,
             "broker": status,
         }
 

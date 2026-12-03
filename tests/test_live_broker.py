@@ -250,7 +250,7 @@ def _engine(tmp_path, balance="100"):
 
     async def factory(**kwargs):
         assert kwargs == {"private_key": SECRET, "deposit_wallet": "0xW",
-                          "relayer_api_key": "relayer-secret", "relayer_address": "0xR"}
+                          "relayer_api_key": "relayer-secret", "relayer_address": "0xR", "rpc_url": None}
         return ex
     engine._live_client_factory = factory
     engine.paper.client = ex
@@ -498,3 +498,46 @@ def test_share_quantity_is_rounded_down_to_two_decimals():
                  best_ask=D("0.62"), bid_size_at_price=D("0"))
     asyncio.run(broker.process_actions())
     assert ex.calls[0][3] == "7.33" and port.reserved == D("4.398")
+
+
+def test_sdk_environment_can_use_another_polygon_rpc():
+    import pytest
+    pytest.importorskip("polymarket")
+    from bot.live_broker import production_environment
+
+    env = production_environment("https://polygon-bor-rpc.publicnode.com")
+    assert env.name == "production" and env._config.rpc_url == "https://polygon-bor-rpc.publicnode.com"
+    assert env._config.clob_url == production_environment()._config.clob_url
+    assert production_environment(None)._config.rpc_url == "https://polygon.drpc.org"
+
+
+def test_rpc_is_picked_by_chain_id():
+    from bot.live_broker import pick_rpc
+
+    class _Resp:
+        def __init__(self, status, body):
+            self.status, self.body = status, body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def json(self, content_type=None):
+            return self.body
+
+    class _Session:
+        def __init__(self):
+            self.seen = []
+
+        def post(self, url, json=None, timeout=None):
+            self.seen.append(url)
+            if "bad" in url:
+                return _Resp(400, {})
+            if "eth" in url:
+                return _Resp(200, {"result": "0x1"})  # wrong chain
+            return _Resp(200, {"result": "0x89"})
+    session = _Session()
+    picked = asyncio.run(pick_rpc(session, ["https://bad.example", "https://eth.example", "https://good.example"]))
+    assert picked == "https://good.example" and len(session.seen) == 3
