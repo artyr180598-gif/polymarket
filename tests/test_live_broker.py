@@ -140,7 +140,7 @@ def test_post_only_buy_is_submitted_and_collateral_locked():
     oid = _place(broker)
     assert port.reserved == D("6.0") and port.cash == D("94")
     asyncio.run(broker.process_actions())
-    assert ex.calls[0] == ("place", "tok", "0.60", "10", "BUY", True)
+    assert ex.calls[0] == ("place", "tok", "0.60", "10.00", "BUY", True)
     assert broker.state[oid].exchange_id == "X1"
     assert _place(broker, price="0.62") is None, "never at or through the ask"
 
