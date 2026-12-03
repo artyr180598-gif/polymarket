@@ -134,6 +134,7 @@ class LiveBroker:
     last_heartbeat_ok: float = 0.0
     last_poll_ok: float = 0.0
     unknown_cancelled: int = 0
+    unknown_filled: list[str] = field(default_factory=list)
     _actions: list[tuple[str, str]] = field(default_factory=list)
     _heartbeat_id: str = ""
     _running: bool = False
@@ -303,7 +304,16 @@ class LiveBroker:
                 # run): it must not keep resting with our money.
                 await self.client.cancel_order(order_id=exchange_id)
                 self.unknown_cancelled += 1
-                self._error(f"снята неизвестная заявка {exchange_id[:12]}")
+                row = open_by_id[exchange_id]
+                matched = D(getattr(row, "size_matched", 0) or 0)
+                if matched > 0:
+                    # Money the books do not show was spent: the balance check
+                    # stops trading; this line says why.
+                    self.unknown_filled.append(f"{matched} шт по {getattr(row, 'price', '?')}")
+                    self._error(f"на бирже исполнилась заявка, которой нет в учёте: {matched} шт "
+                                f"по {getattr(row, 'price', '?')} — снята, учёт остановит торговлю")
+                else:
+                    self._error(f"снята неизвестная заявка {exchange_id[:12]}")
         for order_id in tracked:
             st = self.state[order_id]
             row = open_by_id.get(st.exchange_id)
@@ -468,6 +478,7 @@ class LiveBroker:
             "queued_actions": len(self._actions), "placed": self.placed_count,
             "cancelled": self.cancel_count, "rejected": self.rejected_count,
             "unknown_cancelled": self.unknown_cancelled,
+            "unknown_filled": list(self.unknown_filled[-5:]),
             "heartbeat_age_s": round(now - self.last_heartbeat_ok, 1) if self.last_heartbeat_ok else None,
             "poll_age_s": round(now - self.last_poll_ok, 1) if self.last_poll_ok else None,
             "last_error": self.errors[-1] if self.errors else "",

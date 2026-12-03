@@ -5047,7 +5047,12 @@ class TradingEngine:
             self._live_mismatch = 0
         if self._live_mismatch >= 3 and not self.paused:
             self._live_drift_stop = True
-            self._live_error = f"баланс на бирже расходится с учётом на ${usdc(drift)}"
+            gap = abs(drift).quantize(D("0.01"))
+            self._live_error = (f"баланс на бирже расходится с учётом: на бирже на ${gap} "
+                                f"{'меньше' if drift < 0 else 'больше'}, чем в учёте")
+            unknown = getattr(self.paper, "unknown_filled", None)
+            if unknown:
+                self._live_error += " (на бирже исполнилась заявка без записи в учёте: " + unknown[-1] + ")"
             self.pause()
             self._note("ERROR", "Реальный счёт остановлен: " + self._live_error, notify=True)
 
