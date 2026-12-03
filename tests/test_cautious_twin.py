@@ -34,10 +34,11 @@ def test_engines_use_separate_books_and_the_screen_shows_both(tmp_path):
         assert main.paper.trade_through is True and twin.paper.trade_through is False
         ctl = TelegramController(main, maker=twin)
         text, keyboard = asyncio.run(ctl.handle("cmp", callback=True))
-        assert "Основной счёт" in text and "Осторожный счёт" in text
+        assert "Основной счёт" in text and "Строгий подсчёт" in text
         menu, menu_kb = asyncio.run(ctl.handle("menu", callback=True))
-        assert "Осторожный счёт" in menu
-        assert "cmp" in str(menu_kb)
+        assert "Строгий подсчёт" in menu
+        summary, summary_kb = asyncio.run(ctl.handle("pf", callback=True))
+        assert "Строгий подсчёт" in summary and "cmp" in str(summary_kb), "comparison one tap from Итоги"
     finally:
         main.ledger.close()
         twin.ledger.close()

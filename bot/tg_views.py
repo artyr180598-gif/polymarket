@@ -175,6 +175,13 @@ def market_name(slug: str) -> str:
     return esc(slug or "?")
 
 
+def shares_txt(value: Any) -> str:
+    """5 → "5", 5.263158 → "5.26": no trailing zeros."""
+    num = (dec(value) or Decimal(0)).quantize(Decimal("0.01"))
+    text = f"{num:f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 def outcome_ru(name: str) -> str:
     return OUTCOME.get(str(name or "").lower(), str(name or ""))
 
@@ -215,34 +222,46 @@ def main_menu(health: dict, stats: dict) -> tuple[str, dict]:
     return "\n".join(lines), keyboard
 
 
-def maker_portfolio(stats: dict, capital: dict) -> tuple[str, dict]:
-    estimate = not stats.get("valuation_complete")
+def maker_portfolio(stats: dict, capital: dict, twin: dict | None = None) -> tuple[str, dict]:
+    """Итоги: money, results and where the money is, on one screen."""
+    approx = "" if stats.get("valuation_complete") else " ≈"
     dd = stats.get("drawdown") or {}
-    approx = " ≈" if estimate else ""
+    avg = stats.get("averages") or {}
+    wins, losses = int(stats.get("wins", 0) or 0), int(stats.get("losses", 0) or 0)
+    merged = (stats.get("by_outcome") or {}).get("MERGE")
     lines = [
-        "📊 <b>Мои деньги</b>",
+        "📊 <b>Итоги</b>",
         "",
-        f"Всего на счёте: <b>{usd(stats.get('equity'))}</b>{approx}",
-        f"Начали с: {usd(stats.get('initial'))}",
-        f"Заработано: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})",
-        f"  • уже точно: {usd(stats.get('realized'), sign=True)} — закрытые рынки и обмен пар на $1",
-        f"  • пока примерно: {usd(stats.get('unrealized'), sign=True)} — рынки, которые ещё идут",
-        f"За сегодня (UTC): {usd(stats.get('day_pnl'), sign=True)}{approx}",
+        f"💰 На счёте: <b>{usd(stats.get('equity'))}</b>{approx} (старт {usd(stats.get('initial'))})",
+        f"📈 Прибыль: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})",
+        f"   ✔️ зафиксировано: {usd(stats.get('realized'), sign=True)}",
+        f"   ⏳ в идущих рынках: {usd(stats.get('unrealized'), sign=True)}{approx}",
+        f"📅 Сегодня (UTC): {usd(stats.get('day_pnl'), sign=True)}{approx}",
         "",
-        "<b>Где сейчас деньги:</b>",
-        f"💵 Свободно: {usd(capital.get('cash'))}",
-        f"🔒 Отложено под заявки: {usd(capital.get('locked_in_orders'))} — бот ждёт продавца; "
-        "если заявку отменят, деньги вернутся",
-        f"📦 В купленных акциях: {usd(capital.get('positions_value'))} по текущей цене "
-        f"(ставок: {capital.get('positions_count', 0)}, куплено за {usd(capital.get('positions_cost'))})",
-        "",
-        f"Бот может вложить ещё: {usd(capital.get('available_for_new'))} "
-        f"(не больше {usd(capital.get('window_cap'))} в один рынок и {usd(capital.get('total_cap'))} во все сразу)",
-        f"Падение от лучшей суммы: сейчас {pct(-(dd.get('current_pct') or 0))}, самое большое {pct(-(dd.get('max_pct') or 0))}",
+        f"🏁 Рынков: {stats.get('markets', 0)} · ✅ в плюс {wins} · 🔻 в минус {losses}",
     ]
-    if estimate:
-        lines.append("\n≈ — сумма примерная: часть рынков ещё не закончилась и ждёт итога.")
-    return "\n".join(lines), kb([btn("📈 Ставки", "pos:0"), btn("💰 Результаты", "st")], [btn("🔄 Обновить", "pf")], BACK)
+    if wins or losses:
+        lines.append(f"   в среднем: плюс {usd(avg.get('avg_win'), sign=True)} · минус {usd(avg.get('avg_loss'), sign=True)}")
+    if merged is not None:
+        lines.append(f"🔁 Обмен пар на $1 принёс: {usd(merged, sign=True)}")
+    lines.append(f"📉 Самое большое падение: {usd(-(dec(dd.get('max_usd')) or 0), sign=True)} "
+                 f"({pct(-(dd.get('max_pct') or 0))})")
+    if twin is not None:
+        lines.append(f"🛡 Строгий подсчёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))}) "
+                     "— засчитывает покупку, только если сделка прошла ровно по нашей цене")
+    lines += [
+        "",
+        "<b>Где деньги сейчас</b>",
+        f"💵 свободно {usd(capital.get('cash'))} · 🔒 в заявках {usd(capital.get('locked_in_orders'))}"
+        f" · 📦 в ставках {usd(capital.get('positions_value'))}",
+        f"Можно вложить ещё {usd(capital.get('available_for_new'))} "
+        f"(до {usd(capital.get('window_cap'))} в рынок, до {usd(capital.get('total_cap'))} всего)",
+    ]
+    rows = [[btn("📈 Ставки сейчас", "pos:0"), btn("📜 История", "h:all:d:0")]]
+    if twin is not None:
+        rows.append([btn("🛡 Сравнить со строгим подсчётом", "cmp")])
+    rows.append([btn("🔄 Обновить", "pf")])
+    return "\n".join(lines), kb(*rows, BACK)
 
 
 def portfolio(stats: dict, capital: dict) -> tuple[str, dict]:
@@ -344,7 +363,7 @@ def positions(rows: list[dict], page: int, per_page: int = 6) -> tuple[str, dict
         pnl = result(lots)
         icon = "🟢" if pnl > 0 else ("🔴" if pnl < 0 else "⚪️")
         sides = " · ".join(
-            f"{outcome_ru(r['outcome'])} {dec(r['shares']) or 0:g} шт по {(dec(r['avg_price']) or 0) * 100:.0f}¢"
+            f"{outcome_ru(r['outcome'])} {shares_txt(r['shares'])} шт по {(dec(r['avg_price']) or 0) * 100:.0f}¢"
             for r in sorted(lots, key=lambda r: str(r["outcome"]).lower() != "up"))
         if any(r.get("ended") for r in lots):
             state = f"рынок закончился, ждём итог · примерно {usd(pnl, sign=True)}"
@@ -741,19 +760,19 @@ def twin_compare(main_stats: dict, main_health: dict, twin_stats: dict, twin_hea
         "Бот один и тот же и торгует одинаково. Разница только в том, насколько строго",
         "считается, купили бы мы на самом деле:",
         "📈 основной — считает чуть оптимистичнее;",
-        "🛡 осторожный — засчитывает покупку, только если по нашей цене реально прошла сделка.",
+        "🛡 строгий подсчёт — засчитывает покупку, только если по нашей цене реально прошла сделка.",
         "С настоящими деньгами результат, скорее всего, будет где-то между ними.",
         "",
     ]
     lines += _twin_lines("📈 Основной счёт", main_stats, main_health)
     lines += ["  Насколько дёшево бот покупал по сравнению со своей оценкой:"] + _edge_lines(main_report)
     lines.append("")
-    lines += _twin_lines("🛡 Осторожный счёт", twin_stats, twin_health)
+    lines += _twin_lines("🛡 Строгий подсчёт", twin_stats, twin_health)
     lines += ["  Насколько дёшево бот покупал по сравнению со своей оценкой:"] + _edge_lines(twin_report)
-    lines += ["", "На реальные деньги стоит переходить, когда в плюсе и осторожный счёт — на сотнях рынков."]
+    lines += ["", "На реальные деньги стоит переходить, когда в плюсе и строгий подсчёт — на сотнях рынков."]
     paused = twin_health.get("status") == "paused"
-    rows = [[btn("▶️ Запустить осторожный счёт", "mk:resume") if paused
-             else btn("⏸ Пауза осторожного счёта", "mk:pause")]]
+    rows = [[btn("▶️ Запустить строгий подсчёт", "mk:resume") if paused
+             else btn("⏸ Пауза строгого подсчёта", "mk:pause")]]
     return "\n".join(lines), kb(*rows, [btn("🔄 Обновить", "cmp")], BACK)
 
 
@@ -881,46 +900,60 @@ def help_topic(key: str) -> tuple[str, dict]:
 
 # ---- maker strategy screens ----------------------------------------------------
 
+SHORT_STATUS = {
+    "ok": "🟢 работает",
+    "waiting": "🟢 работает, ждёт рынок",
+    "warning": "🟠 работает, есть предупреждение",
+    "error": "🔴 ошибка — откройте «🧾 Проверка»",
+    "paused": "⏸ пауза — новых ставок нет",
+}
+
+
+def live_short(view: dict) -> str:
+    """One line about the real account for the main screen."""
+    if view.get("trading"):
+        return "🟢 торгует настоящими деньгами"
+    if view.get("unfunded"):
+        return (f"ждёт пополнения (на бирже {usd(view.get('balance'))}, "
+                f"нужно от {usd(view.get('min_capital') or 25)})")
+    if view.get("error"):
+        return "🔴 остановлен — подробности в «💵 Реальный счёт»"
+    if not view.get("connected"):
+        return "не подключён к бирже"
+    return "выключен (включается только вами)"
+
+
 def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
                     live: dict | None = None) -> tuple[str, dict]:
-    status = STATUS.get(health.get("status", ""), "❔ Неизвестно")
     live_on = bool(live and live.get("trading"))
-    estimate = not stats.get("valuation_complete")
+    approx = "" if stats.get("valuation_complete") else " ≈"
     lines = [
-        "🤖 <b>PolyBot</b>",
-        "Бот сам делает ставки на Polymarket: «BTC вырастет или упадёт за 5 минут».",
-        ("🟢 <b>Сейчас торгует на РЕАЛЬНЫЕ деньги.</b> Учебные счета тоже работают."
-         if live_on else "Сейчас торгует на учебные (виртуальные) деньги — настоящие не тратятся."),
+        f"🤖 <b>PolyBot</b> · {SHORT_STATUS.get(health.get('status', ''), '❔')}",
+        ("🟢 <b>Торгует на РЕАЛЬНЫЕ деньги</b>" if live_on
+         else "Сейчас учебные деньги — виртуальные, настоящие не тратятся"),
         "",
-        f"Состояние: {status}",
-        f"💰 На учебном счёте: <b>{usd(stats.get('equity'))}</b>{' ≈' if estimate else ''}"
-        f" (начали с {usd(stats.get('initial'))})",
-        f"📈 Заработано: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})",
+        f"💰 На счёте: <b>{usd(stats.get('equity'))}</b>{approx} (старт {usd(stats.get('initial'))})",
+        f"📈 Прибыль: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})"
+        f" · сегодня {usd(stats.get('day_pnl'), sign=True)}",
     ]
     if twin is not None:
-        lines.append(f"🛡 Осторожный счёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))})"
-                     " — тот же бот, но считает строже")
+        lines.append(f"🛡 Строгий подсчёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))})")
     if live is not None:
-        lines.append("💵 Реальный счёт: " + live_state_text(live))
+        lines.append("💵 Реальный счёт: " + live_short(live))
     if not stats.get("accounting_ok", True):
-        lines.append("🔴 Найдено расхождение в учёте денег — откройте «Проверка системы».")
-    if estimate:
-        lines.append("≈ — сумма примерная: часть рынков ещё не закончилась.")
-    # The mode switch is always the first button, whatever the account state:
-    # if real trading cannot start yet, the next screen says why.
-    if live_on:
-        live_rows = [[btn("🔀 Сейчас: РЕАЛЬНЫЕ деньги ✅ → выключить", "lv:off")]]
-    else:
-        live_rows = [[btn("🔀 Сейчас: учебные деньги → включить реальные", "lv:on")]]
-    if live is not None:
-        live_rows.append([btn("💵 Реальный счёт", "lv")])
+        lines.append("🔴 Деньги в учёте не сходятся — откройте «🧾 Проверка».")
+    if approx:
+        lines.append("≈ — часть рынков ещё идёт, сумма по текущим ценам")
+    # The mode switch is always on the screen; if real trading cannot start
+    # yet, the next screen says why.
+    switch = (btn("🔀 Сейчас РЕАЛЬНЫЕ деньги → выключить", "lv:off") if live_on
+              else btn("🔀 Сейчас учебные деньги → включить реальные", "lv:on"))
     keyboard = kb(
-        *live_rows,
-        *([[btn("⚖️ Сравнить два учебных счёта", "cmp")]] if twin is not None else []),
-        [btn("📊 Мои деньги", "pf"), btn("🤖 Что делает бот", "bot")],
-        [btn("📈 Открытые ставки", "pos:0"), btn("📜 История", "h:all:d:0")],
-        [btn("💰 Результаты", "st"), btn("🧠 Как бот зарабатывает", "strat")],
-        [btn("⚙️ Настройки", "set"), btn("🧾 Проверка системы", "hl")],
+        [switch],
+        [btn("📈 Ставки сейчас", "pos:0"), btn("📜 История", "h:all:d:0")],
+        [btn("📊 Итоги", "pf"), btn("🤖 Что делает бот", "bot")],
+        [btn("⚙️ Настройки", "set"), btn("🧾 Проверка", "hl")],
+        [btn("💵 Реальный счёт", "lv")] if live is not None else [],
         [btn("❓ Помощь", "help")],
     )
     return "\n".join(lines), keyboard
@@ -971,7 +1004,7 @@ def maker_status(health: dict, info: dict) -> tuple[str, dict]:
     if info.get("halt_reason"):
         lines.append(f"⚠️ Сработал стоп по убыткам ({esc(info['halt_reason'])}) — новые ставки только завтра (UTC).")
     toggle = btn("▶️ Продолжить", "resume") if status == "paused" else btn("⏸ Пауза", "pause")
-    return "\n".join(lines), kb([toggle, btn("🔄 Обновить", "bot")], [btn("🧾 Проверка системы", "hl")], BACK)
+    return "\n".join(lines), kb([toggle, btn("🔄 Обновить", "bot")], [btn("🧾 Проверка", "hl")], BACK)
 
 
 MAKER_FILTERS = [("all", "Все"), ("fill", "🛒 Покупки"), ("merge", "🔁 Обмены"), ("result", "🏁 Итоги")]
@@ -1055,12 +1088,15 @@ def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
                                   if daily else "выключен"),
             f"🎯 Осторожность: покупает, только если цена хотя бы на {cfg.get('maker_min_edge', 0) * 100:g}¢ ниже его оценки",
             f"⏱ Рынки: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])} · {', '.join(cfg['enabled_assets'])}",
+            "🔔 Сообщения о покупках: " + ("включены" if cfg.get("notify_fills", True) else "выключены"),
             "",
             "Чтобы изменить — нажмите кнопку и отправьте число. Бот спросит подтверждение.",
         ]
         return "\n".join(lines), kb(
             [btn("🏷 В один рынок, %", "si:live_window_pct"), btn("📊 Во всех сразу, %", "si:live_total_pct")],
             [btn("🛑 Стоп на день, %", "si:live_daily_loss_pct"), btn("💰 Добавить/снять деньги", "si:capital")],
+            [btn("🔕 Выключить сообщения о покупках" if cfg.get("notify_fills", True)
+                 else "🔔 Включить сообщения о покупках", "tg:notify_fills")],
             tf_row[:3], tf_row[3:],
             BACK,
         )
@@ -1087,24 +1123,24 @@ def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
 
 MAKER_HELP = {
     "start": ("С чего начать", [
-        "Главное меню показывает всё самое важное: сколько денег на счёте и сколько заработано.",
-        "После каждого рынка (раз в 5 минут) бот присылает итог: ✅ заработал или 🔻 потерял, "
-        "и сколько теперь на счёте.",
-        "Отдельные минусы — это нормально. Смотрите на строку «с начала теста»: она показывает общий итог.",
-        "Ничего нажимать не нужно — бот торгует сам. Кнопка «⏸ Пауза» в «Что делает бот» его останавливает.",
+        "Ничего нажимать не нужно — бот торгует сам.",
+        "Главный экран: сколько денег на счёте, прибыль за всё время и за сегодня.",
+        "В чат бот пишет сам:",
+        "🛒 что купил — сторону, количество и цену, и что теперь есть в этом рынке;",
+        "✅/🔻 итог каждого рынка (раз в 5 минут) и сумму на счёте после него;",
+        "⏸/▶️/🛑 паузу, запуск и остановку по убыткам.",
+        "Рынки в минус — это нормально: смотрите на общую прибыль на главном экране.",
+        "Остановить бота: «🤖 Что делает бот» → «⏸ Пауза».",
     ]),
     "buttons": ("Что делают кнопки", [
-        "🔀 Режим — переключить учебные и реальные деньги (реальные — только с подтверждением).",
-        "💵 Реальный счёт — деньги на бирже, включение и выключение реальной торговли.",
-        "⚖️ Сравнить два учебных счёта — основной и осторожный, рядом.",
-        "📊 Мои деньги — сколько денег, где они лежат и сколько заработано.",
-        "🤖 Что делает бот — какие рынки открыты, какие заявки ждут продавца; пауза и запуск.",
-        "📈 Открытые ставки — что куплено в рынках, которые ещё идут.",
-        "📜 История — покупки 🛒, обмен пар на $1 🔁 и итоги рынков 🏁.",
-        "💰 Результаты — прибыль, сколько рынков в плюс и в минус.",
-        "🧠 Как бот зарабатывает — правила, по которым он торгует.",
-        "⚙️ Настройки — сколько бот может ставить и когда остановиться.",
-        "🧾 Проверка системы — всё ли работает и сходятся ли деньги.",
+        "📈 Ставки сейчас — что куплено в идущих рынках и сколько это даёт сейчас (обновляется само).",
+        "📜 История — покупки 🛒, обмены пар на $1 🔁 и итоги рынков 🏁.",
+        "📊 Итоги — прибыль, рынки в плюс и в минус, где сейчас деньги.",
+        "🤖 Что делает бот — открытые рынки, оценка бота, заявки; пауза и запуск.",
+        "⚙️ Настройки — сколько бот может ставить, стоп на день, уведомления о покупках.",
+        "🧾 Проверка — всё ли работает и сходятся ли деньги.",
+        "🔀 — переключение учебных и реальных денег (реальные — только с подтверждением).",
+        "💵 Реальный счёт — деньги на бирже и реальная торговля.",
     ]),
     "how": ("Как работает бот", [
         "1. Каждые 5 минут на Polymarket открывается рынок: «BTC через 5 минут будет выше или ниже?»",
@@ -1122,14 +1158,16 @@ MAKER_HELP = {
         "Заявка — «куплю по такой-то цене». Деньги под неё отложены, пока не найдётся продавец или заявку не отменят.",
         "Обмен пары (MERGE) — «Вверх» + «Вниз» вместе всегда стоят $1, биржа меняет их на $1.",
         "Итог рынка — какая сторона победила, когда 5 минут прошли.",
-        "«Уже точно» — прибыль закрытых рынков; «пока примерно» — оценка рынков, которые ещё идут.",
+        "«Зафиксировано» — прибыль закрытых рынков и обменов пар; «в идущих рынках» — оценка по текущим ценам.",
+        "Строгий подсчёт — второй учебный счёт: засчитывает покупку, только если сделка прошла ровно по нашей цене. "
+        "С настоящими деньгами результат, скорее всего, между ним и основным.",
         "Падение от максимума (просадка) — насколько счёт опустился от своей лучшей суммы.",
         "≈ — сумма примерная: часть рынков ещё не закончилась.",
     ]),
     "risk": ("Риски", [
         "Бывают рынки и даже дни в минус: если купленная сторона проиграла.",
         "Учебный счёт только моделирует, купили бы мы на самом деле. С настоящими деньгами "
-        "результат может быть хуже, поэтому есть осторожный счёт.",
+        "результат может быть хуже, поэтому есть строгий подсчёт.",
         "Стоп на день останавливает новые ставки до следующего дня (UTC).",
         "Реальные деньги включаются только вами, кнопкой и подтверждением. После перезапуска бота они всегда выключены.",
     ]),
@@ -1138,6 +1176,7 @@ MAKER_HELP = {
 
 def maker_help_menu() -> tuple[str, dict]:
     rows = [[btn(title, f"hp:{key}")] for key, (title, _) in MAKER_HELP.items()]
+    rows.insert(2, [btn("🧠 Правила бота и проверка его оценки", "strat")])
     return "❓ <b>Помощь</b>\n\nВыберите тему.", kb(*rows, BACK)
 
 

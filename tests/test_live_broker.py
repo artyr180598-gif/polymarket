@@ -417,7 +417,7 @@ def test_telegram_switches_real_trading_on_only_after_confirmation(tmp_path):
         await engine._live_start()
         ctl = TelegramController(paper, live=engine)
         menu, kb = await ctl.handle("menu", callback=True)
-        assert "Реальный счёт" in menu and "торговля выключена" in menu and "lv" in str(kb)
+        assert "Реальный счёт" in menu and "выключен" in menu and "lv" in str(kb)
         text, kb = await ctl.handle("lv:on", callback=True)
         assert "НАСТОЯЩИМИ" in text and engine.paused, "nothing happens before the confirmation"
         token = next(b["callback_data"] for row in kb["inline_keyboard"] for b in row
