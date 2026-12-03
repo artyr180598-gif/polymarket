@@ -83,6 +83,14 @@ def main() -> None:
         try:
             yield
         finally:
+            # Real money first: if the platform cuts the shutdown short, the
+            # real orders are already cancelled (the exchange would also
+            # cancel them ~10 s after the heartbeat stops).
+            if live is not None:
+                try:
+                    await live.stop()
+                except Exception:
+                    log.exception("live.stop failed")
             try:
                 await tg.stop()
             except Exception:
@@ -94,11 +102,6 @@ def main() -> None:
             if maker is not None:
                 try:
                     await maker.stop()
-                except Exception:
-                    pass
-            if live is not None:
-                try:
-                    await live.stop()  # cancels every real order first
                 except Exception:
                     pass
 

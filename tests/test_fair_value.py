@@ -462,3 +462,17 @@ def test_telegram_refuses_other_timeframes_in_maker_mode(tmp_path):
         assert "tf:1h" not in str(keyboard) and "tf:5m" in str(keyboard)
     finally:
         engine.ledger.close()
+
+
+def test_maker_watches_only_model_windows_by_default(monkeypatch, tmp_path):
+    import os
+
+    from bot.config import BotConfig
+
+    monkeypatch.delenv("ENABLED_TIMEFRAMES", raising=False)
+    monkeypatch.delenv("MAKER_FAIR", raising=False)
+    monkeypatch.setenv("STRATEGY", "maker_ladder")
+    monkeypatch.chdir(tmp_path)
+    assert BotConfig.from_env(env_file=os.devnull).enabled_timeframes == ["5m"]
+    monkeypatch.setenv("ENABLED_TIMEFRAMES", "5m,15m")
+    assert BotConfig.from_env(env_file=os.devnull).enabled_timeframes == ["5m", "15m"]

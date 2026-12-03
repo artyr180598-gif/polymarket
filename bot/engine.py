@@ -1297,6 +1297,12 @@ class TradingEngine:
             except Exception as exc:  # noqa: BLE001
                 log.warning("live stop cancel: %s", exc)
             self.paper.stop()
+            # Book the last fills the exchange reported while cancelling, so
+            # the next start does not find shares the ledger never saw.
+            for window in list(self.windows.values()):
+                for fill in self.paper.drain_fills(set(window.tokens.values())):
+                    self._apply_fill(window, fill, persist=False)
+            self.paper.release_after_fills()
         if self.stream is not None:
             self.stream.stop()
         if self.spot is not None:

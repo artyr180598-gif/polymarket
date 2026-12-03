@@ -407,9 +407,13 @@ class BotConfig:
         assets = [a.upper() for a in _list("ENABLED_ASSETS", "BTC") if a.upper() in ASSETS]
         if not assets:
             assets = ["BTC"]
-        frames = [t.lower() for t in _list("ENABLED_TIMEFRAMES", "5m,15m,1h,4h") if t.lower() in TIMEFRAMES]
+        # The maker strategy prices with a BTC model checked on 5-minute
+        # markets only; other windows would never get a ladder, so they are
+        # not watched by default.
+        frames_default = "5m" if strategy == "maker_ladder" and _flag("MAKER_FAIR", "true") else "5m,15m,1h,4h"
+        frames = [t.lower() for t in _list("ENABLED_TIMEFRAMES", frames_default) if t.lower() in TIMEFRAMES]
         if not frames:
-            frames = ["5m", "15m", "1h", "4h"]
+            frames = frames_default.split(",")
         scale, scale_auto = _scale_setting("COPY_SCALE")
         size_mode = os.getenv("COPY_SIZE_MODE", "adaptive").strip().lower() or "adaptive"
         if size_mode not in COPY_SIZE_MODES:
