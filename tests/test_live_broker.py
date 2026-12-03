@@ -490,3 +490,11 @@ def test_connection_error_never_echoes_a_credential(tmp_path):
         assert not any(SECRET in e for e in engine.errors + engine.events)
     finally:
         _stop(engine)
+
+
+def test_share_quantity_is_rounded_down_to_two_decimals():
+    broker, ex, port = _broker()
+    broker.place(outcome="Up", token_id="tok", price=D("0.60"), shares=D("7.339"),
+                 best_ask=D("0.62"), bid_size_at_price=D("0"))
+    asyncio.run(broker.process_actions())
+    assert ex.calls[0][3] == "7.33" and port.reserved == D("4.398")

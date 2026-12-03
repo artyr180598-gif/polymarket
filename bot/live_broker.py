@@ -108,7 +108,9 @@ class LiveBroker:
         bid_size_at_price: Decimal,
         condition_id: str = "",
     ) -> str | None:
-        price, shares = D(price), D(shares)
+        price = D(price)
+        # CLOB precision: shares to 2 decimals (rounded down), price on tick.
+        shares = D(shares).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
         if shares <= 0 or price <= 0 or price >= 1:
             return None
         if best_ask is not None and price >= D(best_ask):
