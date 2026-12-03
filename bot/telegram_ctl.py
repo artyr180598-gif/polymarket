@@ -22,6 +22,7 @@ import aiohttp
 from . import tg_views as v
 from .config import ASSETS
 from .copy_wallet import is_valid_wallet_address
+from .mode_switch import ModeSwitch
 from .engine import TradingEngine
 
 log = logging.getLogger("polybot.telegram")
@@ -42,10 +43,12 @@ LEGACY = {
 
 class TelegramController:
     def __init__(self, engine: TradingEngine, maker: TradingEngine | None = None,
-                 live: TradingEngine | None = None) -> None:
+                 live: TradingEngine | None = None, switch: ModeSwitch | None = None) -> None:
         self.engine = engine
         self.maker = maker
         self.live = live
+        # One switch between paper and real money (see mode_switch.py).
+        self.switch = switch or ModeSwitch([engine, maker], live)
         self.token = (engine.cfg.telegram_bot_token or "").strip()
         self.chat_id = str(engine.cfg.telegram_chat_id or "").strip()
         self.enabled = bool(self.token and self.chat_id)
@@ -87,6 +90,7 @@ class TelegramController:
         self.engine.set_notifier(self.notify)
         if self.live is not None:
             self.live.set_notifier(self.notify_live)
+        self.switch.notify = self.notify_switch
         self._send_task = asyncio.create_task(self._sender(), name="telegram_send")
         self._task = asyncio.create_task(self._poll(), name="telegram")
         self._auto_task = asyncio.create_task(self._auto_refresh(), name="telegram_auto")
@@ -135,7 +139,13 @@ class TelegramController:
 
     async def notify(self, text: str) -> None:
         # Engine notes are plain text (no keyboard: that was the 429 spam).
+        if self.switch.real_active:
+            # Real money is on: only the real account talks to the chat.
+            return
         await self.send(text, keyboard=None, html=False)
+
+    async def notify_switch(self, text: str) -> None:
+        await self.send("💵 " + (text or ""), keyboard=None, html=False)
 
     async def notify_live(self, text: str) -> None:
         await self.send("💵 РЕАЛ · " + (text or ""), keyboard=None, html=False)
@@ -533,6 +543,10 @@ class TelegramController:
     # ---- screens with data ---------------------------------------------------
 
     def _main(self) -> tuple[str, dict]:
+        if self._maker_mode and self.live is not None and self.switch.real_active:
+            return v.live_main_menu(self.live.live_view(), self.live.statistics(), self.switch.state(),
+                                    twin=self.maker.statistics() if self.maker is not None else None,
+                                    paper=self.engine.statistics())
         if self._maker_mode:
             return v.maker_main_menu(self.engine.health(), self.engine.statistics(),
                                      twin=self.maker.statistics() if self.maker is not None else None,
@@ -690,7 +704,9 @@ class TelegramController:
 
     # ---- real account ----------------------------------------------------------
 
-    LIVE_PREFIXED = ("pos", "pd", "h", "si", "set", "hl")
+    LIVE_PREFIXED = ("pos", "pd", "h", "si", "set", "hl", "buy", "bot")
+    # Paper pause/resume buttons on a real-account screen mean the real switch.
+    LIVE_MAPPED = {"pause": "lv:off", "resume": "lv:on"}
 
     def _as_live(self, fn, *args) -> tuple[str, dict]:
         """Run a normal screen against the real account and keep its buttons there.
@@ -712,7 +728,10 @@ class TelegramController:
             new_row = []
             for button in row:
                 data = str(button.get("callback_data", ""))
-                if data.split(":", 1)[0] in self.LIVE_PREFIXED:
+                if data in self.LIVE_MAPPED:
+                    text = "⏹ Остановить реальные деньги" if data == "pause" else "▶️ Запустить реальную торговлю"
+                    button = {**button, "text": text, "callback_data": self.LIVE_MAPPED[data]}
+                elif data.split(":", 1)[0] in self.LIVE_PREFIXED:
                     button = {**button, "callback_data": "lv:" + data}
                 new_row.append(button)
             rows.append(new_row)
@@ -739,6 +758,10 @@ class TelegramController:
             return self._as_live(self._history, kind, period, _int(page))
         if head == "hl":
             return self._as_live(lambda: v.health(live.health(), live.verify_accounting(), {}))
+        if head == "buy":
+            return self._as_live(lambda: v.buys(live.buys_view()))
+        if head == "bot":
+            return self._as_live(lambda: v.maker_status(live.health(), live.maker_view()))
         if head == "set":
             return self._live_settings_screen()
         if head == "si":
@@ -782,17 +805,25 @@ class TelegramController:
                     f"Бот будет ставить: в один рынок до {v.usd(view.get('window_cap'))}, "
                     f"во все сразу до {v.usd(view.get('total_cap'))}. "
                     f"Если за день потеряет {v.usd(view.get('daily_stop'))} — остановится до завтра.\n\n"
-                    "Выключить можно в любой момент первой кнопкой главного меню «🔀 Сейчас: РЕАЛЬНЫЕ деньги».",
+                    "Пока торгуют реальные деньги, учебные счета на паузе, а в чат приходят сообщения "
+                    "только реального счёта.\n"
+                    "Выключить можно в любой момент первой кнопкой главного меню «⏹ Остановить реальные деньги»: "
+                    "бот перестанет ставить, дождётся итогов купленного, сверит баланс с биржей и включит учебные.",
                     token, back="m")
         elif rest == "off":
-            live.pause()
-            note = ("🔀 Реальные деньги выключены: все заявки на бирже отменяются. "
-                    "Учебные счета продолжают работать.")
+            self.switch.stop_live()
+            note = self._stop_note("⏹ Реальная торговля выключена: новых ставок нет, заявки на бирже отменяются.")
         elif rest == "kill":
-            live.pause()
-            note = "🛑 Все заявки на бирже отменяются, реальная торговля выключена."
-        text, keyboard = v.live_screen(live.live_view(), live.statistics(), live.health())
+            self.switch.stop_live("все заявки отменены вами")
+            note = self._stop_note("🛑 Все заявки на бирже отменяются, реальная торговля выключена.")
+        text, keyboard = v.live_screen(live.live_view(), live.statistics(), live.health(), self.switch.state())
         return (note + "\n\n" + text if note else text), keyboard
+
+    def _stop_note(self, first: str) -> str:
+        if self.switch.mode == "stopping":
+            return (first + "\nУже купленное дождётся итога рынка. Потом бот сверит баланс с биржей, "
+                    "пришлёт итог и включит учебные счета.")
+        return first + "\nУчебные счета работают."
 
     def _remember(self, action: dict) -> str:
         now = time.time()
@@ -827,9 +858,11 @@ class TelegramController:
         if kind == "live_on":
             if self.live is None:
                 return self._main()
-            self.live.resume()
+            ok, why = self.switch.go_live()
             text, keyboard = self._live_screen("")
-            prefix = "✅ Реальные деньги включены, бот торгует." if not self.live.paused else "⚠️ Не включилось — причина ниже."
+            prefix = ("✅ Реальные деньги включены, бот торгует. Учебные счета на паузе, "
+                      "в чат приходят сообщения только реального счёта." if ok
+                      else "⚠️ Не включилось: " + v.esc(why))
             return prefix + "\n\n" + text, keyboard
         if kind == "capital":
             applied = engine.adjust_capital(action["value"])

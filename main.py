@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from bot.config import BotConfig
 from bot.engine import TradingEngine
+from bot.mode_switch import ModeSwitch
 from bot.telegram_ctl import TelegramController
 from bot.web import create_app
 
@@ -41,7 +42,8 @@ def main() -> None:
     # Real-money account: only with LIVE_ENABLED + Deposit Wallet + Session
     # Key. It always starts STOPPED; only the owner switches it on (Telegram).
     live = TradingEngine(cfg.live_config()) if cfg.live_ready else None
-    tg = TelegramController(engine, maker=maker, live=live)
+    switch = ModeSwitch([engine, maker], live) if cfg.strategy == "maker_ladder" else ModeSwitch([], None)
+    tg = TelegramController(engine, maker=maker, live=live, switch=switch)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -77,6 +79,12 @@ def main() -> None:
             except Exception:
                 log.exception("live.start failed; paper accounts keep running")
         try:
+            # After the accounts: holds paper trading while a real account
+            # that was on before a restart settles what it bought.
+            await switch.start()
+        except Exception:
+            log.exception("mode switch start failed")
+        try:
             await tg.start()
         except Exception:
             log.exception("telegram.start failed")
@@ -86,6 +94,7 @@ def main() -> None:
             # Real money first: if the platform cuts the shutdown short, the
             # real orders are already cancelled (the exchange would also
             # cancel them ~10 s after the heartbeat stops).
+            await switch.stop()
             if live is not None:
                 try:
                     await live.stop()

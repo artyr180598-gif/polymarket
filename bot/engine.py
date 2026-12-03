@@ -1351,7 +1351,64 @@ class TradingEngine:
         self._persist()
         self._note("INFO", "⏸ Пауза. Бот не делает новых ставок. Уже купленное ждёт итога рынка.", notify=True)
 
+    # ---- paper accounts on hold while real money trades --------------------
+
+    held: bool = False
+
+    def hold(self) -> None:
+        """Paper: no new bets while the real account trades.
+
+        Not a manual pause: it is not saved as the owner's choice, so the
+        account comes back by itself when real trading is switched off.
+        Bets already bought still wait for their market result.
+        """
+        self.held = True
+        self.paused = True
+        self._cancel_all()
+        self._persist()
+
+    def release_hold(self) -> None:
+        if not self.held:
+            return
+        self.held = False
+        if not self.manual_pause:
+            self.resume()
+
+    def live_wind_down(self) -> dict[str, Any]:
+        """What the real account still has to finish before it can stop."""
+        open_markets = sorted(
+            slug for slug, book in self.portfolio.markets.items()
+            if not (book.resolved or book.closed)
+        )
+        orders = len(getattr(self.paper, "orders", {}) or {}) + len(getattr(self.paper, "ghosts", {}) or {})
+        chain = self._live_chain_pending()
+        done = not open_markets and orders == 0 and self.portfolio.reserved == 0 and not chain
+        return {"done": done, "open_markets": open_markets, "orders": orders, "chain_pending": chain}
+
+    async def live_final_check(self) -> dict[str, Any]:
+        """Compare the books with the exchange balance, then take the balance as final.
+
+        Called once every real bet is settled. ``gap`` is what the books did
+        not explain (0 when everything matched); it is booked as a deposit or
+        withdrawal, never as profit.
+        """
+        balance = await self.paper.collateral_balance()
+        book = self.portfolio.cash + self.portfolio.reserved
+        offset = self._live_offset if self._live_offset is not None else (balance - book)
+        gap = usdc(balance - book - offset)
+        if abs(gap) < D("0.01"):
+            gap = _ZERO
+        await self._live_reconcile()
+        stats = self.statistics()
+        return {"balance": str(usdc(balance)), "gap": str(gap), "drift_stop": self._live_drift_stop,
+                "pnl": str(stats.get("total_pnl")), "day_pnl": str(stats.get("day_pnl")),
+                "markets": stats.get("markets", 0), "wins": stats.get("wins", 0),
+                "losses": stats.get("losses", 0)}
+
     def resume(self) -> None:
+        if self.held:
+            self._note("INFO", "Учебный счёт на паузе, пока торгуют реальные деньги.", notify=True)
+            return
         if self.cfg.strategy == "copy_wallet" and not self._copy_positions_ready:
             self._note("ERROR", "Возобновление отклонено: не завершён импорт открытых позиций кошелька.", notify=True)
             return
