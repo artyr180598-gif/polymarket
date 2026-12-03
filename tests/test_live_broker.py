@@ -423,7 +423,7 @@ def test_telegram_switches_real_trading_on_only_after_confirmation(tmp_path):
         token = next(b["callback_data"] for row in kb["inline_keyboard"] for b in row
                      if b["callback_data"].startswith("ok:"))
         text, _ = await ctl.handle(token, callback=True)
-        assert "включена" in text and not engine.paused
+        assert "включены" in text and not engine.paused
         text, _ = await ctl.handle("lv:off", callback=True)
         assert engine.paused and "выключена" in text
         await asyncio.sleep(0)
@@ -594,17 +594,17 @@ def test_main_menu_switches_real_on_and_back_to_paper_with_one_tap(tmp_path):
         await engine._live_start()
         ctl = TelegramController(paper, live=engine)
         menu, kb = await ctl.handle("m", callback=True)
-        assert "lv:on" in _buttons(kb) and "PAPER" in menu
+        assert "lv:on" in _buttons(kb) and "учебные" in menu
         text, kb = await ctl.handle("lv:on", callback=True)
         assert engine.paused
         text, _ = await ctl.handle(_confirm_token(kb), callback=True)
         assert not engine.paused, "real trading starts right after ✅"
         menu, kb = await ctl.handle("m", callback=True)
-        assert "РЕАЛЬНЫЕ ДЕНЬГИ" in menu and "lv:off" in _buttons(kb) and "lv:on" not in _buttons(kb)
+        assert "РЕАЛЬНЫЕ деньги" in menu and "lv:off" in _buttons(kb) and "lv:on" not in _buttons(kb)
         text, kb = await ctl.handle("lv:off", callback=True)
         assert engine.paused
         menu, kb = await ctl.handle("m", callback=True)
-        assert "lv:on" in _buttons(kb) and "РЕАЛЬНЫЕ ДЕНЬГИ" not in menu
+        assert "lv:on" in _buttons(kb) and "РЕАЛЬНЫЕ деньги" not in menu
         await asyncio.sleep(0)
     try:
         asyncio.run(go())
@@ -656,7 +656,7 @@ def test_real_limits_are_percentages_of_the_exchange_balance(tmp_path):
         assert engine.cfg.live_window_pct == 15 and engine.cfg.max_window_risk_usd == 15
         assert paper.cfg.max_window_risk_usd == paper_cap
         text, _ = await ctl.handle("lv:si:capital", callback=True)
-        assert "Лимиты реального счёта" in text, "capital is never edited from Telegram"
+        assert "Сколько ставит реальный счёт" in text, "capital is never edited from Telegram"
         await asyncio.sleep(0)
     ctl = TelegramController(paper, live=engine)
     try:
@@ -768,7 +768,7 @@ def test_restart_remembers_real_was_on_but_starts_stopped(tmp_path):
         assert again.paused, "a restart never resumes real trading"
         assert again.live_was_on and again.live_view()["was_on"]
         text, kb = v.live_restart_notice(again.live_view())
-        assert "была ВКЛЮЧЕНА" in text and "lv:on" in _buttons(kb)
+        assert "были ВКЛЮЧЕНЫ" in text and "lv:on" in _buttons(kb)
         again.pause()
         await asyncio.sleep(0)
     try:
@@ -831,7 +831,7 @@ def test_mode_switch_is_always_on_the_main_screen(tmp_path):
         ctl = TelegramController(paper, live=engine)
         menu, kb = await ctl.handle("m", callback=True)
         first = kb["inline_keyboard"][0][0]
-        assert first["callback_data"] == "lv:on" and "PAPER" in first["text"]
+        assert first["callback_data"] == "lv:on" and "учебные" in first["text"]
         text, kb = await ctl.handle("lv:on", callback=True)
         assert "пока нельзя" in text and "пополните" in text.lower() and engine.paused
         assert not any(d.startswith("ok:") for d in _buttons(kb)), "no confirmation offered without money"
@@ -843,7 +843,7 @@ def test_mode_switch_is_always_on_the_main_screen(tmp_path):
         first = kb["inline_keyboard"][0][0]
         assert first["callback_data"] == "lv:off" and "РЕАЛ" in first["text"]
         text, _ = await ctl.handle("lv:off", callback=True)
-        assert engine.paused and "PAPER" in text
+        assert engine.paused and "выключены" in text
         await asyncio.sleep(0)
     try:
         asyncio.run(go())

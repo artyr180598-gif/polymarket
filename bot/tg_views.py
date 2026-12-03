@@ -14,10 +14,10 @@ from typing import Any
 
 STATUS = {
     "ok": "🟢 Работает",
-    "waiting": "🟡 Ожидает события",
-    "warning": "🟠 Есть предупреждение",
-    "error": "🔴 Ошибка",
-    "paused": "⏸ На паузе",
+    "waiting": "🟡 Работает, ждёт подходящий момент",
+    "warning": "🟠 Работает, но есть предупреждение",
+    "error": "🔴 Проблема — откройте «Проверка системы»",
+    "paused": "⏸ На паузе — новые ставки не делаются",
 }
 COMPONENT_ICON = {"ok": "🟢", "waiting": "🟡", "warning": "🟠", "error": "🔴", "idle": "⚪"}
 COMPONENT_NAME = {
@@ -25,17 +25,19 @@ COMPONENT_NAME = {
     "bot": "Бот",
     "data_api": "Лента сделок кошелька",
     "activity": "Лента MERGE/REDEEM",
-    "order_book": "Стакан цен (CLOB)",
-    "database": "База данных",
-    "accounting": "Сверка баланса",
+    "order_book": "Цены на бирже",
+    "database": "Сохранение данных",
+    "accounting": "Проверка денег",
     "queue": "Очередь событий",
-    "valuation": "Оценка позиций",
+    "valuation": "Оценка ставок",
     "settlement": "Итоги рынков",
-    "stream": "WebSocket стакана",
-    "disk": "Диск",
-    "tape": "Лента сделок рынка",
+    "stream": "Быстрые цены биржи",
+    "spot": "Цена BTC",
+    "requests": "Работа с заявками",
+    "disk": "Место на диске",
+    "tape": "Сделки на рынке",
     "quoting": "Заявки",
-    "risk": "Стоп риска",
+    "risk": "Стоп по убыткам",
     "sizing": "Расчёт размера",
     "errors": "Ошибки",
 }
@@ -215,31 +217,31 @@ def main_menu(health: dict, stats: dict) -> tuple[str, dict]:
 def maker_portfolio(stats: dict, capital: dict) -> tuple[str, dict]:
     estimate = not stats.get("valuation_complete")
     dd = stats.get("drawdown") or {}
+    approx = " ≈" if estimate else ""
     lines = [
-        "📊 <b>Мой портфель</b>",
+        "📊 <b>Мои деньги</b>",
         "",
-        f"Общий капитал: <b>{usd(stats.get('equity'))}</b>" + (" ≈" if estimate else ""),
-        f"Стартовый капитал: {usd(stats.get('initial'))}",
+        f"Всего на счёте: <b>{usd(stats.get('equity'))}</b>{approx}",
+        f"Начали с: {usd(stats.get('initial'))}",
+        f"Заработано: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})",
+        f"  • уже точно: {usd(stats.get('realized'), sign=True)} — закрытые рынки и обмен пар на $1",
+        f"  • пока примерно: {usd(stats.get('unrealized'), sign=True)} — рынки, которые ещё идут",
+        f"За сегодня (UTC): {usd(stats.get('day_pnl'), sign=True)}{approx}",
         "",
-        f"💵 Свободные деньги: {usd(capital.get('cash'))}",
-        f"🔒 Стоит в заявках: {usd(capital.get('locked_in_orders'))}"
-        "  (деньги под выставленные заявки, вернутся при отмене)",
-        f"📦 В купленных акциях: {usd(capital.get('positions_value'))}"
-        f" (позиций: {capital.get('positions_count', 0)}, куплено за {usd(capital.get('positions_cost'))})",
-        f"✅ Можно ещё поставить в заявки: {usd(capital.get('available_for_new'))}"
-        f" (лимит всех позиций {usd(capital.get('total_cap'))}, на рынок {usd(capital.get('window_cap'))})",
+        "<b>Где сейчас деньги:</b>",
+        f"💵 Свободно: {usd(capital.get('cash'))}",
+        f"🔒 Отложено под заявки: {usd(capital.get('locked_in_orders'))} — бот ждёт продавца; "
+        "если заявку отменят, деньги вернутся",
+        f"📦 В купленных акциях: {usd(capital.get('positions_value'))} по текущей цене "
+        f"(ставок: {capital.get('positions_count', 0)}, куплено за {usd(capital.get('positions_cost'))})",
         "",
-        f"Сегодня: {usd(stats.get('day_pnl'), sign=True)}" + (" ≈" if estimate else ""),
-        f"Общий итог: {usd(stats.get('total_pnl'), sign=True)} ({pct(stats.get('return_pct'))})",
-        f"  • зафиксировано (слияния и итоги рынков): {usd(stats.get('realized'), sign=True)}",
-        f"  • ещё не зафиксировано (оценка открытых акций): {usd(stats.get('unrealized'), sign=True)}",
-        f"Просадка: сейчас {pct(-(dd.get('current_pct') or 0))}, максимум {pct(-(dd.get('max_pct') or 0))}",
-        "",
-        "Капитал = свободные деньги + заявки + оценка купленных акций по текущей цене покупателя.",
+        f"Бот может вложить ещё: {usd(capital.get('available_for_new'))} "
+        f"(не больше {usd(capital.get('window_cap'))} в один рынок и {usd(capital.get('total_cap'))} во все сразу)",
+        f"Падение от лучшей суммы: сейчас {pct(-(dd.get('current_pct') or 0))}, самое большое {pct(-(dd.get('max_pct') or 0))}",
     ]
     if estimate:
-        lines.append("≈ Для части акций нет свежей цены (рынок закрылся и ждёт итога) — оценка по последней цене.")
-    return "\n".join(lines), kb([btn("📈 Позиции", "pos:0"), btn("💰 Статистика", "st")], [btn("🔄 Обновить", "pf")], BACK)
+        lines.append("\n≈ — сумма примерная: часть рынков ещё не закончилась и ждёт итога.")
+    return "\n".join(lines), kb([btn("📈 Ставки", "pos:0"), btn("💰 Результаты", "st")], [btn("🔄 Обновить", "pf")], BACK)
 
 
 def portfolio(stats: dict, capital: dict) -> tuple[str, dict]:
@@ -311,26 +313,29 @@ def _pnl_text(row: dict) -> str:
         return usd(row["unrealized"], sign=True)
     estimate = row.get("estimate")
     if row.get("ended"):
-        return ("рынок закрыт, ждём официального итога"
-                + (f" · по последней цене ≈ {usd(estimate, sign=True)}" if estimate is not None else ""))
-    return f"≈ {usd(estimate, sign=True)} (по последней цене)" if estimate is not None else "≈ нет цены"
+        return ("рынок закончился, ждём официальный итог"
+                + (f" · примерно {usd(estimate, sign=True)}" if estimate is not None else ""))
+    return f"≈ {usd(estimate, sign=True)} (примерно, по последней цене)" if estimate is not None else "≈ цены пока нет"
 
 
 def positions(rows: list[dict], page: int, per_page: int = 6) -> tuple[str, dict]:
     if not rows:
-        return "📈 <b>Открытые позиции</b>\n\nОткрытых позиций нет.", kb(BACK)
+        return ("📈 <b>Открытые ставки</b>\n\nСейчас открытых ставок нет. "
+                "Они появляются, когда бот что-то купил и рынок ещё не закончился."), kb(BACK)
     pages = max(1, (len(rows) + per_page - 1) // per_page)
     page = max(0, min(page, pages - 1))
     chunk = rows[page * per_page:(page + 1) * per_page]
-    lines = [f"📈 <b>Открытые позиции</b> ({len(rows)}), стр. {page + 1}/{pages}", ""]
+    lines = [f"📈 <b>Открытые ставки</b> ({len(rows)}), стр. {page + 1}/{pages}",
+             "Каждая акция принесёт $1, если её сторона победит, и $0 — если нет.", ""]
     buttons = []
     for offset, row in enumerate(chunk):
         index = page * per_page + offset
         mark = "" if row.get("mark_source") == "best_bid" else " ≈"
         lines.append(
-            f"<b>{index + 1}. {market_name(row['slug'])} · {outcome_ru(row['outcome'])}</b>\n"
-            f"   {dec(row['shares']):.2f} шт · вход {dec(row['avg_price']):.3f} · сейчас {dec(row['mark']):.3f}{mark}\n"
-            f"   результат: {_pnl_text(row)}"
+            f"<b>{index + 1}. {market_name(row['slug'])} · ставка «{outcome_ru(row['outcome'])}»</b>\n"
+            f"   {dec(row['shares']):.2f} акций · купили по {dec(row['avg_price']) * 100:.0f}¢"
+            f" · сейчас стоят {dec(row['mark']) * 100:.0f}¢{mark}\n"
+            f"   прибыль сейчас: {_pnl_text(row)}"
         )
         buttons.append(btn(f"🔎 {index + 1}", f"pd:{index}"))
     nav = []
@@ -343,27 +348,25 @@ def positions(rows: list[dict], page: int, per_page: int = 6) -> tuple[str, dict
 
 def position_detail(row: dict | None, index: int) -> tuple[str, dict]:
     if row is None:
-        return "Позиция уже закрыта.", kb([btn("⬅️ К позициям", "pos:0")], BACK)
+        return "Эта ставка уже закрыта.", kb([btn("⬅️ К ставкам", "pos:0")], BACK)
     shares = dec(row["shares"]) or Decimal(0)
     cost = (dec(row["cost"]) or Decimal(0)) + (dec(row["fees"]) or Decimal(0))
-    source = {"best_bid": "свежая цена покупателя", "cached_bid": "последняя известная цена",
-              "entry_fallback": "цена входа (свежей цены нет)"}.get(row.get("mark_source"), "")
+    source = {"best_bid": "свежая цена", "cached_bid": "последняя известная цена",
+              "entry_fallback": "свежей цены нет, взята цена покупки"}.get(row.get("mark_source"), "")
     lines = [
         f"🔎 <b>{market_name(row['slug'])}</b>",
-        f"Ставка: {outcome_ru(row['outcome'])}",
+        f"Ставка: «{outcome_ru(row['outcome'])}»",
         "",
-        f"Количество: {shares:.4f} акций",
-        f"Средняя цена входа: {dec(row['avg_price']):.4f}",
-        f"Вложено с комиссией: {usd(cost)}",
-        f"Текущая цена: {dec(row['mark']):.4f} ({source}"
+        f"Куплено: {shares:.2f} акций по {dec(row['avg_price']) * 100:.1f}¢ в среднем",
+        f"Потрачено: {usd(cost)}",
+        f"Сейчас одна акция стоит: {dec(row['mark']) * 100:.1f}¢ ({source}"
         + (f", {row['mark_age_s']:.0f} с назад" if row.get("mark_age_s") is not None else "") + ")",
-        f"Текущая оценка: {usd(row['value'])}",
-        f"Прибыль/убыток: {_pnl_text(row)}",
+        f"Если продать сейчас: {usd(row['value'])}",
+        f"Прибыль сейчас: {_pnl_text(row)}",
         "",
-        "Если рынок закроется в пользу этой ставки, каждая акция принесёт $1, иначе $0.",
-        f"<code>{esc(row['slug'])}</code>",
+        f"Если победит «{outcome_ru(row['outcome'])}» — вернётся {usd(shares)}. Если нет — $0.",
     ]
-    return "\n".join(lines), kb([btn("⬅️ К позициям", "pos:0"), btn("🔄", f"pd:{index}")], BACK)
+    return "\n".join(lines), kb([btn("⬅️ К ставкам", "pos:0"), btn("🔄", f"pd:{index}")], BACK)
 
 
 HIST_FILTERS = [("all", "Все"), ("exec", "✅"), ("part", "⚠️"), ("skip", "⏭"), ("err", "❌")]
@@ -406,26 +409,29 @@ def history(rows: list[dict], total: int, kind: str, period: str, page: int, per
 def statistics(stats: dict) -> tuple[str, dict]:
     avg = stats.get("averages") or {}
     dd = stats.get("drawdown") or {}
+    estimate = "" if stats.get("valuation_complete") else " ≈"
+    wins, losses = int(stats.get("wins", 0) or 0), int(stats.get("losses", 0) or 0)
     lines = [
-        "💰 <b>Статистика</b>",
+        "💰 <b>Результаты</b>",
         "",
-        f"Реализованная прибыль: {usd(stats.get('realized'), sign=True)}",
-        f"Нереализованная: {usd(stats.get('unrealized'), sign=True)}"
-        + ("" if stats.get("valuation_complete") else " ≈"),
-        f"Комиссии: {usd(stats.get('fees'))}",
-        f"Итог: {usd(stats.get('total_pnl'), sign=True)} · доходность {pct(stats.get('return_pct'))}",
-        f"Максимальная просадка: {usd(dd.get('max_usd'))} ({pct(-(dd.get('max_pct') or 0))})",
+        f"Заработано всего: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})",
+        f"  • уже точно: {usd(stats.get('realized'), sign=True)} — закрытые рынки и обмен пар на $1",
+        f"  • пока примерно: {usd(stats.get('unrealized'), sign=True)}{estimate} — рынки, которые ещё идут",
+        f"Комиссии бирже: {usd(stats.get('fees'))}",
+        f"Самое большое падение от максимума: {usd(dd.get('max_usd'))} ({pct(-(dd.get('max_pct') or 0))})",
     ]
     if stats.get("return_on_turnover_pct") is not None:
-        lines.append(f"Доходность на оборот: {pct(stats.get('return_on_turnover_pct'))} "
-                     f"(зафиксировано / потрачено на покупки {usd(stats.get('turnover'))}; "
-                     "у реальных кошельков-мейкеров обычно около +1%)")
+        lines.append(f"С каждого потраченного доллара: {pct(stats.get('return_on_turnover_pct'))} "
+                     f"(всего на покупки потрачено {usd(stats.get('turnover'))})")
     lines += [
         "",
-        f"Закрытых рынков: {stats.get('markets', 0)} · в плюс {stats.get('wins', 0)} · в минус {stats.get('losses', 0)}",
-        f"Доля прибыльных (win rate): {stats.get('win_rate_pct', 0)}%",
-        f"Средняя прибыль: {usd(avg.get('avg_win'), sign=True)} · средний убыток: {usd(avg.get('avg_loss'), sign=True)}",
+        f"Закрыто рынков: {stats.get('markets', 0)}",
+        f"  ✅ в плюс: {wins} · 🔻 в минус: {losses} · удачных {stats.get('win_rate_pct', 0)}%",
+        f"  удачный в среднем: {usd(avg.get('avg_win'), sign=True)} · неудачный в среднем: {usd(avg.get('avg_loss'), sign=True)}",
     ]
+    win_avg, loss_avg = dec(avg.get("avg_win")), dec(avg.get("avg_loss"))
+    if losses > wins and win_avg and loss_avg and win_avg > abs(loss_avg):
+        lines.append("Неудачных рынков больше, но удачные крупнее — так эта стратегия и зарабатывает.")
     breakdown = stats.get("breakdown") or []
     if breakdown:
         lines.append("\nПо рынкам:")
@@ -434,9 +440,10 @@ def statistics(stats: dict) -> tuple[str, dict]:
             lines.append(f"  {asset} {TF.get(tf, tf)}: {row['markets']} рынков, в плюс {row['wins']}, итог {usd(row['pnl'], sign=True)}")
     outcomes = stats.get("by_outcome") or {}
     if outcomes:
-        lines.append("\nПо направлениям (с начала журнала):")
+        lines.append("\nОткуда прибыль:")
         for name, value in sorted(outcomes.items()):
-            label = "Слияние пар" if name == "MERGE" else outcome_ru(name)
+            label = ("обмен пар «Вверх+Вниз» на $1" if name == "MERGE"
+                     else f"ставки «{outcome_ru(name)}», дождавшиеся итога")
             lines.append(f"  {label}: {usd(value, sign=True)}")
     reasons = stats.get("skip_reasons") or []
     if reasons:
@@ -497,7 +504,7 @@ SETTING_LABEL = {
     "copy_max_market_pct": ("Лимит на рынок, %", "Максимум капитала в одном рынке. 0 — без лимита."),
     "copy_max_exposure_pct": ("Лимит всех позиций, %", "Максимум капитала во всех открытых позициях. 0 — без лимита."),
     "copy_max_slip": ("Допуск цены", "Насколько дороже кошелька можно купить (0.03 = на 3 цента)."),
-    "capital": ("Виртуальный капитал", "Пополнить (+500) или вывести (−500) виртуальные деньги. Прибыль не меняется."),
+    "capital": ("Добавить или снять учебные деньги", "Отправьте, например, +100 чтобы добавить $100 или −100 чтобы снять. Это не считается прибылью или убытком."),
 }
 
 
@@ -582,15 +589,12 @@ def confirm(text: str, token: str, back: str = "set") -> tuple[str, dict]:
 
 
 def health(h: dict, accounting: dict, latency: dict) -> tuple[str, dict]:
-    lines = [f"🧾 <b>Здоровье системы</b>: {STATUS.get(h.get('status', ''), h.get('status', ''))}", ""]
+    lines = [f"🧾 <b>Проверка системы</b>: {STATUS.get(h.get('status', ''), h.get('status', ''))}",
+             "🟢 всё хорошо · 🟡 ждёт, это нормально · 🟠 стоит присмотреться · 🔴 проблема", ""]
     for comp in h.get("components") or []:
         lines.append(f"{COMPONENT_ICON.get(comp['status'], '•')} {COMPONENT_NAME.get(comp['name'], comp['name'])}: {esc(comp['text'])}")
-    if accounting:
-        lines.append(
-            f"\nСверка учёта: {'✅ сходится' if accounting.get('ok') else '❌ расхождение'}"
-            f" · записей журнала {accounting.get('journal_entries', 0)}"
-            f" · проверено {ago(accounting.get('checked_at'))}"
-        )
+    if accounting and not accounting.get("ok"):
+        lines.append(f"\n❌ Деньги в учёте не сходятся (проверено {ago(accounting.get('checked_at'))}):")
         for problem in (accounting.get("problems") or [])[:3]:
             lines.append(f"  ⚠️ {esc(problem)}")
     stages = [("detection", "появление сделки в API"), ("decision", "решение"),
@@ -601,11 +605,8 @@ def health(h: dict, accounting: dict, latency: dict) -> tuple[str, dict]:
         for label, values in shown:
             if values.get("p50") is not None:
                 lines.append(f"  {label}: {values['p50']:.2f} / {values['p95']:.2f} с")
-        commit = latency.get("commit_ms") or {}
-        if commit.get("p50") is not None:
-            lines.append(f"  запись в базу: {commit['p50']:.1f} / {commit['p95']:.1f} мс")
-    lines.append(f"\nПоследняя проверка: {time.strftime('%H:%M:%S', time.gmtime(h.get('checked_at') or time.time()))} UTC"
-                 f" · работает {float(h.get('uptime_s') or 0) / 3600:.1f} ч")
+    lines.append(f"\nПроверено в {time.strftime('%H:%M:%S', time.gmtime(h.get('checked_at') or time.time()))} UTC"
+                 f" · бот работает без перезапуска {float(h.get('uptime_s') or 0) / 3600:.1f} ч")
     return "\n".join(lines), kb([btn("🔄 Проверить сейчас", "hl")], BACK)
 
 
@@ -704,27 +705,38 @@ def _edge_lines(report: list[dict] | None) -> list[str]:
         if not r.get("fills"):
             continue
         p = 100 * r["pnl"] / r["spent"] if r["spent"] else 0.0
-        out.append(f"    {r['bucket']}: {usd(r['spent'])} → {usd(r['pnl'], sign=True)} ({p:+.1f}%)")
+        out.append(f"    купил {r['bucket']}: потрачено {usd(r['spent'])} → {usd(r['pnl'], sign=True)} ({p:+.1f}%)")
     return out or ["    пока нет закрытых рынков"]
+
+
+def _twin_lines(title: str, stats: dict, health: dict) -> list[str]:
+    estimate = "" if stats.get("valuation_complete") else " ≈"
+    return [
+        f"<b>{title}</b> — {STATUS.get(health.get('status', ''), health.get('status', ''))}",
+        f"  на счёте {usd(stats.get('equity'))}{estimate} (начали с {usd(stats.get('initial'))})",
+        f"  заработано {usd(stats.get('total_pnl'), sign=True)} ({pct(stats.get('return_pct'))})",
+        f"  закрыто рынков {stats.get('markets', 0)}, из них в плюс {stats.get('wins', 0)}",
+    ]
 
 
 def twin_compare(main_stats: dict, main_health: dict, twin_stats: dict, twin_health: dict,
                  main_report: list[dict] | None = None, twin_report: list[dict] | None = None) -> tuple[str, dict]:
-    lines = ["⚖️ <b>Оптимистично / осторожно</b> (оба счёта виртуальные)", ""]
-    lines += _account_lines("📈 Основной учёт", main_stats, main_health)
-    lines += ["  Проверка модели:"] + _edge_lines(main_report)
-    lines.append("")
-    lines += _account_lines("🛡 Осторожный учёт", twin_stats, twin_health)
-    lines += ["  Проверка модели:"] + _edge_lines(twin_report)
-    lines += [
+    lines = [
+        "⚖️ <b>Два учебных счёта</b> (деньги виртуальные)",
         "",
-        "Одна стратегия, одни рынки, одна модель. Разница только в бумажных исполнениях:",
-        "• основной — заявка может стоять на 1¢ лучше лучшей цены и исполняется, когда",
-        "  продавец прошёл ниже нашей цены (в настоящем стакане мы были бы первыми);",
-        "• осторожный — только в очереди по текущей цене и только сделками по нашей цене.",
-        "Настоящие деньги, скорее всего, окажутся между ними. Для перехода на реальные",
-        "деньги нужен плюс и в осторожном учёте на сотнях рынков.",
+        "Бот один и тот же и торгует одинаково. Разница только в том, насколько строго",
+        "считается, купили бы мы на самом деле:",
+        "📈 основной — считает чуть оптимистичнее;",
+        "🛡 осторожный — засчитывает покупку, только если по нашей цене реально прошла сделка.",
+        "С настоящими деньгами результат, скорее всего, будет где-то между ними.",
+        "",
     ]
+    lines += _twin_lines("📈 Основной счёт", main_stats, main_health)
+    lines += ["  Насколько дёшево бот покупал по сравнению со своей оценкой:"] + _edge_lines(main_report)
+    lines.append("")
+    lines += _twin_lines("🛡 Осторожный счёт", twin_stats, twin_health)
+    lines += ["  Насколько дёшево бот покупал по сравнению со своей оценкой:"] + _edge_lines(twin_report)
+    lines += ["", "На реальные деньги стоит переходить, когда в плюсе и осторожный счёт — на сотнях рынков."]
     paused = twin_health.get("status") == "paused"
     rows = [[btn("▶️ Запустить осторожный счёт", "mk:resume") if paused
              else btn("⏸ Пауза осторожного счёта", "mk:pause")]]
@@ -751,50 +763,55 @@ def live_not_configured() -> tuple[str, dict]:
 
 def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
     broker = view.get("broker") or {}
+    daily = view.get("daily_pct") or 0
     lines = [
         "💵 <b>Реальный счёт</b> (настоящие деньги)",
         "",
-        "Состояние: " + live_state_text(view),
-        f"Баланс на бирже: {usd(view.get('balance'))}",
-        f"Капитал бота: {usd(stats.get('equity'))} (вложено {usd(stats.get('initial'))}) · "
-        f"итог {usd(stats.get('total_pnl'), sign=True)}",
-        f"Лимиты: на рынок {usd(view.get('window_cap'))}, всего {usd(view.get('total_cap'))}, "
-        f"заявка {usd(view.get('clip'))}, стоп за день {usd(view.get('daily_stop'))}",
-        "Баланс и лимиты бот берёт с биржи сам; пополнение и вывод учитываются автоматически "
-        "(вывод — при выключенном реале).",
-        f"Заявок на бирже: {broker.get('orders', 0)} · поставлено {broker.get('placed', 0)} · "
-        f"отклонено {broker.get('rejected', 0)}",
-        "Бумажные счета работают всегда, независимо от реального.",
+        "Сейчас: " + live_state_text(view),
+        f"Деньги на бирже: {usd(view.get('balance'))}",
+        f"Заработано ботом: {usd(stats.get('total_pnl'), sign=True)} (вложено {usd(stats.get('initial'))})",
+        "",
+        "Сколько бот может ставить (считается от денег на бирже сам):",
+        *(["  посчитается после пополнения"] if view.get("unfunded") else [
+            f"  в один рынок до {usd(view.get('window_cap'))} · во все сразу до {usd(view.get('total_cap'))}"
+            f" · одна заявка {usd(view.get('clip'))}",
+            "  стоп на день: " + (f"если за день потеряно {usd(view.get('daily_stop'))} — бот остановится до завтра"
+                                  if daily else "выключен")]),
+        "Пополнили или вывели деньги — бот увидит это и учтёт сам. Это не считается прибылью или убытком.",
+        "",
+        f"Заявок на бирже сейчас: {broker.get('orders', 0)} "
+        f"(всего поставлено {broker.get('placed', 0)}, биржа отклонила {broker.get('rejected', 0)})",
     ]
     restrictions = view.get("restrictions") or {}
     if restrictions:
         closed = restrictions.get("closed_only")
-        lines.append("Ограничения аккаунта: " + ("❌ только закрытие позиций" if closed
-                                                 else ("✅ нет" if closed is False else "не проверено")))
+        lines.append("Аккаунт на бирже: " + ("❌ биржа разрешает только закрывать позиции" if closed
+                                            else ("✅ без ограничений" if closed is False else "ещё не проверен")))
     if broker.get("last_error"):
         lines.append("Последняя ошибка: " + esc(broker["last_error"]))
-    lines += ["", "Если бот завис или пропала связь, биржа сама снимет все его заявки через ~10 секунд."]
+    lines += ["", "🛡 Если бот зависнет или пропадёт связь, биржа сама отменит все его заявки примерно через 10 секунд.",
+              "Учебные счета работают всегда, что бы ни происходило с реальным."]
     rows = []
     if view.get("drift_stop"):
         rows.append([btn("✅ Принять баланс биржи", "lv:accept")])
     if view.get("trading"):
-        rows.append([btn("⏸ Выключить реал (остаётся PAPER)", "lv:off")])
+        rows.append([btn("⏸ Выключить реальные деньги", "lv:off")])
     elif view.get("connected") and not view.get("error"):
         rows.append([btn("▶️ Включить торговлю", "lv:on")])
-    rows.append([btn("📈 Позиции", "lv:pos:0"), btn("📜 История", "lv:h:all:d:0")])
-    rows.append([btn("⚙️ Лимиты", "lv:set"), btn("🧾 Здоровье", "lv:hl")])
-    rows.append([btn("🛑 Снять все заявки", "lv:kill"), btn("🔄 Обновить", "lv")])
+    rows.append([btn("📈 Ставки", "lv:pos:0"), btn("📜 История", "lv:h:all:d:0")])
+    rows.append([btn("⚙️ Сколько ставить", "lv:set"), btn("🧾 Проверка", "lv:hl")])
+    rows.append([btn("🛑 Отменить все заявки", "lv:kill"), btn("🔄 Обновить", "lv")])
     return "\n".join(lines), kb(*rows, BACK)
 
 
 LIVE_SETTING_KEYS = ("live_window_pct", "live_total_pct", "live_daily_loss_pct")
 LIVE_SETTING_LABEL = {
-    "live_window_pct": ("Лимит на один рынок, % капитала",
-                        "Какая доля денег на бирже может быть в одном рынке. Не меньше $10 (минимальная заявка биржи), не больше 25%."),
-    "live_total_pct": ("Лимит всех позиций, % капитала",
-                       "Какая доля денег может быть занята во всех рынках вместе. Не больше 80%."),
-    "live_daily_loss_pct": ("Стоп дневного убытка, % капитала",
-                            "Если за день (UTC) убыток больше этой доли — новые заявки не ставятся до завтра. 0 — выключено."),
+    "live_window_pct": ("Сколько можно поставить в один рынок, % от денег",
+                        "Например, 3.2% от $300 = $9.60. Меньше $10 бот не ставит (это минимум биржи), больше 25% нельзя."),
+    "live_total_pct": ("Сколько можно держать во всех ставках сразу, % от денег",
+                       "Остальные деньги лежат свободно и не рискуют. Больше 80% нельзя."),
+    "live_daily_loss_pct": ("Стоп на день, % от денег",
+                            "Если за день (по UTC) потеряно больше этой доли — бот сам остановится до завтра. 0 — без стопа."),
 }
 
 
@@ -802,34 +819,37 @@ def live_settings(view: dict) -> tuple[str, dict]:
     cap = view.get("cap") or 0
     daily = view.get("daily_pct") or 0
     lines = [
-        "⚙️ <b>Лимиты реального счёта</b> (настоящие деньги)",
+        "⚙️ <b>Сколько ставит реальный счёт</b> (настоящие деньги)",
         "",
-        f"Капитал бота: {usd(view.get('base'))} — берётся с баланса биржи автоматически"
-        + (f" (потолок LIVE_CAPITAL_USD ${cap:g})" if cap else ""),
-        f"На один рынок: {view.get('window_pct'):g}% → {usd(view.get('window_cap'))}",
-        f"Все позиции: {view.get('total_pct'):g}% → {usd(view.get('total_cap'))}",
-        f"Размер заявки: {usd(view.get('clip'))}",
-        "Стоп дневного убытка: " + (f"{daily:g}% → {usd(view.get('daily_stop'))}" if daily else "выкл"),
+        f"Деньги бота: {usd(view.get('base'))} — бот берёт их с биржи сам"
+        + (f" (но не больше ${cap:g})" if cap else ""),
+        f"🏷 В один рынок: {view.get('window_pct'):g}% → до {usd(view.get('window_cap'))}",
+        f"📊 Во всех ставках сразу: {view.get('total_pct'):g}% → до {usd(view.get('total_cap'))}",
+        f"💵 Одна заявка: {usd(view.get('clip'))}",
+        "🛑 Стоп на день: " + (f"{daily:g}% → если потеряно {usd(view.get('daily_stop'))}, бот остановится до завтра"
+                              if daily else "выключен"),
         "",
-        "Пропорции по умолчанию — как у бумажного бота. Суммы пересчитываются сами при "
-        "пополнении, выводе, прибыли и убытке. Минимум для торговли "
-        f"{usd(view.get('min_capital'))}.",
+        "Доли такие же, как у учебных счетов. Суммы пересчитываются сами, когда вы пополняете "
+        "или выводите деньги и когда бот зарабатывает или теряет. "
+        f"Торговля начинается, если на бирже есть хотя бы {usd(view.get('min_capital'))}.",
+        "Чтобы изменить — нажмите кнопку и отправьте число.",
     ]
     return "\n".join(lines), kb(
-        [btn("🏷 На рынок, %", "lv:si:live_window_pct"), btn("📊 Все позиции, %", "lv:si:live_total_pct")],
-        [btn("🛑 Дневной стоп, %", "lv:si:live_daily_loss_pct")],
+        [btn("🏷 В один рынок, %", "lv:si:live_window_pct"), btn("📊 Во всех сразу, %", "lv:si:live_total_pct")],
+        [btn("🛑 Стоп на день, %", "lv:si:live_daily_loss_pct")],
         [btn("⬅️ Реальный счёт", "lv")],
         BACK,
     )
 
 
 def live_restart_notice(view: dict) -> tuple[str, dict]:
-    text = ("💵 <b>Бот перезапустился.</b>\n\nДо перезапуска реальная торговля была ВКЛЮЧЕНА. "
-            "Для безопасности после перезапуска она всегда выключена — бумажные счета уже работают.\n\n"
-            "Состояние реального счёта: " + live_state_text(view))
+    text = ("💵 <b>Бот перезапустился.</b>\n\nДо перезапуска реальные деньги были ВКЛЮЧЕНЫ. "
+            "Для безопасности после перезапуска они всегда выключены — включите снова, если нужно. "
+            "Учебные счета уже работают.\n\n"
+            "Реальный счёт сейчас: " + live_state_text(view))
     rows = []
     if view.get("connected") and not view.get("error"):
-        rows.append([btn("▶️ Включить реал снова", "lv:on")])
+        rows.append([btn("▶️ Включить реальные деньги снова", "lv:on")])
     rows.append([btn("💵 Реальный счёт", "lv")])
     return text, kb(*rows, BACK)
 
@@ -851,37 +871,42 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
                     live: dict | None = None) -> tuple[str, dict]:
     status = STATUS.get(health.get("status", ""), "❔ Неизвестно")
     live_on = bool(live and live.get("trading"))
+    estimate = not stats.get("valuation_complete")
     lines = [
-        "🤖 <b>PolyBot — мейкер-стратегия</b>",
-        "Торгует как прибыльные кошельки: заранее ставит заявки, сливает пары дешевле $1.",
-        ("🟢 <b>РЕАЛЬНЫЕ ДЕНЬГИ: реальный счёт торгует.</b> Бумажные счета тоже работают."
-         if live_on else "Режим: PAPER — виртуальные деньги, реальных ордеров нет."),
+        "🤖 <b>PolyBot</b>",
+        "Бот сам делает ставки на Polymarket: «BTC вырастет или упадёт за 5 минут».",
+        ("🟢 <b>Сейчас торгует на РЕАЛЬНЫЕ деньги.</b> Учебные счета тоже работают."
+         if live_on else "Сейчас торгует на учебные (виртуальные) деньги — настоящие не тратятся."),
         "",
-        f"Статус: {status}",
-        f"Капитал: <b>{usd(stats.get('equity'))}</b>" + ("" if stats.get("valuation_complete") else " ≈"),
-        f"Итог: {usd(stats.get('total_pnl'), sign=True)} ({pct(stats.get('return_pct'))})",
+        f"Состояние: {status}",
+        f"💰 На учебном счёте: <b>{usd(stats.get('equity'))}</b>{' ≈' if estimate else ''}"
+        f" (начали с {usd(stats.get('initial'))})",
+        f"📈 Заработано: <b>{usd(stats.get('total_pnl'), sign=True)}</b> ({pct(stats.get('return_pct'))})",
     ]
     if twin is not None:
-        lines.append(f"Осторожный учёт (нижняя граница): {usd(twin.get('total_pnl'), sign=True)} "
-                     f"({pct(twin.get('return_pct'))})")
+        lines.append(f"🛡 Осторожный счёт: {usd(twin.get('total_pnl'), sign=True)} ({pct(twin.get('return_pct'))})"
+                     " — тот же бот, но считает строже")
+    if live is not None:
+        lines.append("💵 Реальный счёт: " + live_state_text(live))
     if not stats.get("accounting_ok", True):
-        lines.append("🔴 Найдено расхождение в учёте — откройте «Здоровье системы».")
+        lines.append("🔴 Найдено расхождение в учёте денег — откройте «Проверка системы».")
+    if estimate:
+        lines.append("≈ — сумма примерная: часть рынков ещё не закончилась.")
     # The mode switch is always the first button, whatever the account state:
     # if real trading cannot start yet, the next screen says why.
     if live_on:
-        live_rows = [[btn("🔀 Режим: РЕАЛ ✅ → переключить на PAPER", "lv:off")]]
+        live_rows = [[btn("🔀 Сейчас: РЕАЛЬНЫЕ деньги ✅ → выключить", "lv:off")]]
     else:
-        live_rows = [[btn("🔀 Режим: PAPER → переключить на РЕАЛ", "lv:on")]]
+        live_rows = [[btn("🔀 Сейчас: учебные деньги → включить реальные", "lv:on")]]
     if live is not None:
-        lines.append("💵 Реальный счёт: " + live_state_text(live))
         live_rows.append([btn("💵 Реальный счёт", "lv")])
     keyboard = kb(
         *live_rows,
-        *([[btn("⚖️ Оптимистично / осторожно", "cmp")]] if twin is not None else []),
-        [btn("📊 Мой портфель", "pf"), btn("🤖 Работа бота", "bot")],
-        [btn("📈 Открытые позиции", "pos:0"), btn("📜 История", "h:all:d:0")],
-        [btn("💰 Статистика", "st"), btn("🧠 Стратегия", "strat")],
-        [btn("⚙️ Настройки", "set"), btn("🧾 Здоровье системы", "hl")],
+        *([[btn("⚖️ Сравнить два учебных счёта", "cmp")]] if twin is not None else []),
+        [btn("📊 Мои деньги", "pf"), btn("🤖 Что делает бот", "bot")],
+        [btn("📈 Открытые ставки", "pos:0"), btn("📜 История", "h:all:d:0")],
+        [btn("💰 Результаты", "st"), btn("🧠 Как бот зарабатывает", "strat")],
+        [btn("⚙️ Настройки", "set"), btn("🧾 Проверка системы", "hl")],
         [btn("❓ Помощь", "help")],
     )
     return "\n".join(lines), keyboard
@@ -892,73 +917,73 @@ def maker_status(health: dict, info: dict) -> tuple[str, dict]:
     markets = info.get("markets_live") or []
     orders = info.get("orders") or []
     lines = [
-        "🤖 <b>Работа бота</b>",
+        "🤖 <b>Что делает бот</b>",
         "",
-        f"Статус: {STATUS.get(status, status)}",
-        "Режим: PAPER (виртуальная торговля, реальных ордеров нет)",
-        "Стратегия: мейкер — заявки на покупку, слияние пар дешевле $1",
-        f"Рынки: {', '.join(info.get('assets') or [])} · окна "
+        f"Состояние: {STATUS.get(status, status)}",
+        f"Торгует: {', '.join(info.get('assets') or [])}, рынки на "
         + ", ".join(TF.get(t, t) for t in info.get("timeframes") or []),
         "",
-        f"Рынков в работе сейчас: {len(markets)}",
+        f"Открытых рынков сейчас: {len(markets)}",
     ]
     fair = info.get("fair") or {}
     for slug in markets[:4]:
         p = fair.get(slug)
-        model = (f" · модель: Вверх {p * 100:.0f}% / Вниз {(1 - p) * 100:.0f}%" if p is not None
-                 else (" · модель: нет цены BTC, новые заявки не ставятся" if info.get("spot") is not None else ""))
+        model = (f" — бот считает: вырастет {p * 100:.0f}%, упадёт {(1 - p) * 100:.0f}%" if p is not None
+                 else (" — нет цены BTC, бот пока не ставит" if info.get("spot") is not None else ""))
         lines.append(f"  • {market_name(slug)}{model}")
     spot = info.get("spot")
     if spot is not None:
         if spot.get("healthy"):
-            lines.append(f"Цена BTC: ${spot.get('price') or 0:,.0f} (Binance, задержка {spot.get('lag_ms') or 0:.0f} мс). "
-                         f"Заявки только на {float(info.get('min_edge') or 0) * 100:g}¢+ дешевле оценки модели.")
+            lines.append(f"Цена BTC: ${spot.get('price') or 0:,.0f} (с биржи Binance, обновлена {spot.get('lag_ms') or 0:.0f} мс назад).")
+            lines.append(f"Бот покупает, только если цена хотя бы на {float(info.get('min_edge') or 0) * 100:g}¢ "
+                         "ниже его оценки.")
         else:
-            lines.append("⚠️ Нет свежей цены BTC — новые заявки не ставятся, пока поток не восстановится.")
-    lines.append(f"Выставлено заявок: {len(orders)} на {usd(info.get('locked_resting'))}")
+            lines.append("⚠️ Нет свежей цены BTC — бот не делает новых ставок, пока цена не появится.")
+    lines.append(f"\nЖдут продавца (заявки на покупку): {len(orders)} на {usd(info.get('locked_resting'))}")
     for order in orders[:8]:
         where = f" · {market_name(order['slug'])}" if order.get("slug") else ""
-        lines.append(f"  • покупка {outcome_ru(order['outcome'])} по {dec(order['price']):.2f}"
-                     f" × {dec(order['remaining']):.1f}{where}")
+        lines.append(f"  • купить «{outcome_ru(order['outcome'])}» по {dec(order['price']) * 100:.0f}¢"
+                     f" × {dec(order['remaining']):.1f} шт{where}")
     if (dec(info.get("locked_cancelled")) or 0) > 0:
-        lines.append(f"Ещё {usd(info.get('locked_cancelled'))} удерживается за недавно снятыми заявками — "
-                     "освободится в течение минуты (страховка от позднего исполнения).")
+        lines.append(f"Ещё {usd(info.get('locked_cancelled'))} отложено под только что отменённые заявки — "
+                     "вернётся в течение минуты.")
     lines += [
         "",
-        "За 24 часа:",
-        f"  исполнено заявок {info.get('fills_24h', 0)} · слияний пар {info.get('merges_24h', 0)}"
-        f" · закрытых рынков {info.get('results_24h', 0)}",
-        f"Последнее исполнение: {ago(info.get('last_fill_at'))}",
+        "За последние 24 часа:",
+        f"  покупок {info.get('fills_24h', 0)} · пар обменяно на $1: {info.get('merges_24h', 0)}"
+        f" · закрыто рынков {info.get('results_24h', 0)}",
+        f"Последняя покупка: {ago(info.get('last_fill_at'))}",
     ]
     if info.get("halt_reason"):
-        lines.append(f"⚠️ Стоп риска: {esc(info['halt_reason'])} — новые заявки не ставятся до завтра (UTC).")
-    toggle = btn("▶️ Запустить", "resume") if status == "paused" else btn("⏸ Пауза", "pause")
-    return "\n".join(lines), kb([toggle, btn("🔄 Обновить", "bot")], [btn("🧾 Здоровье системы", "hl")], BACK)
+        lines.append(f"⚠️ Сработал стоп по убыткам ({esc(info['halt_reason'])}) — новые ставки только завтра (UTC).")
+    toggle = btn("▶️ Продолжить", "resume") if status == "paused" else btn("⏸ Пауза", "pause")
+    return "\n".join(lines), kb([toggle, btn("🔄 Обновить", "bot")], [btn("🧾 Проверка системы", "hl")], BACK)
 
 
-MAKER_FILTERS = [("all", "Все"), ("fill", "🛒"), ("merge", "🔁"), ("result", "🏁")]
+MAKER_FILTERS = [("all", "Все"), ("fill", "🛒 Покупки"), ("merge", "🔁 Обмены"), ("result", "🏁 Итоги")]
 
 
 def maker_history(rows: list[dict], total: int, kind: str, period: str, page: int, per_page: int) -> tuple[str, dict]:
-    title = {"all": "все события", "fill": "исполненные заявки", "merge": "слияния пар", "result": "итоги рынков"}.get(kind, "")
+    title = {"all": "всё", "fill": "покупки", "merge": "обмен пар на $1", "result": "итоги рынков"}.get(kind, "")
     lines = [f"📜 <b>История</b> · {dict(HIST_PERIODS).get(period, '')} · {title} ({total})", ""]
     if not rows:
-        lines.append("За этот период таких событий нет.")
+        lines.append("За этот период ничего нет.")
     for row in rows:
         stamp = time.strftime("%d.%m %H:%M", time.gmtime(float(row.get("ts") or 0)))
         name = market_name(row.get("slug", ""))
         if row["kind"] == "fill":
-            lines.append(f"🛒 {stamp} покупка {outcome_ru(row.get('outcome'))} · {name}\n"
-                         f"   {dec(row.get('shares')) or 0:.2f} шт × {dec(row.get('price')) or 0:.2f} = {usd(row.get('amount'))}")
+            lines.append(f"🛒 {stamp} купили «{outcome_ru(row.get('outcome'))}» · {name}\n"
+                         f"   {dec(row.get('shares')) or 0:.2f} шт по {(dec(row.get('price')) or 0) * 100:.0f}¢ = {usd(row.get('amount'))}")
         elif row["kind"] == "merge":
-            lines.append(f"🔁 {stamp} слияние пар · {name}\n"
-                         f"   {dec(row.get('shares')) or 0:.2f} пар → {usd(row.get('amount'))}, результат {usd(row.get('pnl'), sign=True)}")
+            lines.append(f"🔁 {stamp} обменяли пары «Вверх+Вниз» на $1 · {name}\n"
+                         f"   {dec(row.get('shares')) or 0:.2f} пар → {usd(row.get('amount'))}, заработано {usd(row.get('pnl'), sign=True)}")
         else:
             winner = str(row.get("winner") or "")
-            label = "закрыт до итога" if winner in ("FLAT", "MERGE") else f"победил {outcome_ru(winner)}"
-            icon = "✅" if (dec(row.get("pnl")) or 0) > 0 else ("➖" if (dec(row.get("pnl")) or 0) == 0 else "❌")
+            label = "закрыт до итога" if winner in ("FLAT", "MERGE") else f"победил «{outcome_ru(winner)}»"
+            pnl = dec(row.get("pnl")) or 0
+            icon = "✅" if pnl > 0 else ("➖" if pnl == 0 else "🔻")
             lines.append(f"{icon} {stamp} итог · {name}: {label}\n"
-                         f"   выплата {usd(row.get('amount'))}, итог рынка {usd(row.get('pnl'), sign=True)}")
+                         f"   за этот рынок {usd(row.get('pnl'), sign=True)} (вернулось {usd(row.get('amount'))})")
     filters = [btn(("•" if k == kind else "") + label, f"h:{k}:{period}:0") for k, label in MAKER_FILTERS]
     periods = [btn(("•" if p == period else "") + label, f"h:{kind}:{p}:0") for p, label in HIST_PERIODS]
     nav = []
@@ -966,36 +991,37 @@ def maker_history(rows: list[dict], total: int, kind: str, period: str, page: in
         nav.append(btn("◀️ Новее", f"h:{kind}:{period}:{page - 1}"))
     if (page + 1) * per_page < total:
         nav.append(btn("Старее ▶️", f"h:{kind}:{period}:{page + 1}"))
-    return "\n".join(lines)[:3900], kb(filters, periods, nav, BACK)
+    return "\n".join(lines)[:3900], kb(filters[:2], filters[2:], periods, nav, BACK)
 
 
 def strategy(lines_in: list[str], model_report: list[dict] | None = None) -> tuple[str, dict]:
-    lines = ["🧠 <b>Как работает стратегия</b>", ""] + [f"• {esc(x)}" for x in lines_in] + [
+    lines = ["🧠 <b>Как бот зарабатывает</b>", ""] + [f"• {esc(x)}" for x in lines_in] + [
         "",
-        "Откуда прибыль: покупаем только то, что дешевле оценки по живой цене BTC, без комиссии.",
-        "Если куплены обе стороны в сумме дешевле $1 — разница наша при любом исходе.",
-        "Если куплена одна сторона — исход решает рынок (бывают минусовые рынки).",
-        "У @mo-money после покупки цена в среднем идёт в его сторону (+3–4% за 30 с) — он видит цену BTC раньше стакана.",
+        "<b>Откуда прибыль, коротко:</b>",
+        "1) Купил «Вверх» и «Вниз» вместе дешевле $1 — обменял пару на $1, разница наша при любом исходе.",
+        "2) Купил одну сторону дёшево и она победила — каждая акция приносит $1. Если проиграла — $0.",
+        "Поэтому минусовые рынки бывают часто, но удачные обычно крупнее.",
     ]
     if model_report is not None:
-        lines += ["", "<b>Проверка модели</b> (закрытые рынки, сделка держится до итога):"]
+        lines += ["", "<b>Проверка оценки бота</b> (закрытые рынки):"]
         if not any(r["fills"] for r in model_report):
-            lines.append("  пока нет закрытых рынков с оценкой модели")
+            lines.append("  пока нет закрытых рынков")
         for r in model_report:
             if not r["fills"]:
                 continue
-            pct = 100 * r["pnl"] / r["spent"] if r["spent"] else 0.0
-            lines.append(f"  {r['bucket']}: потрачено {usd(r['spent'])}, итог {usd(r['pnl'], sign=True)} ({pct:+.1f}%), сделок {r['fills']}")
-        lines.append("Если модель права, чем дешевле сделки относительно оценки, тем лучше итог.")
-    return "\n".join(lines), kb([btn("📜 История", "h:all:d:0"), btn("⚙️ Лимиты", "set")], BACK)
+            pct_ = 100 * r["pnl"] / r["spent"] if r["spent"] else 0.0
+            lines.append(f"  купил {r['bucket']}: потрачено {usd(r['spent'])}, итог {usd(r['pnl'], sign=True)} "
+                         f"({pct_:+.1f}%), покупок {r['fills']}")
+        lines.append("Если оценка бота верна, покупки сильно дешевле неё должны давать лучший итог.")
+    return "\n".join(lines), kb([btn("📜 История", "h:all:d:0"), btn("⚙️ Настройки", "set")], BACK)
 
 
 MAKER_SETTING_LABEL = {
-    "order_clip_usd": ("Размер заявки, $", "Сколько долларов в одной заявке-ступени."),
-    "max_window_risk_usd": ("Лимит на один рынок, $", "Максимум денег в одном 5/15-минутном рынке."),
-    "max_total_exposure_usd": ("Лимит всех позиций, $", "Максимум денег во всех рынках вместе (с заявками)."),
-    "max_daily_loss_usd": ("Стоп дневного убытка, $", "Если за день (UTC) убыток больше — новые заявки не ставятся до завтра. 0 — выключено (бот торгует и в минусовые дни)."),
-    "max_consecutive_losses": ("Стоп серии убыточных рынков", "Пауза после стольких убыточных рынков подряд. 0 — выключено."),
+    "order_clip_usd": ("Размер одной заявки, $", "Сколько долларов в одной заявке на покупку."),
+    "max_window_risk_usd": ("Сколько можно поставить в один рынок, $", "Максимум денег в одном 5-минутном рынке."),
+    "max_total_exposure_usd": ("Сколько можно держать во всех ставках сразу, $", "Максимум денег во всех рынках вместе (с заявками)."),
+    "max_daily_loss_usd": ("Стоп на день, $", "Если за день (UTC) потеряно больше — бот сам остановится до завтра. 0 — без стопа."),
+    "max_consecutive_losses": ("Стоп после серии проигрышей", "Пауза после стольких проигранных рынков подряд. 0 — выключено."),
 }
 
 
@@ -1004,79 +1030,94 @@ def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
     if cfg.get("auto_limits"):
         daily = cfg.get("live_daily_loss_pct") or 0
         lines = [
-            "⚙️ <b>Настройки мейкер-стратегии</b>",
+            "⚙️ <b>Настройки</b>",
             "",
-            "Лимиты — доли капитала счёта (как у реального счёта), суммы пересчитываются сами:",
-            f"На один рынок: {cfg['live_window_pct']:g}% → ${cfg['max_window_risk_usd']:g} (не меньше $10)",
-            f"Все позиции: {cfg['live_total_pct']:g}% → ${cfg['max_total_exposure_usd']:g}",
-            f"Размер заявки: ${cfg['order_clip_usd']:g} · ступень {cfg.get('rung_shares', 5):g} акций",
-            "Стоп дневного убытка: " + (f"{daily:g}% → ${cfg['max_daily_loss_usd']:g}" if daily else "выкл"),
-            f"Мин. запас к модели: {cfg.get('maker_min_edge', 0) * 100:g}¢ · докупка пары не дороже модели",
-            f"Окна: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])}",
-            f"Активы: {', '.join(cfg['enabled_assets'])}",
+            "Сколько бот может ставить — доля от денег на счёте. Суммы пересчитываются сами:",
+            f"🏷 В один рынок: {cfg['live_window_pct']:g}% → до ${cfg['max_window_risk_usd']:g} "
+            "(меньше $10 нельзя — это минимум биржи)",
+            f"📊 Во всех ставках сразу: {cfg['live_total_pct']:g}% → до ${cfg['max_total_exposure_usd']:g}",
+            f"💵 Одна заявка: ${cfg['order_clip_usd']:g} (по {cfg.get('rung_shares', 5):g} акций)",
+            "🛑 Стоп на день: " + (f"{daily:g}% → если потеряно ${cfg['max_daily_loss_usd']:g}, бот остановится до завтра"
+                                  if daily else "выключен"),
+            f"🎯 Осторожность: покупает, только если цена хотя бы на {cfg.get('maker_min_edge', 0) * 100:g}¢ ниже его оценки",
+            f"⏱ Рынки: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])} · {', '.join(cfg['enabled_assets'])}",
+            "",
+            "Чтобы изменить — нажмите кнопку и отправьте число. Бот спросит подтверждение.",
         ]
         return "\n".join(lines), kb(
-            [btn("🏷 На рынок, %", "si:live_window_pct"), btn("📊 Все позиции, %", "si:live_total_pct")],
-            [btn("🛑 Дневной стоп, %", "si:live_daily_loss_pct"), btn("💰 Капитал", "si:capital")],
+            [btn("🏷 В один рынок, %", "si:live_window_pct"), btn("📊 Во всех сразу, %", "si:live_total_pct")],
+            [btn("🛑 Стоп на день, %", "si:live_daily_loss_pct"), btn("💰 Добавить/снять деньги", "si:capital")],
             tf_row[:3], tf_row[3:],
             BACK,
         )
     lines = [
-        "⚙️ <b>Настройки мейкер-стратегии</b>",
+        "⚙️ <b>Настройки</b>",
         "",
-        f"Размер заявки: ${cfg['order_clip_usd']:g}",
-        f"Лимит на рынок: ${cfg['max_window_risk_usd']:g}",
-        f"Лимит всех позиций: ${cfg['max_total_exposure_usd']:g}",
-        f"Стоп дневного убытка: {('$' + format(cfg['max_daily_loss_usd'], 'g')) if cfg['max_daily_loss_usd'] else 'выкл'}",
-        f"Стоп серии убыточных рынков: {cfg['max_consecutive_losses'] or 'выкл'}",
-        f"Окна: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])}",
-        f"Активы: {', '.join(cfg['enabled_assets'])}",
+        f"💵 Одна заявка: ${cfg['order_clip_usd']:g}",
+        f"🏷 В один рынок: до ${cfg['max_window_risk_usd']:g}",
+        f"📊 Во всех ставках сразу: до ${cfg['max_total_exposure_usd']:g}",
+        f"🛑 Стоп на день: {('$' + format(cfg['max_daily_loss_usd'], 'g')) if cfg['max_daily_loss_usd'] else 'выключен'}",
+        f"🔻 Стоп после серии проигрышей: {cfg['max_consecutive_losses'] or 'выключен'}",
+        f"⏱ Рынки: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])} · {', '.join(cfg['enabled_assets'])}",
         "",
-        "Изменения сохраняются и действуют после перезапуска. Язык: русский.",
+        "Чтобы изменить — нажмите кнопку и отправьте число. Изменения сохраняются после перезапуска.",
     ]
     return "\n".join(lines), kb(
-        [btn("💵 Заявка", "si:order_clip_usd"), btn("🏷 На рынок", "si:max_window_risk_usd")],
-        [btn("📊 Все позиции", "si:max_total_exposure_usd"), btn("🛑 Дневной стоп", "si:max_daily_loss_usd")],
-        [btn("🔻 Серия убытков", "si:max_consecutive_losses"), btn("💰 Капитал", "si:capital")],
+        [btn("💵 Заявка", "si:order_clip_usd"), btn("🏷 В один рынок", "si:max_window_risk_usd")],
+        [btn("📊 Во всех сразу", "si:max_total_exposure_usd"), btn("🛑 Стоп на день", "si:max_daily_loss_usd")],
+        [btn("🔻 Серия проигрышей", "si:max_consecutive_losses"), btn("💰 Добавить/снять деньги", "si:capital")],
         tf_row[:3], tf_row[3:],
         BACK,
     )
 
 
 MAKER_HELP = {
+    "start": ("С чего начать", [
+        "Главное меню показывает всё самое важное: сколько денег на счёте и сколько заработано.",
+        "После каждого рынка (раз в 5 минут) бот присылает итог: ✅ заработал или 🔻 потерял, "
+        "и сколько теперь на счёте.",
+        "Отдельные минусы — это нормально. Смотрите на строку «с начала теста»: она показывает общий итог.",
+        "Ничего нажимать не нужно — бот торгует сам. Кнопка «⏸ Пауза» в «Что делает бот» его останавливает.",
+    ]),
     "buttons": ("Что делают кнопки", [
-        "📊 Мой портфель — сколько денег, где они, итог и просадка.",
-        "🤖 Работа бота — какие рынки сейчас в работе и какие заявки стоят.",
-        "📈 Открытые позиции — купленные акции и их текущая оценка.",
-        "📜 История — исполненные заявки 🛒, слияния пар 🔁 и итоги рынков 🏁.",
-        "💰 Статистика — прибыль, доля прибыльных рынков, просадка.",
-        "🧠 Стратегия — правила, по которым бот торгует.",
-        "⚙️ Настройки — размер заявки, лимиты, стопы, окна.",
-        "🧾 Здоровье системы — работают ли стакан, лента, база и сверка баланса.",
+        "🔀 Режим — переключить учебные и реальные деньги (реальные — только с подтверждением).",
+        "💵 Реальный счёт — деньги на бирже, включение и выключение реальной торговли.",
+        "⚖️ Сравнить два учебных счёта — основной и осторожный, рядом.",
+        "📊 Мои деньги — сколько денег, где они лежат и сколько заработано.",
+        "🤖 Что делает бот — какие рынки открыты, какие заявки ждут продавца; пауза и запуск.",
+        "📈 Открытые ставки — что куплено в рынках, которые ещё идут.",
+        "📜 История — покупки 🛒, обмен пар на $1 🔁 и итоги рынков 🏁.",
+        "💰 Результаты — прибыль, сколько рынков в плюс и в минус.",
+        "🧠 Как бот зарабатывает — правила, по которым он торгует.",
+        "⚙️ Настройки — сколько бот может ставить и когда остановиться.",
+        "🧾 Проверка системы — всё ли работает и сходятся ли деньги.",
     ]),
-    "how": ("Как работает стратегия", [
-        "1. Каждые 5 и 15 минут на Polymarket открывается рынок «BTC вверх или вниз».",
-        "2. Бот ставит заявки на покупку дешевле текущей цены и ждёт продавцов.",
-        "3. Заявка исполняется, только если в реальной ленте Polymarket после её постановки "
-        "был продавец по этой цене (с учётом очереди перед нами).",
-        "4. Когда куплены обе стороны в сумме дешевле $1 — пара сразу обменивается на $1.",
-        "5. Остаток ждёт официального итога: выигравшая сторона платит $1.",
+    "how": ("Как работает бот", [
+        "1. Каждые 5 минут на Polymarket открывается рынок: «BTC через 5 минут будет выше или ниже?»",
+        "2. Можно купить акцию «Вверх» или «Вниз». Победившая акция приносит $1, проигравшая — $0.",
+        "3. Бот смотрит живую цену BTC и сам оценивает шансы, например «вырастет 60%».",
+        "4. Он ставит заявки на покупку дешевле своей оценки и ждёт, пока кто-то продаст по его цене. "
+        "За такие заявки биржа комиссию не берёт.",
+        "5. Если удалось купить и «Вверх», и «Вниз» вместе дешевле $1 — пара сразу меняется на $1, разница — прибыль.",
+        "6. Что осталось без пары — ждёт итога рынка: выиграло или проиграло.",
     ]),
-    "terms": ("Словарь терминов", [
-        "PAPER — виртуальная торговля без реальных денег.",
-        "Мейкер — тот, кто заранее ставит заявку и ждёт. Комиссии не платит.",
-        "Тейкер — тот, кто покупает сразу по чужой заявке и платит комиссию.",
-        "Акция — ставка на исход: выиграл $1, проиграл $0.",
-        "Слияние пар (MERGE) — «Вверх» + «Вниз» обмениваются на $1.",
-        "Реализованная прибыль — уже зафиксированная; нереализованная — оценка открытого.",
-        "Просадка — насколько капитал упал от максимума.",
+    "terms": ("Словарь", [
+        "Учебные деньги (PAPER) — виртуальные: всё как по-настоящему, но без реальных денег.",
+        "Реальные деньги (LIVE) — настоящие деньги на бирже Polymarket.",
+        "Акция — ставка на исход. Победила — $1, проиграла — $0.",
+        "Заявка — «куплю по такой-то цене». Деньги под неё отложены, пока не найдётся продавец или заявку не отменят.",
+        "Обмен пары (MERGE) — «Вверх» + «Вниз» вместе всегда стоят $1, биржа меняет их на $1.",
+        "Итог рынка — какая сторона победила, когда 5 минут прошли.",
+        "«Уже точно» — прибыль закрытых рынков; «пока примерно» — оценка рынков, которые ещё идут.",
+        "Падение от максимума (просадка) — насколько счёт опустился от своей лучшей суммы.",
+        "≈ — сумма примерная: часть рынков ещё не закончилась.",
     ]),
-    "risk": ("Риски и ограничения", [
-        "Бывают минусовые дни: если куплена одна сторона и она проиграла.",
-        "Исполнение заявок — модель по публичной ленте; реальное место в очереди неизвестно.",
-        "Стоп дневного убытка останавливает новые заявки до следующего дня (UTC).",
-        "Реальный счёт включается только вами: «▶️ Включить реальную торговлю» + подтверждение. "
-        "После перезапуска он всегда выключен.",
+    "risk": ("Риски", [
+        "Бывают рынки и даже дни в минус: если купленная сторона проиграла.",
+        "Учебный счёт только моделирует, купили бы мы на самом деле. С настоящими деньгами "
+        "результат может быть хуже, поэтому есть осторожный счёт.",
+        "Стоп на день останавливает новые ставки до следующего дня (UTC).",
+        "Реальные деньги включаются только вами, кнопкой и подтверждением. После перезапуска бота они всегда выключены.",
     ]),
 }
 

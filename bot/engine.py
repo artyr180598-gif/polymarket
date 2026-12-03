@@ -250,31 +250,33 @@ def _strategy_lines(cfg) -> list[str]:
             "Недобранный остаток пишется как PARTIAL или SKIPPED. Теневой PnL считается с начала наблюдения и не включает позиции, открытые до старта бота.",
         ]
     frames = ", ".join(TF_RU.get(t, t) for t in cfg.enabled_timeframes)
+    daily = (f"если за день потеряно ${cfg.max_daily_loss_usd:g}, бот остановится до завтра"
+             if cfg.max_daily_loss_usd else "стоп на день выключен")
     return [
-        "Только бумага (PAPER): виртуальные деньги, реальных ордеров нет.",
-        f"Рынки: {', '.join(cfg.enabled_assets)} «Вверх или Вниз», окна {frames}.",
-        "Бот заранее ставит лимитные заявки на покупку и ждёт, пока продавцы сами их исполнят (мейкер, без комиссии).",
+        f"Рынки: {', '.join(cfg.enabled_assets)} «вырастет или упадёт», на {frames}.",
+        "Бот не покупает «по рынку». Он заранее ставит заявки «куплю по такой-то цене» и ждёт продавца. "
+        "За такие заявки биржа комиссию не берёт.",
         *((
-            "Цена BTC в реальном времени (публичный поток Binance): бот считает справедливую вероятность «Вверх» "
-            "по правилу рынка — средняя цена за последние 60 с окна против средней за 60 с до его начала.",
-            f"Заявка стоит, только пока она дешевле этой вероятности хотя бы на {cfg.maker_min_edge * 100:g}¢ "
-            "плюс запас на скорость рынка; если BTC пошёл против неё — заявка снимается сразу.",
-            "Без свежей цены BTC новые заявки не ставятся.",
-            f"Лестница до {cfg.ladder_rungs} заявок по {cfg.rung_shares:g} акций с шагом 1¢; первая — на 1¢ лучше лучшей цены, "
-            "если это всё ещё дешевле оценки.",
-            "Можно докупать сторону, которой уже больше, — решает перевес по модели, а не баланс сторон.",
+            "Бот следит за живой ценой BTC (биржа Binance) и сам считает шансы, например «вырастет 60%». "
+            "Считает так же, как рынок подводит итог: средняя цена BTC в конце против средней в начале.",
+            f"Покупает, только если цена хотя бы на {cfg.maker_min_edge * 100:g}¢ ниже его оценки. "
+            "Если BTC резко пошёл против заявки — заявка сразу отменяется.",
+            "Нет свежей цены BTC — новых заявок нет.",
+            f"Заявки ставятся «лесенкой»: до {cfg.ladder_rungs} штук по {cfg.rung_shares:g} акций, каждая на 1¢ дешевле.",
         ) if getattr(cfg, "maker_fair", True) else (
-            "Вход: сторона-фаворит с ценой 55–95¢, лестница до 6 заявок по 10 акций с шагом 1¢.",
-            (f"В 5-минутных окнах с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые лесенки не ставятся."
-             if cfg.maker_quiet_to_s > cfg.maker_quiet_from_s else "Пауза в середине окна выключена."),
+            "Вход: сторона-фаворит с ценой 55–95¢, лесенка до 6 заявок по 10 акций с шагом 1¢.",
+            (f"В 5-минутных рынках с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые заявки не ставятся."
+             if cfg.maker_quiet_to_s > cfg.maker_quiet_from_s else "Пауза в середине рынка выключена."),
         )),
-        f"Когда одна сторона куплена — заявки на вторую так, чтобы пара стоила не дороже ${cfg.pair_sum_hedge:g}"
-        + (" и не дороже оценки модели." if not getattr(cfg, "maker_hedge_over", 0) else
-           f" и не дороже оценки модели + {cfg.maker_hedge_over * 100:g}¢."),
-        "Пара «Вверх+Вниз» дешевле $1 сразу обменивается на $1 (MERGE) — прибыль фиксируется без риска.",
-        "Остаток ждёт официального итога рынка: выигравшая сторона платит $1, проигравшая $0.",
-        "Заявки стоят с 1-й секунды окна до 3 секунд до его конца. Продаж нет.",
-        f"Лимиты: заявка ${cfg.order_clip_usd:g}, рынок ${cfg.max_window_risk_usd:g}, все позиции ${cfg.max_total_exposure_usd:g}, стоп при дневном убытке {('$' + format(cfg.max_daily_loss_usd, 'g')) if cfg.max_daily_loss_usd else 'выключен'}.",
+        "Когда одна сторона куплена, бот пытается купить и вторую так, чтобы пара вместе стоила "
+        f"не дороже ${cfg.pair_sum_hedge:g}"
+        + (" и не дороже его оценки." if not getattr(cfg, "maker_hedge_over", 0) else
+           f" и не дороже оценки + {cfg.maker_hedge_over * 100:g}¢."),
+        "Пара «Вверх+Вниз» дешевле $1 сразу меняется на $1 — эта прибыль уже без риска.",
+        "Остальное ждёт итога рынка: победившая сторона платит $1 за акцию, проигравшая — $0.",
+        "Заявки стоят с начала рынка и до 3 секунд до конца. Бот ничего не продаёт.",
+        f"Сколько ставит: заявка ${cfg.order_clip_usd:g}, в один рынок до ${cfg.max_window_risk_usd:g}, "
+        f"во всех сразу до ${cfg.max_total_exposure_usd:g}; {daily}.",
     ]
 
 
@@ -756,7 +758,8 @@ class TradingEngine:
         self._persist(copy=False)
         self._copy_scale_value = None
         self._copy_scale_updated_at = 0.0
-        self._note("INFO", f"Виртуальный капитал изменён на ${applied}. Новый старт: ${self.portfolio.initial_cash}", notify=True)
+        self._note("INFO", f"Учебные деньги: {'+' if applied > 0 else '−'}${abs(applied)}. Теперь стартовая сумма "
+                   f"${self.portfolio.initial_cash} (это не прибыль и не убыток)", notify=True)
         return applied
 
     def set_copy_size_mode(self, mode: str) -> int:
@@ -1082,7 +1085,7 @@ class TradingEngine:
         if problems and previous_ok:
             self._note(
                 "ERROR",
-                "Проверка учёта нашла расхождение: " + "; ".join(problems[:3]),
+                "🔴 Деньги в учёте не сходятся: " + "; ".join(problems[:3]),
                 notify=True,
             )
         return result
@@ -1346,14 +1349,14 @@ class TradingEngine:
             except RuntimeError:
                 pass
         self._persist()
-        self._note("INFO", "Пауза. Новые заявки не ставятся.", notify=True)
+        self._note("INFO", "⏸ Пауза. Бот не делает новых ставок. Уже купленное ждёт итога рынка.", notify=True)
 
     def resume(self) -> None:
         if self.cfg.strategy == "copy_wallet" and not self._copy_positions_ready:
             self._note("ERROR", "Возобновление отклонено: не завершён импорт открытых позиций кошелька.", notify=True)
             return
         if self.mode == "live" and (self._live_error or getattr(self.paper, "client", None) is None):
-            self._note("ERROR", "Реальный счёт не включён: " + (self._live_error or "нет подключения к бирже"), notify=True)
+            self._note("ERROR", "Реальные деньги не включились: " + (self._live_error or "нет подключения к бирже"), notify=True)
             return
         # Resume clears the loss streak (that is what the button says), but it
         # is not an override for the daily-loss stop.
@@ -1362,14 +1365,14 @@ class TradingEngine:
         if self.halt_reason:
             self.paused = True
             self._persist()
-            self._note("ERROR", f"Возобновление отклонено: активен стоп риска ({self.halt_reason})", notify=True)
+            self._note("ERROR", f"Не включился: сработал стоп по убыткам ({self.halt_reason}). Бот продолжит завтра (UTC).", notify=True)
             return
         self.manual_pause = False
         self.paused = False
         self._persist()
         if self.mode == "live":
             self._set_live_armed(True)
-        self._note("INFO", "Торговля включена", notify=True)
+        self._note("INFO", "▶️ Бот снова торгует.", notify=True)
 
     def set_preset(self, key: str) -> bool:
         # One measured strategy. The button stays so old menus do not 400.
@@ -1929,7 +1932,7 @@ class TradingEngine:
             self._halt_day = self.portfolio.day_key
             if self.cfg.strategy != "copy_wallet":
                 self._cancel_all()
-            self._note("ERROR", f"Стоп риска: {reason}", notify=True)
+            self._note("ERROR", f"🛑 Стоп по убыткам: {reason}. Новые ставки — завтра (UTC). Уже купленное ждёт итога.", notify=True)
         elif not reason:
             # The daily reset clears the halt only. A manual pause stays.
             self.halt_reason = ""
@@ -4800,8 +4803,8 @@ class TradingEngine:
             self.live_was_on = self.ledger.get_flag("live_armed")
         except Exception:  # noqa: BLE001
             self.live_was_on = False
-        self._note("INFO", f"Реальный счёт подключён. Баланс на бирже ${self._live_balance}. "
-                           "Торговля выключена, включение — только вручную."
+        self._note("INFO", f"Реальный счёт подключён. На бирже ${usdc(self._live_balance or _ZERO):.2f}. "
+                           "Реальная торговля выключена — включается только вами."
                            + (" До перезапуска реальная торговля была ВКЛЮЧЕНА." if self.live_was_on else ""),
                    notify=True)
 
@@ -4904,7 +4907,7 @@ class TradingEngine:
         self._persist()
         word = "Пополнение учтено" if amount > 0 else "Вывод учтён"
         self._note("INFO", f"{word}: {'+' if amount > 0 else '−'}${abs(amount)}. "
-                           f"Капитал бота теперь ${self._live_base()} (это не прибыль и не убыток).", notify=True)
+                           f"Деньги бота теперь ${self._live_base()} (это не прибыль и не убыток).", notify=True)
         return amount
 
     def _live_sync_capital(self, balance: Decimal) -> None:
@@ -4925,7 +4928,7 @@ class TradingEngine:
         base = self._live_base()
         self._live_unfunded = base < self.LIVE_MIN_CAPITAL
         if self._live_unfunded:
-            self._live_error = (f"на бирже ${usdc(self._live_balance or _ZERO)}, для торговли нужно минимум "
+            self._live_error = (f"на бирже ${usdc(self._live_balance or _ZERO):.2f}, а для торговли нужно хотя бы "
                                 f"${self.LIVE_MIN_CAPITAL} — пополните счёт")
             if not self.paused:
                 self.pause()
@@ -5378,20 +5381,20 @@ class TradingEngine:
                     f"лента MERGE/REDEEM ответила {age:.0f} с назад")
         if self._last_book_ok:
             age = now - self._last_book_ok
-            add("order_book", "ok", f"стакан CLOB получен {age:.0f} с назад")
+            add("order_book", "ok", f"цены с Polymarket получены {age:.0f} с назад")
         else:
-            add("order_book", "waiting", "стакан ещё не запрашивался")
+            add("order_book", "waiting", "цены с Polymarket ещё не запрашивались")
         if self._last_db_error and self._last_db_error >= self._last_db_ok:
-            add("database", "error", "последняя запись в базу не удалась")
+            add("database", "error", "последнее сохранение не удалось")
         else:
-            add("database", "ok", "запись в базу работает")
+            add("database", "ok", "всё сохраняется")
         check = self._accounting_check or {}
         if check:
             add("accounting", "ok" if check.get("ok") else "error",
-                "баланс и журнал сходятся" if check.get("ok")
-                else "расхождение учёта: " + "; ".join(check.get("problems", [])[:2]))
+                "деньги сходятся, каждый доллар учтён" if check.get("ok")
+                else "деньги не сходятся: " + "; ".join(check.get("problems", [])[:2]))
         else:
-            add("accounting", "waiting", "проверка учёта ещё не выполнялась")
+            add("accounting", "waiting", "проверка денег ещё не выполнялась")
         if copy_mode:
             pending = [job for job in self.copy.jobs if not job.done]
             oldest = max((self._clock() - job.detected_at for job in pending), default=0.0)
@@ -5418,9 +5421,9 @@ class TradingEngine:
                 elif not fresh:
                     live_missing += 1
         if live_missing:
-            add("valuation", "warning", f"нет свежей цены у {live_missing} позиций на открытых рынках")
+            add("valuation", "warning", f"нет свежей цены у {live_missing} ставок в идущих рынках")
         if settling:
-            add("settlement", "waiting", f"ждут официального итога рынка: {settling} позиций")
+            add("settlement", "waiting", f"рынок закончился, ждём официальный итог: ставок {settling} (обычно до минуты)")
         if (copy_mode and self.cfg.copy_size_mode == "adaptive"
                 and getattr(self, "_copy_scale_value", None) is None and self.running and uptime > 60):
             add("sizing", "warning", "коэффициент размера ещё не рассчитан (ждём баланс кошелька)")
@@ -5431,15 +5434,15 @@ class TradingEngine:
             used_pct = 100.0 * usage.used / usage.total if usage.total else 0.0
             free_mb = usage.free / 1e6
             add("disk", "error" if used_pct >= 95 else ("warning" if used_pct >= 80 else "ok"),
-                f"место на диске: занято {used_pct:.0f}%, свободно " + f"{free_mb:,.0f}".replace(",", " ") + " МБ")
+                f"занято {used_pct:.0f}%, свободно " + f"{free_mb:,.0f}".replace(",", " ") + " МБ")
         except OSError:
             pass
         recent_errors = sum(1 for ts in self._error_times if now - ts <= 900)
         # One transient API hiccup (e.g. a Polymarket HTTP 500 that the next
         # poll recovers from) is not a warning; repeated errors are.
         add("errors", "warning" if recent_errors >= 3 else "ok",
-            f"ошибок за 15 минут: {recent_errors}"
-            + (" (единичный сбой API Polymarket, повтор прошёл)" if 0 < recent_errors < 3 else ""))
+            ("за последние 15 минут нет" if not recent_errors else f"за последние 15 минут: {recent_errors}")
+            + (" (единичный сбой связи, повтор прошёл)" if 0 < recent_errors < 3 else ""))
 
         if not copy_mode and self.running:
             live = [w for w in self.windows.values()
@@ -5449,51 +5452,50 @@ class TradingEngine:
                 book_age = now - self._last_book_ok
                 if live and book_age > 60:
                     components = [c for c in components if c["name"] != "order_book"]
-                    add("order_book", "error", f"стакан не обновлялся {book_age:.0f} с")
+                    add("order_book", "error", f"цены с Polymarket не обновлялись {book_age:.0f} с")
             if self._last_tape_ok:
-                add("tape", "ok", f"лента сделок рынка ответила {now - self._last_tape_ok:.0f} с назад")
+                add("tape", "ok", f"сделки на рынке получены {now - self._last_tape_ok:.0f} с назад")
             if self.stream is not None:
                 st = self.stream.status()
                 if self.stream.healthy():
-                    add("stream", "ok", f"WebSocket стакана: {st['books']} стаканов в реальном времени, "
-                        f"пересчёт заявок каждые {self._loop_interval():g} с")
+                    add("stream", "ok", f"цены приходят мгновенно ({st['books']} рынков), "
+                        f"заявки пересчитываются каждые {self._loop_interval():g} с")
                 else:
                     add("stream", "warning" if live else "waiting",
-                        "WebSocket стакана не подключён — работаем через HTTP раз в 2 с"
+                        "быстрое подключение пропало — цены берутся раз в 2 с, бот работает"
                         + (f" ({st['last_error']})" if st["last_error"] else ""))
             if self.spot is not None:
                 sp = self.spot.status()
                 if self.spot.healthy(now):
-                    add("spot", "ok", f"цена BTC в реальном времени: ${sp['price']:,.0f}, задержка "
-                        f"{sp['lag_ms'] or 0:.0f} мс ({sp['source']})")
+                    add("spot", "ok", f"${sp['price']:,.0f}, обновлена {sp['lag_ms'] or 0:.0f} мс назад ({sp['source']})")
                 else:
                     add("spot", "warning" if live else "waiting",
-                        "нет свежей цены BTC — новые заявки не ставятся"
+                        "нет свежей цены BTC — новые ставки не делаются"
                         + (f" ({sp['last_error']})" if sp["last_error"] else ""))
             if self.mode == "live":
                 bs = self.paper.status()
                 if self._live_unfunded:
-                    add("live", "waiting", "реальный счёт ждёт пополнения: " + self._live_error)
+                    add("live", "waiting", "ждёт пополнения: " + self._live_error)
                 elif self._live_error:
-                    add("live", "error", "реальный счёт: " + self._live_error)
+                    add("live", "error", self._live_error)
                 elif getattr(self.paper, "client", None) is None:
-                    add("live", "warning", "реальный счёт не подключён к бирже")
+                    add("live", "warning", "не подключён к бирже")
                 elif not self.paused and (bs["heartbeat_age_s"] is None or bs["heartbeat_age_s"] > 15):
-                    add("live", "error", "нет связи с биржей (heartbeat) — биржа снимет заявки сама")
+                    add("live", "error", "нет связи с биржей — биржа сама отменит заявки")
                 elif not self.paused and bs["poll_age_s"] is not None and bs["poll_age_s"] > 10:
-                    add("live", "warning", f"исполнения не проверялись {bs['poll_age_s']:.0f} с")
+                    add("live", "warning", f"покупки не проверялись {bs['poll_age_s']:.0f} с")
                 else:
                     add("live", "ok" if not self.paused else "paused",
-                        f"реальный счёт: баланс на бирже ${self._live_balance}, заявок {bs['orders']}, "
-                        f"отклонено {bs['rejected']}" + ("" if not self.paused else " · торговля выключена"))
+                        f"на бирже ${usdc(self._live_balance or _ZERO):.2f}, заявок {bs['orders']}, "
+                        f"биржа отклонила {bs['rejected']}" + ("" if not self.paused else " · торговля выключена"))
             run_min = max(1.0, (now - self._started_at) / 60.0)
             add("requests", "ok",
-                f"заявок поставлено {self.paper.placed_count}, снято {self.paper.cancel_count} "
-                f"(в среднем {(self.paper.placed_count + self.paper.cancel_count) / run_min:.0f} запросов в минуту)")
+                f"поставлено {self.paper.placed_count}, отменено {self.paper.cancel_count} "
+                f"(в среднем {(self.paper.placed_count + self.paper.cancel_count) / run_min:.0f} в минуту)")
             add("quoting", "ok" if live else "waiting",
-                f"рынков в работе {len(live)}, заявок выставлено {resting}")
+                f"открытых рынков {len(live)}, заявок ждут продавца {resting}")
             if self.halt_reason:
-                add("risk", "warning", f"сработал стоп риска: {self.halt_reason}")
+                add("risk", "warning", f"сработал стоп ({self.halt_reason}) — новые ставки только завтра")
         if self.paused:
             status = "paused"
         elif any(c["status"] == "error" for c in components):

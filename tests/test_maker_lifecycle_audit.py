@@ -96,7 +96,7 @@ def test_maker_portfolio_screen_explains_where_the_money_is(tmp_path):
     engine, _ = _lifecycle(tmp_path, "Up")
     try:
         text, _ = asyncio.run(TelegramController(engine).handle("pf", callback=True))
-        assert "Стоит в заявках" in text and "Можно ещё поставить" in text
+        assert "Отложено под заявки" in text and "Бот может вложить ещё" in text
         assert "Резерв безопасности" not in text
         assert "+$1.80" in text
     finally:

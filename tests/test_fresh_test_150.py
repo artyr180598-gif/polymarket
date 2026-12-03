@@ -102,7 +102,7 @@ def test_paper_settings_screen_shows_percent_limits(tmp_path):
     try:
         engine._live_resize()
         text, kb = asyncio.run(TelegramController(engine).handle("set", callback=True))
-        assert "3.2% → $10" in text and "3¢" in text
+        assert "3.2% → до $10" in text and "3¢" in text
         data = [b["callback_data"] for r in kb["inline_keyboard"] for b in r]
         assert "si:live_window_pct" in data
     finally:

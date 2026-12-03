@@ -139,7 +139,7 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(self.engine.portfolio.initial_cash, Decimal("4500"))
         text, _ = self.press(_ok_token(keyboard))
         self.assertEqual(self.engine.portfolio.initial_cash, Decimal("5000"))
-        self.assertIn("Капитал изменён", text)
+        self.assertIn("Учебные деньги: +$500.00", text)
         self.assertTrue(self.engine.verify_accounting(full=True)["ok"])
 
     def test_balance_advice_adapts_to_the_balance(self) -> None:

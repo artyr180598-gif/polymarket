@@ -229,7 +229,7 @@ def test_model_report_groups_settled_fills_by_edge(tmp_path):
         assert report["дороже оценки модели"]["fills"] == 1 and report["дороже оценки модели"]["pnl"] == -4.0
         assert sum(r["fills"] for r in report.values()) == 2, "unsettled and model-less fills are skipped"
         text, _ = _a.run(TelegramController(engine).handle("strat", callback=True))
-        assert "Проверка модели" in text and "8¢+ дешевле" in text
+        assert "Проверка оценки бота" in text and "8¢+ дешевле" in text
     finally:
         engine.ledger.close()
 
@@ -371,7 +371,7 @@ def test_position_result_text_never_hides_the_number():
     stale = _pnl_text({"unrealized": None, "estimate": "-2.5", "ended": False})
     assert "−$2.50" in stale or "-$2.50" in stale
     closed = _pnl_text({"unrealized": None, "estimate": "12", "ended": True})
-    assert "ждём официального итога" in closed and "+$12.00" in closed
+    assert "ждём официальный итог" in closed and "+$12.00" in closed
 
 
 def test_cancelled_orders_count_against_the_market_cap(tmp_path):

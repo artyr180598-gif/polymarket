@@ -599,8 +599,9 @@ class TelegramController:
                     raise ValueError("нельзя вывести больше свободных денег")
                 token = self._remember({"action": "capital", "value": str(amount)})
                 word = "Пополнить" if amount > 0 else "Вывести"
-                return v.confirm(f"{word} виртуальный капитал на {v.usd(abs(amount))}?\n"
-                                 "Прибыль и история не изменятся.", token)
+                word = "Добавить" if amount > 0 else "Снять"
+                return v.confirm(f"{word} {v.usd(abs(amount))} учебных денег?\n"
+                                 "Это не считается прибылью или убытком, история не изменится.", token)
             if key == "reserve_pct":
                 pct = float(text.replace(",", ".").replace("%", "").strip())
                 if not 0 <= pct <= 90:
@@ -700,30 +701,32 @@ class TelegramController:
         if rest == "on":
             view = live.live_view()
             if not live.paused:
-                note = "Реальная торговля уже включена."
+                note = "Реальные деньги уже включены."
             elif view.get("unfunded"):
-                note = ("⏳ Переключить на РЕАЛ пока нельзя: на Polymarket недостаточно денег "
-                        f"(баланс {v.usd(view.get('balance'))}, нужно минимум {v.usd(view.get('min_capital'))}).\n"
-                        "Пополните счёт — бот сам увидит деньги за ~30 секунд, затем нажмите кнопку снова.")
+                note = ("⏳ Включить реальные деньги пока нельзя: на Polymarket мало денег "
+                        f"(сейчас {v.usd(view.get('balance'))}, нужно хотя бы {v.usd(view.get('min_capital'))}).\n"
+                        "Пополните счёт — бот сам увидит деньги примерно за 30 секунд, потом нажмите кнопку ещё раз.")
             elif not view.get("connected") or view.get("error"):
-                note = ("⚠️ Переключить на РЕАЛ пока нельзя: "
+                note = ("⚠️ Включить реальные деньги пока нельзя: "
                         + v.esc(view.get("error") or "нет подключения к бирже") + ".")
             else:
                 token = self._remember({"action": "live_on"})
                 view = live.live_view()
                 return v.confirm(
                     "⚠️ <b>Включить торговлю НАСТОЯЩИМИ деньгами?</b>\n\n"
-                    f"Баланс на бирже: {v.usd(view.get('balance'))}\n"
-                    f"Капитал бота: {v.usd(view.get('base'))} · на рынок до {v.usd(view.get('window_cap'))} · "
-                    f"всего до {v.usd(view.get('total_cap'))} · стоп за день {v.usd(view.get('daily_stop'))}\n\n"
-                    "Вернуть PAPER можно в любой момент кнопкой «🔀 Режим» в главном меню.", token, back="m")
+                    f"Деньги на бирже: {v.usd(view.get('balance'))}\n"
+                    f"Бот будет ставить: в один рынок до {v.usd(view.get('window_cap'))}, "
+                    f"во все сразу до {v.usd(view.get('total_cap'))}. "
+                    f"Если за день потеряет {v.usd(view.get('daily_stop'))} — остановится до завтра.\n\n"
+                    "Выключить можно в любой момент первой кнопкой главного меню «🔀 Сейчас: РЕАЛЬНЫЕ деньги».",
+                    token, back="m")
         elif rest == "off":
             live.pause()
-            note = ("🔀 Режим PAPER: реальная торговля выключена, все реальные заявки снимаются. "
-                    "Бумажные счета продолжают работать.")
+            note = ("🔀 Реальные деньги выключены: все заявки на бирже отменяются. "
+                    "Учебные счета продолжают работать.")
         elif rest == "kill":
             live.pause()
-            note = "🛑 Все реальные заявки снимаются на бирже, торговля выключена."
+            note = "🛑 Все заявки на бирже отменяются, реальная торговля выключена."
         text, keyboard = v.live_screen(live.live_view(), live.statistics(), live.health())
         return (note + "\n\n" + text if note else text), keyboard
 
@@ -762,12 +765,12 @@ class TelegramController:
                 return self._main()
             self.live.resume()
             text, keyboard = self._live_screen("")
-            prefix = "✅ Реальная торговля включена." if not self.live.paused else "⚠️ Не включено — см. причину ниже."
+            prefix = "✅ Реальные деньги включены, бот торгует." if not self.live.paused else "⚠️ Не включилось — причина ниже."
             return prefix + "\n\n" + text, keyboard
         if kind == "capital":
             applied = engine.adjust_capital(action["value"])
             text, keyboard = v.portfolio(engine.statistics(), engine.capital_view())
-            return f"✅ Капитал изменён на {v.usd(applied, sign=True)}.\n\n" + text, keyboard
+            return f"✅ Учебные деньги: {v.usd(applied, sign=True)}.\n\n" + text, keyboard
         return self._main()
 
 
