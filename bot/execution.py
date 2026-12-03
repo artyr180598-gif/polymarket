@@ -193,16 +193,29 @@ class PaperBroker:
         self.released[order_id] = order
         return True
 
-    def _check_released(self, token_id: str, price: Decimal, ts: float) -> None:
-        """A print the early release assumed could not happen."""
+    def _check_released(self, token_id: str, price: Decimal, size: Decimal, taker_side: str, ts: float) -> None:
+        """A print that would have filled an order the early release freed.
+
+        Judged by the account's own fill rule (``apply_trade_print``, with this
+        account's trade-through setting and the order's queue), so a print
+        that could not have filled it — a sale below our bid on the cautious
+        account, or one the queue ahead of us absorbs — is not a miss.
+        """
         lat = max(0.0, float(self.latency_s))
         for order_id, order in list(self.released.items()):
             if order.cancel_ts is not None and ts > order.cancel_ts + lat + self.RELEASE_WATCH_S:
                 self.released.pop(order_id, None)
                 continue
-            if (order.token_id == token_id and D(price) <= order.price
-                    and ts >= math.ceil(order.placed_at + lat)
-                    and (order.cancel_ts is None or ts <= math.floor(order.cancel_ts + lat))):
+            if (order.token_id != token_id or ts < math.ceil(order.placed_at + lat)
+                    or (order.cancel_ts is not None and ts > math.floor(order.cancel_ts + lat))):
+                continue
+            queue, got = apply_trade_print(
+                queue_ahead=order.queue_ahead, remaining=order.remaining, our_price=order.price,
+                trade_price=price, trade_size=size, taker_side=taker_side,
+                trade_through=self.trade_through,
+            )
+            order.queue_ahead = queue
+            if got > 0:
                 self.release_misses += 1
                 self.released.pop(order_id, None)
 
@@ -231,7 +244,7 @@ class PaperBroker:
             return fills
         ts = float(trade_ts)
         if self.released:
-            self._check_released(token_id, price, ts)
+            self._check_released(token_id, price, size, taker_side, ts)
         left = D(size)
         lat = max(0.0, float(self.latency_s))
         candidates = [

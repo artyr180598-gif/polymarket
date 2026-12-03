@@ -107,3 +107,45 @@ def test_a_print_after_an_early_release_is_counted_as_a_miss():
     broker.on_trade("up", D("0.40"), D("10"), "BUY", trade_ts=order.cancel_ts - 2)
     assert broker.release_misses == 1 and oid not in broker.released
     assert broker.portfolio.cash == D("100"), "nothing booked, cash stays free"
+
+
+def test_a_print_that_could_not_fill_the_cautious_account_is_not_a_miss():
+    """Production 03.12: the cautious account reported 1 miss of 466 for a
+    print the account's own fill rule would never have booked."""
+    from decimal import Decimal as D
+    from bot.accounting import Portfolio
+    from bot.execution import PaperBroker
+
+    broker = PaperBroker(Portfolio(initial_cash=D("100"), cash=D("100")), latency_s=0.3, trade_through=False)
+    oid = broker.place(outcome="Up", token_id="up", price=D("0.40"), shares=D("5"),
+                       best_ask=D("0.41"), bid_size_at_price=D("20"))
+    broker.orders[oid].placed_at -= 10
+    broker.cancel(oid)
+    assert broker.release_ghost(oid)
+    order = broker.released[oid]
+    order.cancel_ts = float(int(order.cancel_ts))
+    t = order.cancel_ts - 2
+    broker.on_trade("up", D("0.38"), D("50"), "BUY", trade_ts=t)   # below us: strict rule never fills
+    broker.on_trade("up", D("0.40"), D("50"), "SELL", trade_ts=t)  # someone bought from the ask
+    broker.on_trade("up", D("0.40"), D("15"), "BUY", trade_ts=t)   # eaten by the 20 shares ahead of us
+    assert broker.release_misses == 0 and oid in broker.released
+    broker.on_trade("up", D("0.40"), D("10"), "BUY", trade_ts=t)   # reaches us: this one is a miss
+    assert broker.release_misses == 1 and oid not in broker.released
+    assert broker.portfolio.cash == D("100")
+
+
+def test_the_main_account_counts_a_sale_below_its_bid_as_a_miss():
+    from decimal import Decimal as D
+    from bot.accounting import Portfolio
+    from bot.execution import PaperBroker
+
+    broker = PaperBroker(Portfolio(initial_cash=D("100"), cash=D("100")), latency_s=0.3, trade_through=True)
+    oid = broker.place(outcome="Up", token_id="up", price=D("0.40"), shares=D("5"),
+                       best_ask=D("0.41"), bid_size_at_price=D("20"))
+    broker.orders[oid].placed_at -= 10
+    broker.cancel(oid)
+    assert broker.release_ghost(oid)
+    order = broker.released[oid]
+    order.cancel_ts = float(int(order.cancel_ts))
+    broker.on_trade("up", D("0.38"), D("5"), "BUY", trade_ts=order.cancel_ts - 2)
+    assert broker.release_misses == 1
