@@ -376,7 +376,10 @@ class TelegramController:
         engine = self.engine
         if head == "m":
             return self._main()
-        if head == "pf":
+        if head == "pf" or (head == "st" and self._maker_mode):
+            if self._maker_mode:
+                twin = self.maker.statistics() if self.maker is not None and engine is not self.live else None
+                return v.maker_portfolio(engine.statistics(), engine.capital_view(), twin)
             return v.portfolio(engine.statistics(), engine.capital_view())
         if head == "bot":
             if self._maker_mode:

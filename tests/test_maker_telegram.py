@@ -37,7 +37,9 @@ def test_every_maker_button_routes_to_a_working_screen(tmp_path):
             assert text and "Не удалось выполнить" not in text, data
             assert len(text) <= 4000
             queue += [c for c in _callbacks(keyboard) if not c.startswith(skip)]
-        for required in ("pf", "bot", "pos:0", "h:all:d:0", "st", "strat", "set", "hl", "help",
+        # "st" (old Results button) still answers, with the same Итоги screen.
+        assert "Итоги" in asyncio.run(tg.handle("st", callback=True))[0]
+        for required in ("pf", "bot", "pos:0", "h:all:d:0", "strat", "set", "hl", "help",
                          "hp:how", "hp:risk", "h:fill:d:0", "h:merge:d:0", "h:result:d:0"):
             assert required in seen
         assert not any(c.startswith(("w", "sm")) and c not in ("set",) for c in seen if c != "w"), seen

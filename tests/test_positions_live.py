@@ -84,3 +84,50 @@ def test_open_bets_screen_refreshes_itself_until_another_button(tmp_path):
         assert ctl._auto is None, "stops by itself after 10 minutes"
     finally:
         engine.ledger.close()
+
+
+def _filled_engine(tmp_path, **kw):
+    from bot.engine import Window
+    from bot.execution import Fill
+
+    engine = TradingEngine(BotConfig(db_path=str(tmp_path / "m.db"), strategy="maker_ladder", **kw))
+    window = Window(slug=SLUG, asset="BTC", timeframe="5m", condition_id="c",
+                    tokens={"Up": "tu", "Down": "td"}, start_ts=time.time() - 60, end_ts=time.time() + 240,
+                    tick=D("0.01"), min_shares=D("5"), fee_rate=D("0"), fee_exponent=D("1"))
+    engine.windows[SLUG] = window
+    sent = []
+    engine.set_notifier(sent.append)
+    for outcome, shares, price in (("Up", "1.6", "0.52"), ("Up", "3.4", "0.52"), ("Up", "5", "0.51"),
+                                   ("Down", "5", "0.44")):
+        oid = engine.paper.place(outcome=outcome, token_id="t" + outcome[0].lower(), price=D(price),
+                                 shares=D(shares), best_ask=D("0.99"), bid_size_at_price=D("0"))
+        engine._apply_fill(window, Fill(order_id=oid, outcome=outcome, shares=D(shares), price=D(price),
+                                        fee=D("0"), role="MAKER"))
+    return engine, sent
+
+
+def test_buys_are_reported_once_per_market_in_plain_words(tmp_path):
+    engine, sent = _filled_engine(tmp_path)
+    try:
+        engine._flush_fill_notes()
+        assert sent == [], "waits a few seconds to group the fills"
+        engine._flush_fill_notes(force=True)
+        assert len(sent) == 1
+        text = sent[0]
+        assert text.startswith("🛒 Купил · BTC рынок до ")
+        assert "«Вверх» 5 шт по 52¢ = $2.60" in text, "split fills at one price are one line"
+        assert "«Вверх» 5 шт по 51¢ = $2.55" in text and "«Вниз» 5 шт по 44¢ = $2.20" in text
+        assert text.endswith("В рынке: Вверх 10 · Вниз 5 (пар 5)")
+        engine._flush_fill_notes(force=True)
+        assert len(sent) == 1, "nothing twice"
+    finally:
+        engine.ledger.close()
+
+
+def test_buy_messages_can_be_switched_off(tmp_path):
+    engine, sent = _filled_engine(tmp_path, notify_fills=False)
+    try:
+        engine._flush_fill_notes(force=True)
+        assert sent == []
+    finally:
+        engine.ledger.close()

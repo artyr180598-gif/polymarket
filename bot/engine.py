@@ -629,6 +629,7 @@ class TradingEngine:
         # not clear this flag when the UTC day rolls.
         self.paused = self.manual_pause or not cfg.auto_start
         self.halt_reason = ""
+        self._fill_buf: dict[str, dict] = {}
         self._halt_day = ""
         self.errors: list[str] = []
         self._error_times: list[float] = []
@@ -4168,7 +4169,55 @@ class TradingEngine:
                 self._persist(copy=False)
         return
 
+    FILL_NOTE_DELAY_S = 10.0
+
+    def _buy_note_text(self, slug: str, rows: list[tuple[str, Decimal, Decimal]]) -> str:
+        """🛒 What was bought in one market, and what this market holds now."""
+        cents = Decimal("0.01")
+        grouped: dict[tuple[str, Decimal], Decimal] = {}
+        for outcome, shares, price in rows:
+            grouped[(outcome, price)] = grouped.get((outcome, price), _ZERO) + shares
+        try:
+            end = int(slug.rsplit("-", 1)[-1]) + 300
+            name = f"рынок до {time.strftime('%H:%M', time.gmtime(end))} UTC"
+        except ValueError:
+            name = slug
+
+        def num(x: Decimal) -> str:
+            text = f"{x.quantize(cents):f}"
+            return text.rstrip("0").rstrip(".") if "." in text else text
+
+        lines = [f"🛒 Купил · BTC {name}"]
+        spent = _ZERO
+        for (outcome, price), shares in sorted(grouped.items(), key=lambda kv: (kv[0][0] != "Up", -kv[0][1])):
+            cost = shares * price
+            spent += cost
+            word = "Вверх" if outcome == "Up" else "Вниз"
+            lines.append(f"«{word}» {num(shares)} шт по {price * 100:.0f}¢ = ${cost.quantize(cents)}")
+        book = self.portfolio.markets.get(slug)
+        if book is not None:
+            held = {o: (book.outcomes[o].shares if o in book.outcomes else _ZERO) for o in ("Up", "Down")}
+            pairs = min(held["Up"], held["Down"])
+            line = f"В рынке: Вверх {num(held['Up'])} · Вниз {num(held['Down'])}"
+            if pairs > 0:
+                line += f" (пар {num(pairs)})"
+            lines.append(line)
+        return "\n".join(lines)
+
+    def _flush_fill_notes(self, force: bool = False) -> None:
+        now = time.time()
+        for slug, buf in list(self._fill_buf.items()):
+            window = self.windows.get(slug)
+            ended = window is None or window.seconds_to_end <= 0
+            if not (force or ended or now - buf["since"] >= self.FILL_NOTE_DELAY_S):
+                continue
+            self._fill_buf.pop(slug, None)
+            if buf["rows"]:
+                self._note("INFO", self._buy_note_text(slug, buf["rows"]), notify=True)
+
     async def _on_window(self, window: Window) -> None:
+        if self._fill_buf:
+            self._flush_fill_notes()
         if self.cfg.strategy == "copy_wallet":
             await self._copy_window_maintenance(window)
             return
@@ -4484,6 +4533,10 @@ class TradingEngine:
             placed_at=fill.placed_at, queue_ahead=fill.queue_ahead,
             book=fill.book, model_fair=model_fair,
         )
+        if self.cfg.strategy == "maker_ladder" and getattr(self.cfg, "notify_fills", True):
+            # One chat message per market every few seconds, not one per fill.
+            buf = self._fill_buf.setdefault(window.slug, {"since": time.time(), "rows": []})
+            buf["rows"].append((fill.outcome, D(fill.shares), D(fill.price)))
         side = "Вверх" if fill.outcome == "Up" else "Вниз"
         role = "Мейкер" if fill.role == "MAKER" else "Тейкер"
         self._note(
