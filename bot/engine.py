@@ -587,6 +587,8 @@ class TradingEngine:
         self._live_checked_at = 0.0
         self._live_rpc = ""
         self._live_restrictions: dict[str, Any] = {}
+        self._live_unfunded = False
+        self.live_was_on = False
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -1310,6 +1312,8 @@ class TradingEngine:
     def pause(self) -> None:
         self.manual_pause = True
         self.paused = True
+        if self.mode == "live":
+            self._set_live_armed(False)
         self._cancel_all()
         if self.mode == "live" and getattr(self.paper, "client", None) is not None:
             try:
@@ -1338,6 +1342,8 @@ class TradingEngine:
         self.manual_pause = False
         self.paused = False
         self._persist()
+        if self.mode == "live":
+            self._set_live_armed(True)
         self._note("INFO", "Торговля включена", notify=True)
 
     def set_preset(self, key: str) -> bool:
@@ -4487,7 +4493,8 @@ class TradingEngine:
             break
         self._note_once(
             f"tape-error:{condition_id[:10]}", "ERROR",
-            f"Лента сделок рынка не ответила после повтора ({last}) {condition_id[:10]}", 60,
+            f"Лента сделок рынка не ответила после повтора ({last}) {condition_id[:10]} — "
+            "проверка повторится автоматически", 60,
         )
         return None
 
@@ -4586,7 +4593,9 @@ class TradingEngine:
                 stop_older_than=oldest_unseen,
             )
         if taker is None:
-            self._note("ERROR", f"Лента тейкера недоступна, филлы пропущены {window.condition_id[:10]}")
+            # Nothing is marked seen: the same prints are counted on the next poll.
+            self._note("WARNING", f"Лента сделок временно недоступна — исполнения будут засчитаны "
+                                  f"на следующей проверке {window.condition_id[:10]}")
             return []
         self._last_tape_rows = full
         self._warn_if_tape_stale(window, full)
@@ -4696,6 +4705,12 @@ class TradingEngine:
         except Exception as exc:  # noqa: BLE001
             self._note_once(f"live-redeem:{window.slug}", "ERROR", f"REDEEM на бирже не прошёл ({window.slug}): {exc}", 60)
 
+    def _set_live_armed(self, value: bool) -> None:
+        try:
+            self.ledger.set_flag("live_armed", value)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("live armed flag: %s", exc)
+
     async def _live_start(self) -> None:
         """Connect the real account; any problem keeps it stopped."""
         try:
@@ -4733,8 +4748,14 @@ class TradingEngine:
             return
         self._tasks.append(asyncio.create_task(self.paper.run(), name="live-broker"))
         self._tasks.append(asyncio.create_task(self._live_reconcile_loop(), name="live-reconcile"))
+        try:
+            self.live_was_on = self.ledger.get_flag("live_armed")
+        except Exception:  # noqa: BLE001
+            self.live_was_on = False
         self._note("INFO", f"Реальный счёт подключён. Баланс на бирже ${self._live_balance}. "
-                           "Торговля выключена, включение — только вручную.", notify=True)
+                           "Торговля выключена, включение — только вручную."
+                           + (" До перезапуска реальная торговля была ВКЛЮЧЕНА." if self.live_was_on else ""),
+                   notify=True)
 
     async def _live_check_restrictions(self, client: Any) -> None:
         """Read-only: can this account open positions, and where does Polymarket see the server."""
@@ -4765,9 +4786,12 @@ class TradingEngine:
         book = self.portfolio.cash + self.portfolio.reserved
         if initial or self._live_offset is None:
             self._live_offset = balance - book
-            if self._live_offset < D("-0.01"):
-                self._live_error = (f"на бирже ${balance}, а по учёту бота нужно ${book}: "
+            self._live_unfunded = self._live_offset < D("-0.01")
+            if self._live_unfunded:
+                self._live_error = (f"на бирже ${balance}, а по учёту бота нужно ${usdc(book)}: "
                                     "пополните счёт или уменьшите LIVE_CAPITAL_USD")
+            elif self._live_error.startswith("на бирже $"):
+                self._live_error = ""
             return
         drift = (balance - book) - self._live_offset
         tolerance = max(D("0.50"), D(str(self.cfg.bankroll_usd)) * D("0.01"))
@@ -4784,7 +4808,9 @@ class TradingEngine:
         while self.running:
             await asyncio.sleep(30)
             try:
-                await self._live_reconcile()
+                # Only while waiting for a top-up is the baseline re-taken, so a
+                # deposit is noticed without a restart. A drift stop never is.
+                await self._live_reconcile(initial=self._live_unfunded and self.paused)
             except Exception as exc:  # noqa: BLE001
                 self._note_once("live-reconcile", "WARNING", f"Сверка с биржей: {exc}", 120)
 
@@ -4803,6 +4829,8 @@ class TradingEngine:
             "daily_stop": self.cfg.max_daily_loss_usd,
             "rpc": self._live_rpc,
             "restrictions": dict(self._live_restrictions),
+            "unfunded": self._live_unfunded,
+            "was_on": self.live_was_on,
             "broker": status,
         }
 
@@ -5234,7 +5262,9 @@ class TradingEngine:
                         + (f" ({sp['last_error']})" if sp["last_error"] else ""))
             if self.mode == "live":
                 bs = self.paper.status()
-                if self._live_error:
+                if self._live_unfunded:
+                    add("live", "waiting", "реальный счёт ждёт пополнения: " + self._live_error)
+                elif self._live_error:
                     add("live", "error", "реальный счёт: " + self._live_error)
                 elif getattr(self.paper, "client", None) is None:
                     add("live", "warning", "реальный счёт не подключён к бирже")

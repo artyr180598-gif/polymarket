@@ -55,6 +55,7 @@ class TelegramController:
         self._session: aiohttp.ClientSession | None = None
         self._out: asyncio.Queue = asyncio.Queue()
         self._send_task: asyncio.Task | None = None
+        self._restart_task: asyncio.Task | None = None
         # What the next plain text message means: {"kind": ..., "key": ..., "at": ts}
         self._awaiting: dict[str, Any] | None = None
         # Confirmation tokens: token -> {"action": ..., "value": ..., "expires": ts}
@@ -81,17 +82,37 @@ class TelegramController:
         self._running = True
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40), trust_env=True)
         self.engine.set_notifier(self.notify)
+        if self.live is not None:
+            self.live.set_notifier(self.notify_live)
         self._send_task = asyncio.create_task(self._sender(), name="telegram_send")
         self._task = asyncio.create_task(self._poll(), name="telegram")
         text, keyboard = self._main()
         await self.send("Бот запущен.\n\n" + text, keyboard=keyboard)
+        if self.live is not None:
+            self._restart_task = asyncio.create_task(self._live_restart_notice(), name="telegram_live_notice")
+
+    async def _live_restart_notice(self, timeout: float = 180.0) -> None:
+        """After a restart the real account is always stopped. If it was trading
+        before, say so with a one-tap way back (still behind a confirmation)."""
+        live = self.live
+        deadline = time.time() + timeout
+        while self._running and live is not None and time.time() < deadline:
+            view = live.live_view()
+            if view.get("connected") or view.get("error"):
+                break
+            await asyncio.sleep(2)
+        if not self._running or live is None or not getattr(live, "live_was_on", False):
+            return
+        text, keyboard = v.live_restart_notice(live.live_view())
+        await self.send(text, keyboard=keyboard)
 
     async def stop(self) -> None:
         self._running = False
-        for task in (self._task, self._send_task):
+        tasks = (self._task, self._send_task, self._restart_task)
+        for task in tasks:
             if task:
                 task.cancel()
-        for task in (self._task, self._send_task):
+        for task in tasks:
             if not task:
                 continue
             try:
@@ -111,6 +132,9 @@ class TelegramController:
     async def notify(self, text: str) -> None:
         # Engine notes are plain text (no keyboard: that was the 429 spam).
         await self.send(text, keyboard=None, html=False)
+
+    async def notify_live(self, text: str) -> None:
+        await self.send("💵 РЕАЛ · " + (text or ""), keyboard=None, html=False)
 
     async def _post(self, method: str, payload: dict) -> tuple[int, str, dict]:
         assert self._session is not None
@@ -279,6 +303,10 @@ class TelegramController:
         if kind in ("wallet_switch", "wallet_check"):
             return await self._probe(text, offer_switch=kind == "wallet_switch")
         if kind == "setting":
+            if awaiting.get("target") == "live":
+                if self.live is None:
+                    return self._main()
+                return self._as_live(self._confirm_setting, awaiting["key"], text)
             return self._confirm_setting(awaiting["key"], text)
         return self._main()
 
@@ -318,7 +346,7 @@ class TelegramController:
             engine.update_setting("enabled_timeframes", [t for t in TIMEFRAMES if t in frames])
             return self._settings_screen()
         if head == "lv":
-            return self._live_screen(rest)
+            return self._live_route(rest)
         if self._maker_mode and head in ("cmp", "mk") and self.maker is not None:
             if head == "mk" and rest == "pause":
                 self.maker.pause()
@@ -532,7 +560,19 @@ class TelegramController:
         from .engine import validate_setting
 
         label = {**v.SETTING_LABEL, **v.MAKER_SETTING_LABEL}.get(key, (key, ""))[0]
+        is_live = self.live is not None and self.engine is self.live
         try:
+            if is_live:
+                if key not in v.LIVE_SETTING_KEYS:
+                    raise ValueError("эту настройку реального счёта менять нельзя")
+                value = validate_setting(key, text)
+                capital = float(self.live.cfg.bankroll_usd)
+                if float(value) > capital:
+                    raise ValueError(f"не больше капитала бота ${capital:g} (LIVE_CAPITAL_USD)")
+                if key in ("order_clip_usd", "max_window_risk_usd", "max_total_exposure_usd") and float(value) <= 0:
+                    raise ValueError("значение должно быть больше 0")
+                token = self._remember({"action": "setting", "key": key, "value": value, "target": "live"})
+                return v.confirm(f"💵 Реальный счёт: установить «{label}» = ${value:g}?", token, back="lv:set")
             if key == "capital":
                 amount = Decimal(text.replace(" ", "").replace(",", ".").replace("$", "").replace("−", "-"))
                 if amount == 0 or not amount.is_finite():
@@ -552,8 +592,10 @@ class TelegramController:
                 return v.confirm(f"Установить «{label}» = {pct:g}%?", token)
             value = validate_setting(key, text)
         except (ValueError, InvalidOperation) as exc:
-            self._awaiting = {"kind": "setting", "key": key, "at": time.time()}
-            return f"❌ {v.esc(exc)}\nПопробуйте ещё раз или нажмите «Отмена».", v.kb([v.btn("Отмена", "set")])
+            self._awaiting = {"kind": "setting", "key": key, "at": time.time(),
+                              **({"target": "live"} if is_live else {})}
+            return (f"❌ {v.esc(exc)}\nПопробуйте ещё раз или нажмите «Отмена».",
+                    v.kb([v.btn("Отмена", "lv:set" if is_live else "set")]))
         token = self._remember({"action": "setting", "key": key, "value": value})
         if key.endswith("_pct"):
             shown = f"{value:g}%"
@@ -562,6 +604,76 @@ class TelegramController:
         else:
             shown = f"{value:g}"
         return v.confirm(f"Установить «{label}» = {shown}?", token)
+
+    # ---- real account ----------------------------------------------------------
+
+    LIVE_PREFIXED = ("pos", "pd", "h", "si", "set", "hl")
+
+    def _as_live(self, fn, *args) -> tuple[str, dict]:
+        """Run a normal screen against the real account and keep its buttons there.
+
+        Handlers are synchronous, so swapping ``self.engine`` cannot interleave
+        with another update.
+        """
+        saved = self.engine
+        self.engine = self.live
+        try:
+            text, keyboard = fn(*args)
+        finally:
+            self.engine = saved
+        return "💵 <b>РЕАЛЬНЫЙ СЧЁТ</b>\n" + text, self._live_keyboard(keyboard)
+
+    def _live_keyboard(self, keyboard: dict) -> dict:
+        rows = []
+        for row in (keyboard or {}).get("inline_keyboard", []):
+            new_row = []
+            for button in row:
+                data = str(button.get("callback_data", ""))
+                if data.split(":", 1)[0] in self.LIVE_PREFIXED:
+                    button = {**button, "callback_data": "lv:" + data}
+                new_row.append(button)
+            rows.append(new_row)
+        if not any(b.get("callback_data") == "lv" for r in rows for b in r):
+            rows.insert(max(0, len(rows) - 1), [v.btn("⬅️ Реальный счёт", "lv")])
+        return {"inline_keyboard": rows}
+
+    def _live_settings_screen(self) -> tuple[str, dict]:
+        live = self.live
+        return v.live_settings({**live.settings(), "bankroll_usd": live.cfg.bankroll_usd})
+
+    def _live_route(self, rest: str) -> tuple[str, dict]:
+        live = self.live
+        if live is None:
+            return v.live_not_configured()
+        head, _, arg = rest.partition(":")
+        if head == "pos":
+            return self._as_live(lambda: v.positions(live.positions_view(), _int(arg)))
+        if head == "pd":
+            rows = live.positions_view()
+            index = _int(arg)
+            return self._as_live(lambda: v.position_detail(rows[index] if 0 <= index < len(rows) else None, index))
+        if head == "h":
+            kind, period, page = (arg.split(":") + ["all", "d", "0"])[:3]
+            return self._as_live(self._history, kind, period, _int(page))
+        if head == "hl":
+            return self._as_live(lambda: v.health(live.health(), live.verify_accounting(), {}))
+        if head == "set":
+            return self._live_settings_screen()
+        if head == "si":
+            if arg not in v.LIVE_SETTING_KEYS:
+                return self._live_settings_screen()
+            self._awaiting = {"kind": "setting", "key": arg, "target": "live", "at": time.time()}
+            text, _ = self._as_live(v.setting_prompt, arg, self._live_current_text(arg))
+            return text, v.kb([v.btn("Отмена", "lv:set")])
+        return self._live_screen(rest)
+
+    def _live_current_text(self, key: str) -> str:
+        saved = self.engine
+        self.engine = self.live
+        try:
+            return self._current_text(key)
+        finally:
+            self.engine = saved
 
     def _live_screen(self, rest: str) -> tuple[str, dict]:
         live = self.live
@@ -610,6 +722,12 @@ class TelegramController:
                 note += "\nОткрытые позиции сохранили прежний размер; их продажа может не совпасть с кошельком 1:1."
             return note + "\n\n" + text, keyboard
         if kind == "setting":
+            if action.get("target") == "live":
+                if self.live is None:
+                    return self._main()
+                self.live.update_setting(action["key"], action["value"])
+                text, keyboard = self._live_settings_screen()
+                return "✅ Сохранено для реального счёта.\n\n" + text, keyboard
             engine.update_setting(action["key"], action["value"])
             text, keyboard = self._settings_screen()
             return "✅ Сохранено.\n\n" + text, keyboard

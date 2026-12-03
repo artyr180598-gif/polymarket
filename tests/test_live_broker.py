@@ -568,3 +568,168 @@ def test_unrestricted_account_reports_no_restrictions(tmp_path):
         assert engine._live_error == "" and engine.live_view()["restrictions"]["closed_only"] is False
     finally:
         _stop(engine)
+
+
+# ---- full Telegram control of the real account (owner request 03.12) ----------
+
+def _buttons(kb):
+    return [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
+
+
+def _confirm_token(kb):
+    return next(d for d in _buttons(kb) if d.startswith("ok:"))
+
+
+def test_main_menu_switches_real_on_and_back_to_paper_with_one_tap(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    engine, ex = _engine(tmp_path)
+    paper = TradingEngine(BotConfig(db_path=str(tmp_path / "paper.db"), strategy="maker_ladder"))
+
+    async def go():
+        await engine._live_start()
+        ctl = TelegramController(paper, live=engine)
+        menu, kb = await ctl.handle("m", callback=True)
+        assert "lv:on" in _buttons(kb) and "PAPER" in menu
+        text, kb = await ctl.handle("lv:on", callback=True)
+        assert engine.paused
+        text, _ = await ctl.handle(_confirm_token(kb), callback=True)
+        assert not engine.paused, "real trading starts right after ✅"
+        menu, kb = await ctl.handle("m", callback=True)
+        assert "РЕАЛЬНЫЕ ДЕНЬГИ" in menu and "lv:off" in _buttons(kb) and "lv:on" not in _buttons(kb)
+        text, kb = await ctl.handle("lv:off", callback=True)
+        assert engine.paused
+        menu, kb = await ctl.handle("m", callback=True)
+        assert "lv:on" in _buttons(kb) and "РЕАЛЬНЫЕ ДЕНЬГИ" not in menu
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
+        paper.ledger.close()
+        _stop(engine)
+
+
+def test_real_account_screens_stay_on_the_real_account(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    engine, ex = _engine(tmp_path)
+    paper = TradingEngine(BotConfig(db_path=str(tmp_path / "paper.db"), strategy="maker_ladder"))
+
+    async def go():
+        await engine._live_start()
+        ctl = TelegramController(paper, live=engine)
+        for route in ("lv:pos:0", "lv:h:all:d:0", "lv:hl", "lv:set"):
+            text, kb = await ctl.handle(route, callback=True)
+            data = _buttons(kb)
+            assert "lv" in data, route
+            assert not any(d.split(":")[0] in ("pos", "pd", "h", "si", "set", "hl") for d in data), (route, data)
+        assert ctl.engine is paper
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
+        paper.ledger.close()
+        _stop(engine)
+
+
+def test_real_limits_change_only_the_real_account_after_confirmation(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    engine, ex = _engine(tmp_path)
+    paper = TradingEngine(BotConfig(db_path=str(tmp_path / "paper.db"), strategy="maker_ladder"))
+    paper_cap = paper.cfg.max_window_risk_usd
+
+    async def go():
+        await engine._live_start()
+        ctl = TelegramController(paper, live=engine)
+        await ctl.handle("lv:si:max_window_risk_usd", callback=True)
+        text, _ = await ctl.handle("500")  # above LIVE_CAPITAL_USD=100
+        assert "не больше капитала" in text and engine.cfg.max_window_risk_usd == 20
+        text, kb = await ctl.handle("15")
+        assert engine.cfg.max_window_risk_usd == 20, "nothing changes before ✅"
+        text, _ = await ctl.handle(_confirm_token(kb), callback=True)
+        assert "реального счёта" in text
+        assert engine.cfg.max_window_risk_usd == 15 and paper.cfg.max_window_risk_usd == paper_cap
+        text, _ = await ctl.handle("lv:si:capital", callback=True)
+        assert "Лимиты реального счёта" in text, "capital is never edited from Telegram"
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
+        paper.ledger.close()
+        _stop(engine)
+
+
+def test_restart_remembers_real_was_on_but_starts_stopped(tmp_path):
+    from bot.telegram_ctl import TelegramController
+    from bot import tg_views as v
+
+    engine, ex = _engine(tmp_path)
+
+    async def first():
+        await engine._live_start()
+        assert engine.live_was_on is False
+        engine.resume()
+        await asyncio.sleep(0)
+    asyncio.run(first())
+    db = engine.cfg.db_path
+    _stop(engine)
+
+    again, ex2 = _engine(tmp_path)
+    assert again.cfg.db_path == db
+
+    async def second():
+        await again._live_start()
+        assert again.paused, "a restart never resumes real trading"
+        assert again.live_was_on and again.live_view()["was_on"]
+        text, kb = v.live_restart_notice(again.live_view())
+        assert "была ВКЛЮЧЕНА" in text and "lv:on" in _buttons(kb)
+        again.pause()
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(second())
+        assert again.ledger.get_flag("live_armed") is False
+    finally:
+        _stop(again)
+
+
+def test_unfunded_account_waits_instead_of_erroring_and_notices_a_top_up(tmp_path):
+    engine, ex = _engine(tmp_path, balance="0")
+
+    async def go():
+        await engine._live_start()
+        view = engine.live_view()
+        assert view["unfunded"] and engine.paused
+        live = next(c for c in engine.health()["components"] if c["name"] == "live")
+        assert live["status"] == "waiting"
+        ex.balance = 100 * 10**6  # owner deposits
+        await engine._live_reconcile(initial=engine._live_unfunded and engine.paused)
+        assert not engine.live_view()["unfunded"] and engine._live_error == ""
+        engine.resume()
+        assert not engine.paused
+        engine.pause()
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
+        _stop(engine)
+
+
+def test_live_notes_are_marked_as_real(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    paper = TradingEngine(BotConfig(db_path=str(tmp_path / "paper.db"), strategy="maker_ladder"))
+    ctl = TelegramController(paper)
+    ctl.enabled = True
+    try:
+        asyncio.run(ctl.notify_live("Торговля включена"))
+        text = ctl._out.get_nowait()[0]
+        assert text.startswith("💵 РЕАЛ · ")
+    finally:
+        paper.ledger.close()
+
+
+def test_transient_exchange_disconnect_is_reported_plainly():
+    broker = _broker()[0]
+    broker._error("poll: ConnectionTerminated: error_code:0, last_stream_id:39999")
+    assert "кратковременный обрыв" in broker.errors[-1]

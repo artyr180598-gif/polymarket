@@ -438,7 +438,14 @@ class LiveBroker:
     def stop(self) -> None:
         self._running = False
 
+    TRANSIENT = ("ConnectionTerminated", "RemoteProtocolError", "TransportError", "ReadTimeout",
+                 "ConnectTimeout", "ConnectError", "ServerDisconnected")
+
     def _error(self, text: str) -> None:
+        if any(word in text for word in self.TRANSIENT):
+            # HTTP/2 connections are recycled by the exchange (GOAWAY); the next
+            # call reconnects. Keep the record short and say it is harmless.
+            text = text.split(":", 1)[0] + ": кратковременный обрыв связи с биржей, переподключение автоматически"
         log.warning("live broker: %s", text)
         self.errors.append(f"{time.strftime('%H:%M:%S', time.gmtime())} {text}"[:300])
         del self.errors[:-50]

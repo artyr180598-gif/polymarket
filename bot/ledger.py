@@ -778,6 +778,18 @@ class Ledger:
                 (json.dumps(settings, ensure_ascii=False),),
             )
 
+    def get_flag(self, key: str) -> bool:
+        with self._lock:
+            row = self.conn.execute("SELECT v FROM kv WHERE k = ?", (f"flag:{key}",)).fetchone()
+        return bool(row) and row["v"] == "1"
+
+    def set_flag(self, key: str, value: bool) -> None:
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO kv(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (f"flag:{key}", "1" if value else "0"),
+            )
+
     def max_drawdown(self, mode: str) -> dict[str, Any]:
         """Largest peak-to-trough fall of recorded equity points."""
         with self._lock:

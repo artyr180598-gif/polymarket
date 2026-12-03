@@ -732,6 +732,8 @@ def twin_compare(main_stats: dict, main_health: dict, twin_stats: dict, twin_hea
 
 
 def live_state_text(view: dict) -> str:
+    if view.get("unfunded"):
+        return "⏳ ждёт пополнения — " + esc(view.get("error") or "")
     if view.get("error"):
         return "🔴 остановлен — " + esc(view["error"])
     if not view.get("connected"):
@@ -760,6 +762,7 @@ def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
         f"стоп за день {usd(view.get('daily_stop'))}",
         f"Заявок на бирже: {broker.get('orders', 0)} · поставлено {broker.get('placed', 0)} · "
         f"отклонено {broker.get('rejected', 0)}",
+        "Бумажные счета работают всегда, независимо от реального.",
     ]
     restrictions = view.get("restrictions") or {}
     if restrictions:
@@ -771,11 +774,48 @@ def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
     lines += ["", "Если бот завис или пропала связь, биржа сама снимет все его заявки через ~10 секунд."]
     rows = []
     if view.get("trading"):
-        rows.append([btn("⏸ Выключить", "lv:off")])
+        rows.append([btn("⏸ Выключить реал (остаётся PAPER)", "lv:off")])
     elif view.get("connected") and not view.get("error"):
         rows.append([btn("▶️ Включить торговлю", "lv:on")])
+    rows.append([btn("📈 Позиции", "lv:pos:0"), btn("📜 История", "lv:h:all:d:0")])
+    rows.append([btn("⚙️ Лимиты", "lv:set"), btn("🧾 Здоровье", "lv:hl")])
     rows.append([btn("🛑 Снять все заявки", "lv:kill"), btn("🔄 Обновить", "lv")])
     return "\n".join(lines), kb(*rows, BACK)
+
+
+LIVE_SETTING_KEYS = ("order_clip_usd", "max_window_risk_usd", "max_total_exposure_usd", "max_daily_loss_usd")
+
+
+def live_settings(cfg: dict) -> tuple[str, dict]:
+    stop = cfg["max_daily_loss_usd"]
+    lines = [
+        "⚙️ <b>Лимиты реального счёта</b> (настоящие деньги)",
+        "",
+        f"Капитал бота: ${cfg['bankroll_usd']:g} (меняется только переменной LIVE_CAPITAL_USD в Railway)",
+        f"Размер заявки: ${cfg['order_clip_usd']:g}",
+        f"Лимит на рынок: ${cfg['max_window_risk_usd']:g}",
+        f"Лимит всех позиций: ${cfg['max_total_exposure_usd']:g}",
+        f"Стоп дневного убытка: {('$' + format(stop, 'g')) if stop else 'выкл'}",
+        "",
+        "Каждое изменение требует подтверждения и действует сразу для новых заявок.",
+    ]
+    return "\n".join(lines), kb(
+        [btn("💵 Заявка", "lv:si:order_clip_usd"), btn("🏷 На рынок", "lv:si:max_window_risk_usd")],
+        [btn("📊 Все позиции", "lv:si:max_total_exposure_usd"), btn("🛑 Дневной стоп", "lv:si:max_daily_loss_usd")],
+        [btn("⬅️ Реальный счёт", "lv")],
+        BACK,
+    )
+
+
+def live_restart_notice(view: dict) -> tuple[str, dict]:
+    text = ("💵 <b>Бот перезапустился.</b>\n\nДо перезапуска реальная торговля была ВКЛЮЧЕНА. "
+            "Для безопасности после перезапуска она всегда выключена — бумажные счета уже работают.\n\n"
+            "Состояние реального счёта: " + live_state_text(view))
+    rows = []
+    if view.get("connected") and not view.get("error"):
+        rows.append([btn("▶️ Включить реал снова", "lv:on")])
+    rows.append([btn("💵 Реальный счёт", "lv")])
+    return text, kb(*rows, BACK)
 
 
 def help_menu() -> tuple[str, dict]:
@@ -794,10 +834,12 @@ def help_topic(key: str) -> tuple[str, dict]:
 def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
                     live: dict | None = None) -> tuple[str, dict]:
     status = STATUS.get(health.get("status", ""), "❔ Неизвестно")
+    live_on = bool(live and live.get("trading"))
     lines = [
-        "🤖 <b>PolyBot — мейкер-стратегия (PAPER)</b>",
+        "🤖 <b>PolyBot — мейкер-стратегия</b>",
         "Торгует как прибыльные кошельки: заранее ставит заявки, сливает пары дешевле $1.",
-        "Виртуальные деньги, реальных ордеров нет.",
+        ("🟢 <b>РЕАЛЬНЫЕ ДЕНЬГИ: реальный счёт торгует.</b> Бумажные счета тоже работают."
+         if live_on else "Режим: PAPER — виртуальные деньги, реальных ордеров нет."),
         "",
         f"Статус: {status}",
         f"Капитал: <b>{usd(stats.get('equity'))}</b>" + ("" if stats.get("valuation_complete") else " ≈"),
@@ -808,10 +850,16 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
                      f"({pct(twin.get('return_pct'))})")
     if not stats.get("accounting_ok", True):
         lines.append("🔴 Найдено расхождение в учёте — откройте «Здоровье системы».")
+    live_rows: list[list[dict]] = []
     if live is not None:
         lines.append("💵 Реальный счёт: " + live_state_text(live))
+        if live_on:
+            live_rows.append([btn("⏸ Выключить реал → только PAPER", "lv:off")])
+        elif live.get("connected") and not live.get("error"):
+            live_rows.append([btn("▶️ Включить реальную торговлю", "lv:on")])
+        live_rows.append([btn("💵 Реальный счёт", "lv")])
     keyboard = kb(
-        *([[btn("💵 Реальный счёт", "lv")]] if live is not None else []),
+        *live_rows,
         *([[btn("⚖️ Оптимистично / осторожно", "cmp")]] if twin is not None else []),
         [btn("📊 Мой портфель", "pf"), btn("🤖 Работа бота", "bot")],
         [btn("📈 Открытые позиции", "pos:0"), btn("📜 История", "h:all:d:0")],
@@ -990,7 +1038,8 @@ MAKER_HELP = {
         "Бывают минусовые дни: если куплена одна сторона и она проиграла.",
         "Исполнение заявок — модель по публичной ленте; реальное место в очереди неизвестно.",
         "Стоп дневного убытка останавливает новые заявки до следующего дня (UTC).",
-        "Реальный режим (LIVE) включить нельзя.",
+        "Реальный счёт включается только вами: «▶️ Включить реальную торговлю» + подтверждение. "
+        "После перезапуска он всегда выключен.",
     ]),
 }
 
