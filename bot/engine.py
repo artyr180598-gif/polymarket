@@ -5131,6 +5131,11 @@ class TradingEngine:
                     pnl=book.realized, payout=str(usdc(redeemed_payout)), overwrite=True,
                 )
                 window.reported = True
+                if self.cfg.strategy == "maker_ladder":
+                    # Every pair was exchanged for $1 before the result: the
+                    # market is still a result the owner should see.
+                    self._note("INFO", self._window_closed_text(winner, book.realized), notify=True)
+                    self._persist()
             return
         gas = self._gas()
         winning = book.outcomes.get(winner)
@@ -5169,9 +5174,11 @@ class TradingEngine:
         won = total.quantize(cents)
         mark = "✅" if won > 0 else ("🔻" if won < 0 else "➖")
         result = f"+${won}" if won > 0 else (f"−${-won}" if won < 0 else "$0")
-        start = self.portfolio.initial_cash
-        balance = (start + self.portfolio.realized).quantize(cents)
-        return f"{mark} Рынок закрыт · победил «{word}» · {result} · на счёте ${balance}"
+        # The same number as «На счёте» on the main screen: open bets of other
+        # markets count at their current price (≈ while any are open).
+        balance = self.portfolio.equity(self.marks).quantize(cents)
+        approx = "≈" if any(not book.closed for book in self.portfolio.markets.values()) else ""
+        return f"{mark} Рынок закрыт · победил «{word}» · {result} · на счёте {approx}${balance}"
 
     def _report_if_closed(self, window: Window) -> None:
         book = self.portfolio.markets.get(window.slug)
@@ -5525,6 +5532,13 @@ class TradingEngine:
                         f"на бирже ${usdc(self._live_balance or _ZERO):.2f}, заявок {bs['orders']}, "
                         f"биржа отклонила {bs['rejected']}" + ("" if not self.paused else " · торговля выключена"))
             run_min = max(1.0, (now - self._started_at) / 60.0)
+            misses = int(getattr(self.paper, "release_misses", 0) or 0)
+            fast = int(getattr(self, "ghosts_released_fast", 0) or 0)
+            if fast or misses:
+                add("ghost_release", "warning" if misses else "ok",
+                    f"отменённые заявки освобождены сразу: {fast}"
+                    + (f"; лента потом показала сделку по {misses} из них — учебный счёт мог не учесть покупку"
+                       if misses else "; ни одной пропущенной сделки"))
             add("requests", "ok",
                 f"поставлено {self.paper.placed_count}, отменено {self.paper.cancel_count} "
                 f"(в среднем {(self.paper.placed_count + self.paper.cancel_count) / run_min:.0f} в минуту)")

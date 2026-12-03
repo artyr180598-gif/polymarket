@@ -85,3 +85,25 @@ def test_engine_frees_only_provably_dead_ghosts(tmp_path):
         assert engine.verify_accounting(full=True)["ok"]
     finally:
         engine.ledger.close()
+
+
+def test_a_print_after_an_early_release_is_counted_as_a_miss():
+    from decimal import Decimal as D
+    from bot.accounting import Portfolio
+    from bot.execution import PaperBroker
+
+    broker = PaperBroker(Portfolio(initial_cash=D("100"), cash=D("100")), latency_s=0.3)
+    oid = broker.place(outcome="Up", token_id="up", price=D("0.40"), shares=D("5"),
+                       best_ask=D("0.41"), bid_size_at_price=D("0"))
+    broker.orders[oid].placed_at -= 10      # it rested for 10 s
+    broker.cancel(oid)
+    assert broker.release_ghost(oid)
+    order = broker.released[oid]
+    order.cancel_ts = float(int(order.cancel_ts))
+    # A print above our price could not have filled us: not a miss.
+    broker.on_trade("up", D("0.45"), D("10"), "BUY", trade_ts=order.cancel_ts - 2)
+    assert broker.release_misses == 0
+    # One at our price, while the order was live: the stream missed it.
+    broker.on_trade("up", D("0.40"), D("10"), "BUY", trade_ts=order.cancel_ts - 2)
+    assert broker.release_misses == 1 and oid not in broker.released
+    assert broker.portfolio.cash == D("100"), "nothing booked, cash stays free"

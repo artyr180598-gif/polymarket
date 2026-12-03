@@ -125,3 +125,31 @@ def test_official_result_is_polled_at_most_every_ten_seconds(tmp_path):
         assert calls == [SLUG, SLUG]
     finally:
         engine.ledger.close()
+
+
+def test_fully_paired_market_still_reports_its_result(tmp_path):
+    """Audit 03.12: a market where every pair was exchanged for $1 closed silently."""
+    engine = TradingEngine(BotConfig(db_path=str(tmp_path / "m.db"), strategy="maker_ladder", bankroll_usd=150))
+    sent = []
+    engine.set_notifier(sent.append)
+    window = _window()
+    engine.windows[SLUG] = window
+    try:
+        for outcome, price in (("Up", "0.60"), ("Down", "0.33")):
+            oid = engine.paper.place(outcome=outcome, token_id=f"tok-{outcome.lower()}", price=Decimal(price),
+                                     shares=Decimal("10"), best_ask=Decimal("0.99"), bid_size_at_price=Decimal("0"))
+            engine._apply_fill(window, Fill(order_id=oid, outcome=outcome, shares=Decimal("10"),
+                                            price=Decimal(price), fee=Decimal("0"), role="MAKER"))
+        assert asyncio.run(engine._merge(window)) == Decimal("0.70")
+
+        async def official(_w):
+            return "Down"
+
+        engine._official_winner = official  # type: ignore[method-assign]
+        engine._session = object()
+        asyncio.run(engine._resolve(window))
+        assert window.resolved
+        assert sent == ["✅ Рынок закрыт · победил «Вниз» · +$0.70 · на счёте $150.70"]
+        assert engine.verify_accounting(full=True)["ok"]
+    finally:
+        engine.ledger.close()

@@ -113,14 +113,21 @@ def test_window_closed_message_is_plain(tmp_path):
     engine = TradingEngine(_cfg(tmp_path, bankroll_usd=150))
     try:
         engine.portfolio.realized = D("15.31")
+        engine.portfolio.cash = D("165.31")
         win = engine._window_closed_text("Up", D("7.469643"))
         assert win == "✅ Рынок закрыт · победил «Вверх» · +$7.47 · на счёте $165.31"
         loss = engine._window_closed_text("Down", D("-4.481707"))
         assert loss.startswith("🔻 Рынок закрыт · победил «Вниз» · −$4.48")
         assert engine._window_closed_text("Up", D("0")).startswith("➖ Рынок закрыт")
         engine.portfolio.realized = D("-3")
+        engine.portfolio.cash = D("147")
         assert engine._window_closed_text("Up", D("1")).endswith("на счёте $147.00")
         assert "\n" not in win, "one short line, as before"
+        # Open bets elsewhere: the same (approximate) total as the main screen.
+        engine.portfolio.buy_fill(slug="btc-updown-5m-9", condition_id="c", asset="BTC", timeframe="5m",
+                                  outcome="Up", shares=D("10"), price=D("0.40"), fee=D("0"))
+        engine._set_mark("btc-updown-5m-9", "Up", D("0.50"))
+        assert engine._window_closed_text("Up", D("1")).endswith("на счёте ≈$148.00")
     finally:
         engine.ledger.close()
 
@@ -144,3 +151,31 @@ def test_small_budget_still_closes_the_pair():
     # The account cap still binds the hedge.
     assert plan_quotes(sides, window_spent=D("7.80"), side_spent={"Up": D("7.80")},
                        total_exposure=D("38"), **common) == []
+
+
+def _plan(held, avg, sides, fair, spent, free=D("100"), total=D("20")):
+    return plan_quotes(sides, tick=D("0.01"), min_shares=D("5"), share_step=D("0.01"), clip_usd=D("3"),
+                       window_spent=spent, window_cap=D("10"), side_spent={o: held[o] * avg[o] for o in held},
+                       free_cash=free, total_exposure=total, exposure_cap=D("38.4"), held_avg=avg,
+                       held_shares=held, hedge_cap=D("1.0"), fair_up=fair, min_edge=D("0.03"),
+                       hedge_over_fair=D("0"), fair_move=D("0"), rung_shares=D("5"))
+
+
+def test_pair_check_uses_what_is_really_bought():
+    """Audit 03.12: holding 5 Up @ 89c, the plan bid Up @ 32c and Down @ 30c
+    together and judged the pair by the Up average *if* the 32c bid filled.
+    If only Down fills, the pair costs 89 + 30 = $1.19."""
+    sides = [SideBook("Up", D("0.37"), D("0.38"), D("1")), SideBook("Down", D("0.30"), D("0.31"), D("1"))]
+    quotes = _plan({"Up": D("5")}, {"Up": D("0.89")}, sides, D("0.3574"), D("7.45"))
+    assert not [q for q in quotes if q.outcome == "Down" and q.price + D("0.89") > 1]
+
+
+def test_only_the_missing_shares_skip_the_market_budget():
+    """Production 17:30: 0.26 share was missing for a pair; a 5-share order
+    (the exchange minimum) went out of budget, 4.74 shares of it one-sided."""
+    sides = [SideBook("Up", D("0.33"), D("0.34"), D("50")), SideBook("Down", D("0.62"), D("0.63"), D("50"))]
+    held, avg = {"Up": D("5"), "Down": D("5.263158")}, {"Up": D("0.34"), "Down": D("0.64")}
+    quotes = _plan(held, avg, sides, D("0.40"), D("10.10"))
+    assert quotes == [], "budget used up: 4.74 one-sided shares do not fit"
+    # With budget left the same order is fine.
+    assert [q for q in _plan(held, avg, sides, D("0.40"), D("5.00")) if q.outcome == "Up"]
