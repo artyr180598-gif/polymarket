@@ -122,3 +122,24 @@ def test_window_closed_message_is_plain(tmp_path):
         assert engine._window_closed_text("Up", D("1")).endswith("На счёте $147.00 · с начала теста −$3.00")
     finally:
         engine.ledger.close()
+
+
+def test_small_budget_still_closes_the_pair():
+    """Production 03.12 ($150, $10 per market): after $9 on the first side the
+    $1 left could never pay for the other side, so the bot held one side only."""
+    sides = [SideBook("Up", D("0.53"), D("0.54"), D("50")), SideBook("Down", D("0.44"), D("0.45"), D("50"))]
+    common = dict(tick=D("0.01"), min_shares=D("5"), share_step=D("0.01"), clip_usd=D("3"),
+                  window_cap=D("10"), free_cash=D("140"), exposure_cap=D("38"),
+                  held_avg={"Up": D("0.52")}, held_shares={"Up": D("15")}, hedge_cap=D("1.0"),
+                  fair_up=D("0.52"), min_edge=D("0.03"), hedge_over_fair=D("0"), fair_move=D("0"),
+                  rung_shares=D("5"))
+    quotes = plan_quotes(sides, window_spent=D("9.00"), side_spent={"Up": D("9.00")},
+                         total_exposure=D("9.00"), **common)
+    downs = [q for q in quotes if q.outcome == "Down"]
+    assert downs, "the pair must still be closable"
+    assert not [q for q in quotes if q.outcome == "Up"], "no more of the first side over the budget"
+    assert all(q.price <= D("0.48") for q in downs), "hedge never above the model (48¢)"
+    assert sum(q.shares for q in downs) <= D("15")
+    # The account cap still binds the hedge.
+    assert plan_quotes(sides, window_spent=D("7.80"), side_spent={"Up": D("7.80")},
+                       total_exposure=D("38"), **common) == []

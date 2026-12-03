@@ -323,7 +323,17 @@ class StrategyTests(unittest.TestCase):
             window_cap=Decimal("80"), window_spent=Decimal("80"),
             **held,
         )
-        self.assertEqual(capped, [])
+        # Market budget used up: no more Up, but the pair may still be closed
+        # (Down at 20¢ makes 12 pairs worth $1 each — it only lowers the risk).
+        self.assertTrue(all(q.outcome == "Down" for q in capped))
+        self.assertTrue(capped and sum(q.shares for q in capped) <= Decimal("12"))
+        self.assertTrue(all(Decimal("0.70") + q.price <= Decimal("0.97") for q in capped))
+        broke = self._quote(
+            "0.72", "0.20",
+            window_cap=Decimal("80"), window_spent=Decimal("80"), free_cash=Decimal("0"),
+            **held,
+        )
+        self.assertEqual(broke, [], "no free cash, no orders")
 
     def test_four_hour_windows_follow_us_eastern(self) -> None:
         from bot.engine import _window_bases
