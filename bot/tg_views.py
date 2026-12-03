@@ -866,13 +866,14 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
                      f"({pct(twin.get('return_pct'))})")
     if not stats.get("accounting_ok", True):
         lines.append("🔴 Найдено расхождение в учёте — откройте «Здоровье системы».")
-    live_rows: list[list[dict]] = []
+    # The mode switch is always the first button, whatever the account state:
+    # if real trading cannot start yet, the next screen says why.
+    if live_on:
+        live_rows = [[btn("🔀 Режим: РЕАЛ ✅ → переключить на PAPER", "lv:off")]]
+    else:
+        live_rows = [[btn("🔀 Режим: PAPER → переключить на РЕАЛ", "lv:on")]]
     if live is not None:
         lines.append("💵 Реальный счёт: " + live_state_text(live))
-        if live_on:
-            live_rows.append([btn("⏸ Выключить реал → только PAPER", "lv:off")])
-        elif live.get("connected") and not live.get("error"):
-            live_rows.append([btn("▶️ Включить реальную торговлю", "lv:on")])
         live_rows.append([btn("💵 Реальный счёт", "lv")])
     keyboard = kb(
         *live_rows,

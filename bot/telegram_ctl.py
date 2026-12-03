@@ -692,8 +692,16 @@ class TelegramController:
             return v.live_not_configured()
         note = ""
         if rest == "on":
+            view = live.live_view()
             if not live.paused:
                 note = "Реальная торговля уже включена."
+            elif view.get("unfunded"):
+                note = ("⏳ Переключить на РЕАЛ пока нельзя: на Polymarket недостаточно денег "
+                        f"(баланс {v.usd(view.get('balance'))}, нужно минимум {v.usd(view.get('min_capital'))}).\n"
+                        "Пополните счёт — бот сам увидит деньги за ~30 секунд, затем нажмите кнопку снова.")
+            elif not view.get("connected") or view.get("error"):
+                note = ("⚠️ Переключить на РЕАЛ пока нельзя: "
+                        + v.esc(view.get("error") or "нет подключения к бирже") + ".")
             else:
                 token = self._remember({"action": "live_on"})
                 view = live.live_view()
@@ -702,10 +710,11 @@ class TelegramController:
                     f"Баланс на бирже: {v.usd(view.get('balance'))}\n"
                     f"Капитал бота: {v.usd(view.get('base'))} · на рынок до {v.usd(view.get('window_cap'))} · "
                     f"всего до {v.usd(view.get('total_cap'))} · стоп за день {v.usd(view.get('daily_stop'))}\n\n"
-                    "Выключить можно в любой момент кнопкой «⏸ Выключить».", token, back="lv")
+                    "Вернуть PAPER можно в любой момент кнопкой «🔀 Режим» в главном меню.", token, back="m")
         elif rest == "off":
             live.pause()
-            note = "⏸ Реальная торговля выключена, все заявки снимаются."
+            note = ("🔀 Режим PAPER: реальная торговля выключена, все реальные заявки снимаются. "
+                    "Бумажные счета продолжают работать.")
         elif rest == "kill":
             live.pause()
             note = "🛑 Все реальные заявки снимаются на бирже, торговля выключена."
