@@ -4171,7 +4171,8 @@ class TradingEngine:
 
     FILL_NOTE_DELAY_S = 10.0
 
-    def _buy_note_text(self, slug: str, rows: list[tuple[str, Decimal, Decimal]]) -> str:
+    def _buy_note_text(self, slug: str, rows: list[tuple[str, Decimal, Decimal]],
+                       merged: Decimal = _ZERO, merge_pnl: Decimal = _ZERO) -> str:
         """🛒 What was bought in one market, and what this market holds now."""
         cents = Decimal("0.01")
         grouped: dict[tuple[str, Decimal], Decimal] = {}
@@ -4187,13 +4188,16 @@ class TradingEngine:
             text = f"{x.quantize(cents):f}"
             return text.rstrip("0").rstrip(".") if "." in text else text
 
-        lines = [f"🛒 Купил · BTC {name}"]
+        lines = [f"🛒 Купил · BTC {name}" if rows else f"🔁 BTC {name}"]
         spent = _ZERO
         for (outcome, price), shares in sorted(grouped.items(), key=lambda kv: (kv[0][0] != "Up", -kv[0][1])):
             cost = shares * price
             spent += cost
             word = "Вверх" if outcome == "Up" else "Вниз"
             lines.append(f"«{word}» {num(shares)} шт по {price * 100:.0f}¢ = ${cost.quantize(cents)}")
+        if merged > 0:
+            sign = "+" if merge_pnl >= 0 else "−"
+            lines.append(f"🔁 Обменял {num(merged)} пар «Вверх+Вниз» на $1: {sign}${abs(merge_pnl).quantize(cents)}")
         book = self.portfolio.markets.get(slug)
         if book is not None:
             held = {o: (book.outcomes[o].shares if o in book.outcomes else _ZERO) for o in ("Up", "Down")}
@@ -4212,8 +4216,9 @@ class TradingEngine:
             if not (force or ended or now - buf["since"] >= self.FILL_NOTE_DELAY_S):
                 continue
             self._fill_buf.pop(slug, None)
-            if buf["rows"]:
-                self._note("INFO", self._buy_note_text(slug, buf["rows"]), notify=True)
+            if buf["rows"] or buf.get("merged"):
+                self._note("INFO", self._buy_note_text(slug, buf["rows"], buf.get("merged", _ZERO),
+                                                       buf.get("merge_pnl", _ZERO)), notify=True)
 
     async def _on_window(self, window: Window) -> None:
         if self._fill_buf:
@@ -4767,6 +4772,10 @@ class TradingEngine:
             self._note("ERROR", f"MERGE учёт {window.slug}: {exc}")
             return _ZERO
         self.ledger.record_merge(mode=self.mode, slug=window.slug, pairs=pairs, pnl=pnl, tx=tx)
+        if self.cfg.strategy == "maker_ladder" and getattr(self.cfg, "notify_fills", True):
+            buf = self._fill_buf.setdefault(window.slug, {"since": time.time(), "rows": []})
+            buf["merged"] = buf.get("merged", _ZERO) + pairs
+            buf["merge_pnl"] = buf.get("merge_pnl", _ZERO) + pnl
         # Dozens of merges per market flooded the chat; the market's closing
         # message carries the total (it includes every merge).
         self._note("INFO", f"MERGE {pairs} пар · результат ${pnl} · {window.asset} {window.timeframe}")

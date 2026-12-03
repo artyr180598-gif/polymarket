@@ -131,3 +131,17 @@ def test_buy_messages_can_be_switched_off(tmp_path):
         assert sent == []
     finally:
         engine.ledger.close()
+
+
+def test_buy_message_says_when_pairs_were_exchanged(tmp_path):
+    """Local run 03.12: «bought Down 5 · В рынке: Вверх 0 · Вниз 0» — the pair
+    had been exchanged for $1 and the message did not say so."""
+    engine, sent = _filled_engine(tmp_path)
+    try:
+        assert asyncio.run(engine._merge(engine.windows[SLUG])) > 0
+        engine._flush_fill_notes(force=True)
+        text = sent[-1]
+        assert "🔁 Обменял 5 пар «Вверх+Вниз» на $1: +$0.22" in text
+        assert text.endswith("В рынке: Вверх 5 · Вниз 0")
+    finally:
+        engine.ledger.close()
