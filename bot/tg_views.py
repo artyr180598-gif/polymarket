@@ -802,6 +802,17 @@ def live_not_configured() -> tuple[str, dict]:
             "POLYMARKET_RELAYER_API_KEY_ADDRESS (см. docs/LIVE_RU.md)."), kb(BACK)
 
 
+def live_refused(reason: str, what_to_do: str) -> tuple[str, dict]:
+    """Short, clear screen when real trading cannot be switched on yet."""
+    return ("⛔ <b>Реальный счёт НЕ включён</b>\n\n"
+            f"Причина: {reason}\n\n{what_to_do}\n\n"
+            "Пока работают учебные счета, как и раньше."), kb(
+        [btn("▶️ Включить реальный счёт", "lv:on")],
+        [btn("💵 Реальный счёт", "lv")],
+        BACK,
+    )
+
+
 def on_off_row() -> list[dict]:
     """Two separate buttons, always in the same place."""
     return [btn("▶️ Включить реальный счёт", "lv:on"), btn("⏹ Выключить реальный счёт", "lv:off")]

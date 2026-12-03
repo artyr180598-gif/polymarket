@@ -840,7 +840,8 @@ def test_mode_switch_is_always_on_the_main_screen(tmp_path):
         assert first["callback_data"] == "lv:on" and first["text"] == "▶️ Включить реальный счёт"
         assert second["callback_data"] == "lv:off" and second["text"] == "⏹ Выключить реальный счёт"
         text, kb = await ctl.handle("lv:on", callback=True)
-        assert "пока нельзя" in text and "пополните" in text.lower() and engine.paused
+        assert "НЕ включён" in text and "$25.00" in text and "пополните" in text.lower() and engine.paused
+        assert "Пополните счёт" in ctl._alert, "the refusal pops up over the chat"
         assert not any(d.startswith("ok:") for d in _buttons(kb)), "no confirmation offered without money"
         ex.balance = 100 * 10**6
         await engine._live_reconcile()
@@ -967,3 +968,40 @@ def test_pasted_wallet_address_does_nothing_in_maker_mode(tmp_path):
             assert "Переключить копирование" not in reply and "PolyBot" in reply
     finally:
         paper.ledger.close()
+
+
+def test_refusal_to_switch_real_on_pops_up_as_an_alert(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    engine, ex = _engine(tmp_path, balance="0")
+    paper = TradingEngine(BotConfig(db_path=str(tmp_path / "paper.db"), strategy="maker_ladder"))
+
+    class Ctl(TelegramController):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.answers, self.sent = [], []
+
+        async def _answer(self, callback_id, text="", alert=False):
+            self.answers.append((text, alert))
+
+        async def send(self, text, keyboard=None, *, edit_id=None, html=True):
+            self.sent.append(text)
+
+    async def go():
+        await engine._live_start()
+        ctl = Ctl(paper, live=engine)
+        ctl.chat_id = "1"
+        cb = {"callback_query": {"id": "q", "data": "lv:on", "message": {"message_id": 5, "chat": {"id": 1}}}}
+        await ctl._dispatch(cb)
+        text, alert = ctl.answers[-1]
+        assert alert and "не включён" in text and "$25.00" in text
+        assert ctl.sent[-1].startswith("⛔ <b>Реальный счёт НЕ включён</b>")
+        cb["callback_query"]["data"] = "m"
+        await ctl._dispatch(cb)
+        assert ctl.answers[-1] == ("Обновлено", False), "an ordinary button does not pop up"
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
+        paper.ledger.close()
+        _stop(engine)
