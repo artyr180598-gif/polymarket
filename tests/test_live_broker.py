@@ -248,7 +248,7 @@ def _engine(tmp_path, balance="100"):
     cfg = BotConfig(db_path=str(tmp_path / "main.db"), strategy="maker_ladder", live_enabled=True,
                     polymarket_deposit_wallet="0xW", polymarket_private_key=SECRET,
                     polymarket_relayer_api_key="relayer-secret", polymarket_relayer_address="0xR",
-                    live_capital_usd=100).live_config()
+                    ).live_config()
     engine = TradingEngine(cfg)
     ex = FakeExchange(balance)
 
@@ -258,6 +258,10 @@ def _engine(tmp_path, balance="100"):
         return ex
     engine._live_client_factory = factory
     engine.paper.client = ex
+    # As on connect: the bot's money is what the exchange holds.
+    engine._live_sync_capital(D(balance))
+    engine._live_resize()
+    engine._live_offset = None
     engine._tasks = []
     engine.running = True
     return engine, ex
@@ -290,7 +294,7 @@ def test_engine_connects_stopped_and_switches_on_only_by_hand(tmp_path):
 
 
 def test_underfunded_wallet_cannot_be_switched_on(tmp_path):
-    engine, ex = _engine(tmp_path, balance="40")
+    engine, ex = _engine(tmp_path, balance="10")
     try:
         asyncio.run(engine._live_start())
         assert "пополните" in engine._live_error
@@ -632,7 +636,7 @@ def test_real_account_screens_stay_on_the_real_account(tmp_path):
         _stop(engine)
 
 
-def test_real_limits_change_only_the_real_account_after_confirmation(tmp_path):
+def test_real_limits_are_percentages_of_the_exchange_balance(tmp_path):
     from bot.telegram_ctl import TelegramController
 
     engine, ex = _engine(tmp_path)
@@ -641,22 +645,103 @@ def test_real_limits_change_only_the_real_account_after_confirmation(tmp_path):
 
     async def go():
         await engine._live_start()
-        ctl = TelegramController(paper, live=engine)
-        await ctl.handle("lv:si:max_window_risk_usd", callback=True)
-        text, _ = await ctl.handle("500")  # above LIVE_CAPITAL_USD=100
-        assert "не больше капитала" in text and engine.cfg.max_window_risk_usd == 20
+        assert engine.live_view()["base"] == "100.000000" or D(engine.live_view()["base"]) == 100
+        await ctl.handle("lv:si:live_window_pct", callback=True)
+        text, _ = await ctl.handle("90")
+        assert "Допустимо" in text and engine.cfg.live_window_pct != 90
         text, kb = await ctl.handle("15")
-        assert engine.cfg.max_window_risk_usd == 20, "nothing changes before ✅"
+        assert engine.cfg.live_window_pct != 15, "nothing changes before ✅"
         text, _ = await ctl.handle(_confirm_token(kb), callback=True)
         assert "реального счёта" in text
-        assert engine.cfg.max_window_risk_usd == 15 and paper.cfg.max_window_risk_usd == paper_cap
+        assert engine.cfg.live_window_pct == 15 and engine.cfg.max_window_risk_usd == 15
+        assert paper.cfg.max_window_risk_usd == paper_cap
         text, _ = await ctl.handle("lv:si:capital", callback=True)
         assert "Лимиты реального счёта" in text, "capital is never edited from Telegram"
         await asyncio.sleep(0)
+    ctl = TelegramController(paper, live=engine)
     try:
         asyncio.run(go())
     finally:
         paper.ledger.close()
+        _stop(engine)
+
+
+def test_capital_and_limits_follow_the_exchange_balance(tmp_path):
+    """No LIVE_CAPITAL_USD: the bot works with whatever is on the exchange,
+    in the paper bot's proportions, with floors for the exchange minimum."""
+    engine, ex = _engine(tmp_path, balance="0")
+
+    async def go():
+        await engine._live_start()
+        assert engine.live_view()["unfunded"] and engine.paused
+        assert engine.portfolio.initial_cash == 0
+        ex.balance = 1000 * 10**6                      # owner deposits $1000
+        await engine._live_reconcile()                 # stopped and idle: taken at once
+        assert engine.portfolio.initial_cash == D("1000") and engine.portfolio.cash == D("1000")
+        assert not engine.live_view()["unfunded"] and engine._live_error == ""
+        cfg = engine.cfg
+        assert cfg.max_window_risk_usd == round(max(1000 * cfg.live_window_pct / 100, 10), 2)
+        assert cfg.max_total_exposure_usd >= 3 * cfg.max_window_risk_usd
+        assert cfg.max_daily_loss_usd == 200
+        assert engine.portfolio.realized == 0, "a deposit is not profit"
+        engine.resume()
+        ex.balance += 500 * 10**6                      # deposit while trading
+        await engine._live_reconcile()
+        assert engine.portfolio.initial_cash == D("1000"), "one look is not enough"
+        await engine._live_reconcile()
+        assert engine.portfolio.initial_cash == D("1500") and not engine.paused
+        engine.pause()
+        await asyncio.sleep(0)
+        ex.balance -= 300 * 10**6                      # withdrawal while stopped
+        await engine._live_reconcile()
+        assert engine.portfolio.initial_cash == D("1200") and engine.portfolio.realized == 0
+        assert engine.portfolio.check_invariants() == []
+    try:
+        asyncio.run(go())
+    finally:
+        _stop(engine)
+
+
+def test_small_balance_still_fits_the_exchange_minimum(tmp_path):
+    engine, ex = _engine(tmp_path, balance="60")
+    try:
+        asyncio.run(engine._live_start())
+        cfg = engine.cfg
+        assert cfg.max_window_risk_usd == 10 or cfg.max_window_risk_usd == 15
+        assert cfg.max_window_risk_usd <= 60 * 0.25 and cfg.order_clip_usd >= 3
+        assert cfg.max_total_exposure_usd <= 48
+    finally:
+        _stop(engine)
+
+
+def test_ceiling_keeps_extra_money_out_of_the_bot(tmp_path):
+    engine, ex = _engine(tmp_path, balance="500")
+    engine.cfg.live_capital_usd = 200
+    try:
+        asyncio.run(engine._live_reconcile(initial=True))
+        assert engine.portfolio.initial_cash == D("200") and engine._live_offset == D("300")
+    finally:
+        _stop(engine)
+
+
+def test_money_vanishing_while_trading_stops_and_needs_the_owner(tmp_path):
+    engine, ex = _engine(tmp_path, balance="100")
+
+    async def go():
+        await engine._live_start()
+        engine.resume()
+        ex.balance -= 30 * 10**6
+        for _ in range(3):
+            await engine._live_reconcile()
+        assert engine.paused and engine.live_view()["drift_stop"]
+        await engine._live_reconcile()
+        assert engine.portfolio.initial_cash == D("100"), "a mismatch is never booked as a withdrawal by itself"
+        await engine.live_accept_balance()
+        assert engine.portfolio.initial_cash == D("70") and engine._live_error == ""
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
         _stop(engine)
 
 
@@ -703,7 +788,7 @@ def test_unfunded_account_waits_instead_of_erroring_and_notices_a_top_up(tmp_pat
         live = next(c for c in engine.health()["components"] if c["name"] == "live")
         assert live["status"] == "waiting"
         ex.balance = 100 * 10**6  # owner deposits
-        await engine._live_reconcile(initial=engine._live_unfunded and engine.paused)
+        await engine._live_reconcile()
         assert not engine.live_view()["unfunded"] and engine._live_error == ""
         engine.resume()
         assert not engine.paused

@@ -346,7 +346,23 @@ class TelegramController:
             engine.update_setting("enabled_timeframes", [t for t in TIMEFRAMES if t in frames])
             return self._settings_screen()
         if head == "lv":
+            if rest == "accept" and self.live is not None:
+                token = self._remember({"action": "live_accept"})
+                view = self.live.live_view()
+                return v.confirm(
+                    "⚠️ <b>Принять баланс биржи как верный?</b>\n\n"
+                    f"{v.esc(view.get('error') or '')}\n"
+                    f"На бирже сейчас: {v.usd(view.get('balance'))}.\n"
+                    "Разница будет записана как вывод/пополнение (не как прибыль или убыток). "
+                    "Делайте это, только если вы сами выводили или переводили деньги.", token, back="lv")
             return self._live_route(rest)
+        if (head == "ok" and self._pending.get(rest, {}).get("action") == "live_accept"
+                and self._pending[rest]["expires"] > time.time()):
+            self._pending.pop(rest, None)
+            if self.live is not None:
+                await self.live.live_accept_balance()
+            text, keyboard = self._live_screen("")
+            return "✅ Баланс биржи принят.\n\n" + text, keyboard
         if self._maker_mode and head in ("cmp", "mk") and self.maker is not None:
             if head == "mk" and rest == "pause":
                 self.maker.pause()
@@ -551,7 +567,7 @@ class TelegramController:
         return f"{value:g}"
 
     def _prompt_setting(self, key: str) -> tuple[str, dict]:
-        if key not in v.SETTING_LABEL and key not in v.MAKER_SETTING_LABEL:
+        if key not in v.SETTING_LABEL and key not in v.MAKER_SETTING_LABEL and key not in v.LIVE_SETTING_LABEL:
             return self._settings_screen()
         self._awaiting = {"kind": "setting", "key": key, "at": time.time()}
         return v.setting_prompt(key, self._current_text(key))
@@ -559,20 +575,16 @@ class TelegramController:
     def _confirm_setting(self, key: str, text: str) -> tuple[str, dict]:
         from .engine import validate_setting
 
-        label = {**v.SETTING_LABEL, **v.MAKER_SETTING_LABEL}.get(key, (key, ""))[0]
+        label = {**v.SETTING_LABEL, **v.MAKER_SETTING_LABEL, **v.LIVE_SETTING_LABEL}.get(key, (key, ""))[0]
         is_live = self.live is not None and self.engine is self.live
         try:
             if is_live:
                 if key not in v.LIVE_SETTING_KEYS:
                     raise ValueError("эту настройку реального счёта менять нельзя")
                 value = validate_setting(key, text)
-                capital = float(self.live.cfg.bankroll_usd)
-                if float(value) > capital:
-                    raise ValueError(f"не больше капитала бота ${capital:g} (LIVE_CAPITAL_USD)")
-                if key in ("order_clip_usd", "max_window_risk_usd", "max_total_exposure_usd") and float(value) <= 0:
-                    raise ValueError("значение должно быть больше 0")
                 token = self._remember({"action": "setting", "key": key, "value": value, "target": "live"})
-                return v.confirm(f"💵 Реальный счёт: установить «{label}» = ${value:g}?", token, back="lv:set")
+                return v.confirm(f"💵 Реальный счёт: установить «{label}» = {value:g}%?\n"
+                                 "Суммы пересчитаются от баланса на бирже.", token, back="lv:set")
             if key == "capital":
                 amount = Decimal(text.replace(" ", "").replace(",", ".").replace("$", "").replace("−", "-"))
                 if amount == 0 or not amount.is_finite():
@@ -638,8 +650,7 @@ class TelegramController:
         return {"inline_keyboard": rows}
 
     def _live_settings_screen(self) -> tuple[str, dict]:
-        live = self.live
-        return v.live_settings({**live.settings(), "bankroll_usd": live.cfg.bankroll_usd})
+        return v.live_settings(self.live.live_view())
 
     def _live_route(self, rest: str) -> tuple[str, dict]:
         live = self.live
@@ -689,7 +700,7 @@ class TelegramController:
                 return v.confirm(
                     "⚠️ <b>Включить торговлю НАСТОЯЩИМИ деньгами?</b>\n\n"
                     f"Баланс на бирже: {v.usd(view.get('balance'))}\n"
-                    f"Капитал бота: {v.usd(view.get('capital'))} · на рынок до {v.usd(view.get('window_cap'))} · "
+                    f"Капитал бота: {v.usd(view.get('base'))} · на рынок до {v.usd(view.get('window_cap'))} · "
                     f"всего до {v.usd(view.get('total_cap'))} · стоп за день {v.usd(view.get('daily_stop'))}\n\n"
                     "Выключить можно в любой момент кнопкой «⏸ Выключить».", token, back="lv")
         elif rest == "off":
