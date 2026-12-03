@@ -201,7 +201,16 @@ class BotConfig:
     maker_fair: bool = True
     # Profit in dollars peaks near a 1c threshold on @mo-money's fills
     # (68% of the volume at +5.0%); 3c keeps half the volume.
-    maker_min_edge: float = 0.01
+    maker_min_edge: float = 0.03
+    # How far a hedge (the second side of a pair) may pay over the model.
+    # Closed markets: hedges above the model lost 8-13%, so none by default.
+    maker_hedge_over: float = 0.0
+    # Limits as a share of the account's own capital (like the real account)
+    # instead of fixed dollars: the paper test then trades exactly like a
+    # real account of the same size.
+    maker_auto_limits: bool = True
+    # One-time fresh start of both paper maker accounts (full backup first).
+    maker_reset_id: str = ""
     # Extra margin = this x the 2-second move of the probability.
     maker_move_k: float = 0.5
     # Bid one tick above the best bid when the model allows (front of the
@@ -228,8 +237,10 @@ class BotConfig:
     # optional ceiling (0 = use the whole balance). Limits are a share of that
     # capital: 0 = the same proportions as the paper bot.
     live_capital_usd: float = 0.0
-    live_window_pct: float = 0.0
-    live_total_pct: float = 0.0
+    # Limit shares of capital (real account, and paper maker accounts with
+    # maker_auto_limits): the tested paper proportions $80 / $640 of $2500.
+    live_window_pct: float = 3.2
+    live_total_pct: float = 25.6
     live_daily_loss_pct: float = 20.0
     live_clip_ratio: float = 0.2
     live_rung_shares: float = 5.0
@@ -339,11 +350,6 @@ class BotConfig:
         import dataclasses
 
         base = os.path.dirname(os.path.abspath(self.db_path)) or "."
-        # Same proportions as the paper maker account unless set explicitly.
-        paper_bank = float(self.maker_bankroll_usd or self.bankroll_usd) or 1.0
-        window_pct = float(self.live_window_pct) or min(25.0, 100.0 * float(self.max_window_risk_usd) / paper_bank)
-        total_pct = float(self.live_total_pct) or min(80.0, 100.0 * float(self.max_total_exposure_usd) / paper_bank)
-        clip_ratio = min(1.0, float(self.order_clip_usd) / max(float(self.max_window_risk_usd), 1.0))
         # Everything money-sized starts at zero: the real numbers are set from
         # the exchange balance when the account connects (engine._live_resize).
         return dataclasses.replace(
@@ -351,9 +357,7 @@ class BotConfig:
             trading_mode="live",
             db_path=self.live_db_path or os.path.join(base, "polybot-live.db"),
             bankroll_usd=0.0,
-            live_window_pct=round(window_pct, 3),
-            live_total_pct=round(total_pct, 3),
-            live_clip_ratio=round(clip_ratio, 4),
+            maker_reset_id="",
             max_window_risk_usd=0.0,
             max_total_exposure_usd=0.0,
             rung_shares=float(self.live_rung_shares),
@@ -487,7 +491,10 @@ class BotConfig:
             maker_quiet_from_s=_int("MAKER_QUIET_FROM_S", 60, 0, 300),
             maker_quiet_to_s=_int("MAKER_QUIET_TO_S", 180, 0, 300),
             maker_fair=_flag("MAKER_FAIR", "true"),
-            maker_min_edge=_float("MAKER_MIN_EDGE", 0.01, 0.0, 0.30),
+            maker_min_edge=_float("MAKER_MIN_EDGE", 0.03, 0.0, 0.30),
+            maker_hedge_over=_float("MAKER_HEDGE_OVER", 0.0, 0.0, 0.10),
+            maker_auto_limits=_flag("MAKER_AUTO_LIMITS", "true"),
+            maker_reset_id=os.getenv("MAKER_RESET_ID", "").strip(),
             maker_move_k=_float("MAKER_MOVE_K", 0.5, 0.0, 5.0),
             maker_step_ahead=_flag("MAKER_STEP_AHEAD", "true"),
             maker_trade_through=_flag("MAKER_TRADE_THROUGH", "true"),
@@ -498,8 +505,8 @@ class BotConfig:
             live_enabled=_flag("LIVE_ENABLED", "false"),
             live_db_path=os.getenv("LIVE_DB_PATH", "").strip(),
             live_capital_usd=_float("LIVE_CAPITAL_USD", 0.0, 0.0, 1_000_000.0),
-            live_window_pct=_float("LIVE_WINDOW_RISK_PCT", 0.0, 0.0, 25.0),
-            live_total_pct=_float("LIVE_TOTAL_EXPOSURE_PCT", 0.0, 0.0, 80.0),
+            live_window_pct=_float("LIVE_WINDOW_RISK_PCT", 3.2, 0.5, 25.0),
+            live_total_pct=_float("LIVE_TOTAL_EXPOSURE_PCT", 25.6, 1.0, 80.0),
             live_daily_loss_pct=_float("LIVE_DAILY_LOSS_PCT", 20.0, 0.0, 50.0),
             live_rung_shares=_float("LIVE_RUNG_SHARES", 5.0, 5.0, 10_000.0),
             polymarket_deposit_wallet=os.getenv("POLYMARKET_DEPOSIT_WALLET", "").strip(),

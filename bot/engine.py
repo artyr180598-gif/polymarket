@@ -268,7 +268,9 @@ def _strategy_lines(cfg) -> list[str]:
             (f"В 5-минутных окнах с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые лесенки не ставятся."
              if cfg.maker_quiet_to_s > cfg.maker_quiet_from_s else "Пауза в середине окна выключена."),
         )),
-        f"Когда одна сторона куплена — заявки на вторую так, чтобы пара стоила не дороже ${cfg.pair_sum_hedge:g}.",
+        f"Когда одна сторона куплена — заявки на вторую так, чтобы пара стоила не дороже ${cfg.pair_sum_hedge:g}"
+        + (" и не дороже оценки модели." if not getattr(cfg, "maker_hedge_over", 0) else
+           f" и не дороже оценки модели + {cfg.maker_hedge_over * 100:g}¢."),
         "Пара «Вверх+Вниз» дешевле $1 сразу обменивается на $1 (MERGE) — прибыль фиксируется без риска.",
         "Остаток ждёт официального итога рынка: выигравшая сторона платит $1, проигравшая $0.",
         "Заявки стоят с 1-й секунды окна до 3 секунд до его конца. Продаж нет.",
@@ -511,6 +513,8 @@ class TradingEngine:
                     log.info("PAPER_HISTORY_RESET already applied reset_id=%s", cfg.paper_reset_id)
             finally:
                 self.ledger.release_process_lock()
+        if self.mode == "paper" and cfg.strategy == "maker_ladder" and getattr(cfg, "maker_reset_id", ""):
+            self._maker_fresh_start(cfg.maker_reset_id)
         self._apply_runtime_settings()
         self._copy_seed_after_ts = self.ledger.paper_history_reset_at()
         self._copy_reset_after_ts = self._copy_seed_after_ts
@@ -748,6 +752,7 @@ class TradingEngine:
         """Add or withdraw virtual capital through the journal (not income)."""
         with self.portfolio.source("operator:capital"):
             applied = self.portfolio.adjust_capital(D(str(amount)))
+        self._live_resize()
         self._persist(copy=False)
         self._copy_scale_value = None
         self._copy_scale_updated_at = 0.0
@@ -1182,6 +1187,8 @@ class TradingEngine:
 
     async def start(self) -> None:
         self.ledger.acquire_process_lock()
+        if self.mode != "live":
+            self._live_resize()
         self._delete_legacy_files()
         # Many short, parallel API calls: keep connections warm instead of a
         # new TLS handshake per poll. Latency here is the copy lag.
@@ -4279,6 +4286,7 @@ class TradingEngine:
             allow_open=allow_open,
             fair_up=fair_p,
             min_edge=D(str(getattr(self.cfg, "maker_min_edge", 0.03))),
+            hedge_over_fair=D(str(getattr(self.cfg, "maker_hedge_over", 0.0))),
             fair_move=fair_move * D(str(getattr(self.cfg, "maker_move_k", 0.5))),
             step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
         )
@@ -4822,12 +4830,40 @@ class TradingEngine:
         """Money the real account works with, at cost (cash + orders + open positions)."""
         return usdc(self.portfolio.initial_cash + self.portfolio.realized)
 
+    def _maker_fresh_start(self, reset_id: str) -> None:
+        """One fresh start per MAKER_RESET_ID: full backup, then empty paper history.
+
+        The backup file stays next to the database, so the old history can be
+        brought back. The same id never resets twice (redeploys are safe).
+        """
+        try:
+            self.ledger.acquire_process_lock()
+            reset = self.ledger.backup_and_reset_paper_history("maker:" + reset_id)
+            if reset.get("reset"):
+                self.ledger.vacuum()
+                log.info("MAKER fresh start: backup=%s cleared=%s", reset["backup_path"], reset["counts"])
+                self._note("INFO", f"Новый тест: история и баланс начаты заново (${self.cfg.bankroll_usd:g}). "
+                                   f"Старая история сохранена: {os.path.basename(reset['backup_path'])}")
+        except Exception as exc:  # noqa: BLE001
+            self._reset_error = f"{type(exc).__name__}: {exc}"
+            log.error("MAKER fresh start not applied (history kept): %s", self._reset_error)
+        finally:
+            self.ledger.release_process_lock()
+
+    def _limits_auto(self) -> bool:
+        return self.mode == "live" or (self.cfg.strategy == "maker_ladder"
+                                       and bool(getattr(self.cfg, "maker_auto_limits", False)))
+
     def _live_resize(self) -> None:
-        """Limits follow the money on the exchange: same shares as the paper bot,
-        with floors so the exchange minimum order still fits."""
-        if self.mode != "live":
+        """Limits follow the account's capital (exchange balance for the real
+        account): fixed shares, with floors so the exchange minimum order
+        still fits. Paper maker accounts use the same rule, so a paper test
+        trades like a real account of the same size."""
+        if not self._limits_auto():
             return
         cfg = self.cfg
+        if self.mode != "live":
+            cfg.rung_shares = float(cfg.live_rung_shares)
         base = float(self._live_base())
         window = min(max(base * cfg.live_window_pct / 100, self.LIVE_MIN_WINDOW), base * 0.25)
         total = min(max(base * cfg.live_total_pct / 100, 3 * window), base * 0.80)
@@ -5230,6 +5266,8 @@ class TradingEngine:
             return
         now = time.time()
         if now - self._last_equity_ts > 30:
+            if self.mode != "live":
+                self._live_resize()  # paper limits follow the account's capital
             try:
                 # An entry-price fallback is not a market valuation. Do not
                 # write it into the equity history or it will corrupt future

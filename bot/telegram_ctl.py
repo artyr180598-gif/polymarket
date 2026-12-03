@@ -485,7 +485,9 @@ class TelegramController:
 
         if self._maker_mode:
             frames = ["5m"] if getattr(self.engine.cfg, "maker_fair", True) else list(TIMEFRAMES)
-            return v.maker_settings(self.engine.settings(), frames)
+            cfg = self.engine.cfg
+            return v.maker_settings({**self.engine.settings(), "auto_limits": self.engine._limits_auto(),
+                                     "rung_shares": cfg.rung_shares, "maker_min_edge": cfg.maker_min_edge}, frames)
         return v.settings(self.engine.settings(), list(ASSETS))
 
     def _compare(self) -> tuple[str, dict]:

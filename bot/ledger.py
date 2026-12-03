@@ -319,6 +319,12 @@ class Ledger:
                 "reset_at": reset_at,
             }
 
+    def vacuum(self) -> None:
+        """Give the space of deleted rows back to the disk (after a reset)."""
+        with self._lock:
+            self.conn.commit()
+            self.conn.execute("VACUUM")
+
     def paper_history_reset_at(self) -> float:
         """Timestamp cutoff for distinguishing pre-reset wallet history."""
         with self._lock:
