@@ -68,6 +68,12 @@ class PaperBroker:
     # Request counters (a real CLOB API rate-limits placements and cancels).
     placed_count: int = 0
     cancel_count: int = 0
+    # Ghosts freed early (stream showed no possible match), kept for a while:
+    # if the slow tape later shows a print that could have filled one, the
+    # stream missed it. Counted, never booked (the cash is already free).
+    released: dict[str, Resting] = field(default_factory=dict)
+    release_misses: int = 0
+    RELEASE_WATCH_S = 120.0
 
     def place(
         self,
@@ -180,7 +186,25 @@ class PaperBroker:
         if order is None:
             return False
         self.portfolio.unlock(order_id)
+        now = time.time()
+        for old_id, old in list(self.released.items()):
+            if old.cancel_ts is not None and now > old.cancel_ts + self.RELEASE_WATCH_S + 60:
+                self.released.pop(old_id, None)
+        self.released[order_id] = order
         return True
+
+    def _check_released(self, token_id: str, price: Decimal, ts: float) -> None:
+        """A print the early release assumed could not happen."""
+        lat = max(0.0, float(self.latency_s))
+        for order_id, order in list(self.released.items()):
+            if order.cancel_ts is not None and ts > order.cancel_ts + lat + self.RELEASE_WATCH_S:
+                self.released.pop(order_id, None)
+                continue
+            if (order.token_id == token_id and D(price) <= order.price
+                    and ts >= math.ceil(order.placed_at + lat)
+                    and (order.cancel_ts is None or ts <= math.floor(order.cancel_ts + lat))):
+                self.release_misses += 1
+                self.released.pop(order_id, None)
 
     def cancel_all(self) -> None:
         for order_id in list(self.orders):
@@ -206,6 +230,8 @@ class PaperBroker:
         if trade_ts is None:
             return fills
         ts = float(trade_ts)
+        if self.released:
+            self._check_released(token_id, price, ts)
         left = D(size)
         lat = max(0.0, float(self.latency_s))
         candidates = [

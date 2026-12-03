@@ -188,6 +188,10 @@ def plan_quotes(
     each = D(rung_shares)
     held_avg = {k: D(v) for k, v in (held_avg or {}).items()}
     held_shares = {k: D(v) for k, v in (held_shares or {}).items()}
+    # What is really bought. The pair check judges the other side by this, not
+    # by a projection that assumes our other planned bids fill too.
+    real_avg = dict(held_avg)
+    real_held = dict(held_shares)
     min_shares = D(min_shares)
     step = D(share_step)
 
@@ -315,13 +319,17 @@ def plan_quotes(
             # The pair-sum cap protects hedges and the old ladder. A model
             # opening is judged by its edge, not by the other side's price.
             if (fair is None or hedging or closes_pairs) and not _pair_ok(
-                    outcome, px, qty, held_avg, held_shares, planned_high, pair_cap):
+                    outcome, px, qty, held_avg, held_shares, planned_high, pair_cap, real_avg, real_held):
                 continue
             notional = (qty * px).quantize(Decimal("0.000001"))
             if notional <= 0:
                 continue
             if hedging or closes_pairs:
-                if notional > room_hedge:
+                # Only the shares that complete pairs are outside the market
+                # budget. The rest of a minimum-size order is a new one-sided
+                # bet and must fit the budget like any other.
+                extra = (max(qty - missing[outcome], Decimal(0)) * px).quantize(Decimal("0.000001"))
+                if notional > room_hedge or (extra > 0 and (extra > room or extra > side_room)):
                     continue
             elif notional > room or notional > side_room:
                 continue
@@ -354,12 +362,24 @@ def _pair_ok(
     held_shares: dict[str, Decimal],
     planned_high: dict[str, Decimal],
     pair_cap: Decimal,
+    real_avg: dict[str, Decimal] | None = None,
+    real_held: dict[str, Decimal] | None = None,
 ) -> bool:
+    """Would the pair cost more than ``pair_cap``?
+
+    This side: its average after this bid and the bids already planned on it
+    (conservative: they raise it). Other side: the worst of what is really
+    bought and its highest planned bid. Never the projected average of the
+    other side, which assumes its cheaper planned bids fill first; if only this
+    bid fills, the pair costs real average + this price.
+    """
     other = "Down" if outcome == "Up" else "Up"
     this_avg = projected_avg(held_shares.get(outcome, 0), held_avg.get(outcome, 0), shares, price)
     other_marks = []
-    if held_shares.get(other, 0) > 0:
-        other_marks.append(held_avg.get(other, Decimal(0)))
+    real_avg = held_avg if real_avg is None else real_avg
+    real_held = held_shares if real_held is None else real_held
+    if real_held.get(other, 0) > 0:
+        other_marks.append(real_avg.get(other, Decimal(0)))
     if other in planned_high:
         other_marks.append(planned_high[other])
     if not other_marks:
