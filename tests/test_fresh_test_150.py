@@ -107,3 +107,18 @@ def test_paper_settings_screen_shows_percent_limits(tmp_path):
         assert "si:live_window_pct" in data
     finally:
         engine.ledger.close()
+
+
+def test_window_closed_message_is_plain(tmp_path):
+    engine = TradingEngine(_cfg(tmp_path, bankroll_usd=150))
+    try:
+        engine.portfolio.realized = D("15.31")
+        win = engine._window_closed_text("Up", D("7.469643"))
+        assert win == "✅ +$7.47 за 5 минут (победил «Вверх»)\nНа счёте $165.31 · с начала теста +$15.31"
+        loss = engine._window_closed_text("Down", D("-4.481707"))
+        assert loss.startswith("🔻 −$4.48 за 5 минут (победил «Вниз»)")
+        assert engine._window_closed_text("Up", D("0")).startswith("➖ $0 за 5 минут")
+        engine.portfolio.realized = D("-3")
+        assert engine._window_closed_text("Up", D("1")).endswith("На счёте $147.00 · с начала теста −$3.00")
+    finally:
+        engine.ledger.close()

@@ -5117,13 +5117,22 @@ class TradingEngine:
             pnl=total, payout=str(payout), overwrite=True,
         )
         window.reported = True
-        word = "Вверх" if winner == "Up" else "Вниз"
-        self._note(
-            "INFO",
-            f"Окно закрыто · победил {word} · выплата ${payout} · итог ${total}",
-            notify=True,
-        )
+        self._note("INFO", self._window_closed_text(winner, total), notify=True)
         self._persist()
+
+    def _window_closed_text(self, winner: str, total: Decimal) -> str:
+        """Plain words for the owner: what this 5 minutes earned and where the account stands."""
+        word = "Вверх" if winner == "Up" else "Вниз"
+        cents = Decimal("0.01")
+        won = total.quantize(cents)
+        mark = "✅" if won > 0 else ("🔻" if won < 0 else "➖")
+        result = f"+${won}" if won > 0 else (f"−${-won}" if won < 0 else "$0")
+        start = self.portfolio.initial_cash
+        balance = (start + self.portfolio.realized).quantize(cents)
+        since = (balance - start).quantize(cents)
+        since_text = f"+${since}" if since > 0 else (f"−${-since}" if since < 0 else "$0")
+        return (f"{mark} {result} за 5 минут (победил «{word}»)\n"
+                f"На счёте ${balance} · с начала {'теста ' if self.mode != 'live' else ''}{since_text}")
 
     def _report_if_closed(self, window: Window) -> None:
         book = self.portfolio.markets.get(window.slug)
