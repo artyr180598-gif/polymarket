@@ -4833,8 +4833,8 @@ class TradingEngine:
         with self.portfolio.source("live:balance"):
             self.portfolio.adjust_capital(amount, allow_zero=True)
         self._persist()
-        word = "Пополнение" if amount > 0 else "Вывод"
-        self._note("INFO", f"{word} учтено: {'+' if amount > 0 else '−'}${abs(amount)}. "
+        word = "Пополнение учтено" if amount > 0 else "Вывод учтён"
+        self._note("INFO", f"{word}: {'+' if amount > 0 else '−'}${abs(amount)}. "
                            f"Капитал бота теперь ${self._live_base()} (это не прибыль и не убыток).", notify=True)
         return amount
 
