@@ -224,11 +224,15 @@ class BotConfig:
     # and trades only after the owner switches it on in Telegram.
     live_enabled: bool = False
     live_db_path: str = ""
-    live_capital_usd: float = 100.0
-    live_window_risk_usd: float = 20.0
-    live_total_exposure_usd: float = 60.0
+    # Capital is read from the exchange balance; LIVE_CAPITAL_USD is only an
+    # optional ceiling (0 = use the whole balance). Limits are a share of that
+    # capital: 0 = the same proportions as the paper bot.
+    live_capital_usd: float = 0.0
+    live_window_pct: float = 0.0
+    live_total_pct: float = 0.0
+    live_daily_loss_pct: float = 20.0
+    live_clip_ratio: float = 0.2
     live_rung_shares: float = 5.0
-    live_daily_loss_usd: float = 20.0
     # Dedicated trading account (owner's decision 02.12): the Deposit Wallet
     # address (public), its owner key and the Relayer API key (secrets: merge
     # and redeem need the owner signer). Keep only trading money on it.
@@ -335,17 +339,26 @@ class BotConfig:
         import dataclasses
 
         base = os.path.dirname(os.path.abspath(self.db_path)) or "."
-        capital = float(self.live_capital_usd)
+        # Same proportions as the paper maker account unless set explicitly.
+        paper_bank = float(self.maker_bankroll_usd or self.bankroll_usd) or 1.0
+        window_pct = float(self.live_window_pct) or min(25.0, 100.0 * float(self.max_window_risk_usd) / paper_bank)
+        total_pct = float(self.live_total_pct) or min(80.0, 100.0 * float(self.max_total_exposure_usd) / paper_bank)
+        clip_ratio = min(1.0, float(self.order_clip_usd) / max(float(self.max_window_risk_usd), 1.0))
+        # Everything money-sized starts at zero: the real numbers are set from
+        # the exchange balance when the account connects (engine._live_resize).
         return dataclasses.replace(
             self,
             trading_mode="live",
             db_path=self.live_db_path or os.path.join(base, "polybot-live.db"),
-            bankroll_usd=capital,
-            max_window_risk_usd=min(float(self.live_window_risk_usd), capital),
-            max_total_exposure_usd=min(float(self.live_total_exposure_usd), capital),
+            bankroll_usd=0.0,
+            live_window_pct=round(window_pct, 3),
+            live_total_pct=round(total_pct, 3),
+            live_clip_ratio=round(clip_ratio, 4),
+            max_window_risk_usd=0.0,
+            max_total_exposure_usd=0.0,
             rung_shares=float(self.live_rung_shares),
-            order_clip_usd=min(float(self.order_clip_usd), float(self.live_window_risk_usd)),
-            max_daily_loss_usd=float(self.live_daily_loss_usd),
+            order_clip_usd=0.0,
+            max_daily_loss_usd=0.0,
             max_consecutive_losses=0,
             maker_trade_through=False,
             maker_twin=False,
@@ -480,11 +493,11 @@ class BotConfig:
             maker_twin_db_path=os.getenv("MAKER_TWIN_DB_PATH", "").strip(),
             live_enabled=_flag("LIVE_ENABLED", "false"),
             live_db_path=os.getenv("LIVE_DB_PATH", "").strip(),
-            live_capital_usd=_float("LIVE_CAPITAL_USD", 100.0, 5.0, 1_000_000.0),
-            live_window_risk_usd=_float("LIVE_WINDOW_RISK_USD", 20.0, 5.0, 100_000.0),
-            live_total_exposure_usd=_float("LIVE_TOTAL_EXPOSURE_USD", 60.0, 5.0, 1_000_000.0),
+            live_capital_usd=_float("LIVE_CAPITAL_USD", 0.0, 0.0, 1_000_000.0),
+            live_window_pct=_float("LIVE_WINDOW_RISK_PCT", 0.0, 0.0, 25.0),
+            live_total_pct=_float("LIVE_TOTAL_EXPOSURE_PCT", 0.0, 0.0, 80.0),
+            live_daily_loss_pct=_float("LIVE_DAILY_LOSS_PCT", 20.0, 0.0, 50.0),
             live_rung_shares=_float("LIVE_RUNG_SHARES", 5.0, 5.0, 10_000.0),
-            live_daily_loss_usd=_float("LIVE_DAILY_LOSS_USD", 20.0, 1.0, 1_000_000.0),
             polymarket_deposit_wallet=os.getenv("POLYMARKET_DEPOSIT_WALLET", "").strip(),
             polymarket_private_key=os.getenv("POLYMARKET_PRIVATE_KEY", "").strip(),
             polymarket_relayer_api_key=os.getenv("POLYMARKET_RELAYER_API_KEY", "").strip(),

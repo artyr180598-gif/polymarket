@@ -93,6 +93,10 @@ SETTINGS_SPEC: dict[str, tuple] = {
     "max_total_exposure_usd": ("float", 10.0, 1000000.0),
     "max_daily_loss_usd": ("float", 0.0, 1000000.0),
     "max_consecutive_losses": ("int", 0, 1000),
+    # Real account: limits as a share of the money on the exchange.
+    "live_window_pct": ("float", 0.5, 25.0),
+    "live_total_pct": ("float", 1.0, 80.0),
+    "live_daily_loss_pct": ("float", 0.0, 50.0),
     "enabled_timeframes": ("timeframes",),
 }
 
@@ -587,6 +591,10 @@ class TradingEngine:
         self._live_checked_at = 0.0
         self._live_rpc = ""
         self._live_restrictions: dict[str, Any] = {}
+        self._live_unfunded = False
+        self._live_drift_stop = False
+        self._live_deposit_seen = 0
+        self.live_was_on = False
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -725,6 +733,8 @@ class TradingEngine:
         saved[key] = normalized
         self.ledger.save_settings(saved)
         setattr(self.cfg, key, normalized)
+        if key.startswith("live_"):
+            self._live_resize()
         if key == "copy_scale" and self.cfg.copy_size_mode == "scale":
             self.cfg.copy_scale_auto = False
         if key in ("copy_scale", "copy_adaptive_utilization"):
@@ -1310,6 +1320,8 @@ class TradingEngine:
     def pause(self) -> None:
         self.manual_pause = True
         self.paused = True
+        if self.mode == "live":
+            self._set_live_armed(False)
         self._cancel_all()
         if self.mode == "live" and getattr(self.paper, "client", None) is not None:
             try:
@@ -1338,6 +1350,8 @@ class TradingEngine:
         self.manual_pause = False
         self.paused = False
         self._persist()
+        if self.mode == "live":
+            self._set_live_armed(True)
         self._note("INFO", "Торговля включена", notify=True)
 
     def set_preset(self, key: str) -> bool:
@@ -4487,7 +4501,8 @@ class TradingEngine:
             break
         self._note_once(
             f"tape-error:{condition_id[:10]}", "ERROR",
-            f"Лента сделок рынка не ответила после повтора ({last}) {condition_id[:10]}", 60,
+            f"Лента сделок рынка не ответила после повтора ({last}) {condition_id[:10]} — "
+            "проверка повторится автоматически", 60,
         )
         return None
 
@@ -4586,7 +4601,9 @@ class TradingEngine:
                 stop_older_than=oldest_unseen,
             )
         if taker is None:
-            self._note("ERROR", f"Лента тейкера недоступна, филлы пропущены {window.condition_id[:10]}")
+            # Nothing is marked seen: the same prints are counted on the next poll.
+            self._note("WARNING", f"Лента сделок временно недоступна — исполнения будут засчитаны "
+                                  f"на следующей проверке {window.condition_id[:10]}")
             return []
         self._last_tape_rows = full
         self._warn_if_tape_stale(window, full)
@@ -4696,6 +4713,12 @@ class TradingEngine:
         except Exception as exc:  # noqa: BLE001
             self._note_once(f"live-redeem:{window.slug}", "ERROR", f"REDEEM на бирже не прошёл ({window.slug}): {exc}", 60)
 
+    def _set_live_armed(self, value: bool) -> None:
+        try:
+            self.ledger.set_flag("live_armed", value)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("live armed flag: %s", exc)
+
     async def _live_start(self) -> None:
         """Connect the real account; any problem keeps it stopped."""
         try:
@@ -4733,8 +4756,14 @@ class TradingEngine:
             return
         self._tasks.append(asyncio.create_task(self.paper.run(), name="live-broker"))
         self._tasks.append(asyncio.create_task(self._live_reconcile_loop(), name="live-reconcile"))
+        try:
+            self.live_was_on = self.ledger.get_flag("live_armed")
+        except Exception:  # noqa: BLE001
+            self.live_was_on = False
         self._note("INFO", f"Реальный счёт подключён. Баланс на бирже ${self._live_balance}. "
-                           "Торговля выключена, включение — только вручную.", notify=True)
+                           "Торговля выключена, включение — только вручную."
+                           + (" До перезапуска реальная торговля была ВКЛЮЧЕНА." if self.live_was_on else ""),
+                   notify=True)
 
     async def _live_check_restrictions(self, client: Any) -> None:
         """Read-only: can this account open positions, and where does Polymarket see the server."""
@@ -4757,28 +4786,135 @@ class TradingEngine:
             except Exception as exc:  # noqa: BLE001
                 self._note_once("live-geoblock", "WARNING", f"Не удалось проверить страну сервера: {exc}", 300)
 
+    LIVE_MIN_CAPITAL = D("25")    # below this the exchange minimum (5 shares) leaves no room for a ladder
+    LIVE_MIN_WINDOW = 10.0
+
+    def _live_base(self) -> Decimal:
+        """Money the real account works with, at cost (cash + orders + open positions)."""
+        return usdc(self.portfolio.initial_cash + self.portfolio.realized)
+
+    def _live_resize(self) -> None:
+        """Limits follow the money on the exchange: same shares as the paper bot,
+        with floors so the exchange minimum order still fits."""
+        if self.mode != "live":
+            return
+        cfg = self.cfg
+        base = float(self._live_base())
+        window = min(max(base * cfg.live_window_pct / 100, self.LIVE_MIN_WINDOW), base * 0.25)
+        total = min(max(base * cfg.live_total_pct / 100, 3 * window), base * 0.80)
+        clip = min(max(window * cfg.live_clip_ratio, 3.0), window)
+        cfg.bankroll_usd = round(base, 2)
+        cfg.max_window_risk_usd = round(max(window, 0.0), 2)
+        cfg.max_total_exposure_usd = round(max(total, 0.0), 2)
+        cfg.order_clip_usd = round(max(clip, 0.0), 2)
+        cfg.max_daily_loss_usd = round(base * cfg.live_daily_loss_pct / 100, 2)
+
+    def _live_chain_pending(self) -> bool:
+        """A merge or payout is on its way on chain but not booked yet."""
+        for window in self.windows.values():
+            if window.live_merge_task is not None and not window.live_merge_task.done():
+                return True
+            if window.live_merge_done is not None:
+                return True
+            if window.live_redeem_task is not None and (not window.live_redeem_task.done()
+                                                        or (window.live_redeemed and not window.resolved)):
+                return True
+        return False
+
+    def _live_quiet(self) -> bool:
+        return (not self.paper.orders and not self.paper.ghosts
+                and self.portfolio.reserved == 0 and not self._live_chain_pending())
+
+    def _live_book_flow(self, amount: Decimal) -> Decimal:
+        """A deposit (+) or withdrawal (−) on the exchange: capital, not profit."""
+        amount = usdc(amount)
+        if abs(amount) < D("0.01"):
+            return _ZERO
+        with self.portfolio.source("live:balance"):
+            self.portfolio.adjust_capital(amount, allow_zero=True)
+        self._persist()
+        word = "Пополнение" if amount > 0 else "Вывод"
+        self._note("INFO", f"{word} учтено: {'+' if amount > 0 else '−'}${abs(amount)}. "
+                           f"Капитал бота теперь ${self._live_base()} (это не прибыль и не убыток).", notify=True)
+        return amount
+
+    def _live_sync_capital(self, balance: Decimal) -> None:
+        """Make the bot's money equal the exchange balance (or the LIVE_CAPITAL_USD ceiling)."""
+        book = self.portfolio.cash + self.portfolio.reserved
+        positions = self._live_base() - book
+        target = balance
+        cap = D(str(self.cfg.live_capital_usd or 0))
+        if cap > 0:
+            target = min(balance, max(cap - positions, _ZERO))
+        try:
+            self._live_book_flow(target - book)
+        except ValueError as exc:
+            self._note("ERROR", f"Не удалось учесть баланс биржи: {exc}", notify=True)
+        self._live_offset = balance - (self.portfolio.cash + self.portfolio.reserved)
+
+    def _live_update_funding(self) -> None:
+        base = self._live_base()
+        self._live_unfunded = base < self.LIVE_MIN_CAPITAL
+        if self._live_unfunded:
+            self._live_error = (f"на бирже ${usdc(self._live_balance or _ZERO)}, для торговли нужно минимум "
+                                f"${self.LIVE_MIN_CAPITAL} — пополните счёт")
+            if not self.paused:
+                self.pause()
+        elif self._live_error.startswith("на бирже $"):
+            self._live_error = ""
+
     async def _live_reconcile(self, *, initial: bool = False) -> None:
-        """Exchange collateral must move exactly like the book's cash + reserve."""
+        """The bot's money must move exactly like the exchange collateral.
+
+        While stopped and idle the bot simply takes the exchange balance
+        (deposits and withdrawals are booked as capital). While trading,
+        money that arrives and stays is a deposit; money that disappears
+        is a mismatch and stops trading.
+        """
         balance = await self.paper.collateral_balance()
         self._live_balance = balance
         self._live_checked_at = time.time()
-        book = self.portfolio.cash + self.portfolio.reserved
-        if initial or self._live_offset is None:
-            self._live_offset = balance - book
-            if self._live_offset < D("-0.01"):
-                self._live_error = (f"на бирже ${balance}, а по учёту бота нужно ${book}: "
-                                    "пополните счёт или уменьшите LIVE_CAPITAL_USD")
+        if initial or self._live_offset is None or (
+                self.paused and not self._live_drift_stop and self._live_quiet()):
+            self._live_sync_capital(balance)
+            self._live_resize()
+            self._live_update_funding()
+            self._live_mismatch = 0
+            self._live_deposit_seen = 0
             return
+        book = self.portfolio.cash + self.portfolio.reserved
         drift = (balance - book) - self._live_offset
-        tolerance = max(D("0.50"), D(str(self.cfg.bankroll_usd)) * D("0.01"))
-        if abs(drift) > tolerance:
+        tolerance = max(D("0.50"), self._live_base() * D("0.01"))
+        if drift > tolerance and not self._live_chain_pending():
+            # Seen twice in a row (60 s), so a payout in flight is not taken for a deposit.
+            self._live_mismatch = 0
+            self._live_deposit_seen += 1
+            if self._live_deposit_seen >= 2:
+                cap = D(str(self.cfg.live_capital_usd or 0))
+                flow = drift if cap <= 0 else min(drift, max(cap - self._live_base(), _ZERO))
+                self._live_book_flow(flow)
+                self._live_offset = balance - (self.portfolio.cash + self.portfolio.reserved)
+                self._live_resize()
+                self._live_update_funding()
+                self._live_deposit_seen = 0
+            return
+        self._live_deposit_seen = 0
+        if drift < -tolerance:
             self._live_mismatch += 1
         else:
             self._live_mismatch = 0
         if self._live_mismatch >= 3 and not self.paused:
+            self._live_drift_stop = True
             self._live_error = f"баланс на бирже расходится с учётом на ${usdc(drift)}"
             self.pause()
             self._note("ERROR", "Реальный счёт остановлен: " + self._live_error, notify=True)
+
+    async def live_accept_balance(self) -> None:
+        """Owner checked a mismatch stop: take the exchange balance as the truth."""
+        self._live_drift_stop = False
+        if self._live_error.startswith("баланс на бирже расходится"):
+            self._live_error = ""
+        await self._live_reconcile(initial=True)
 
     async def _live_reconcile_loop(self) -> None:
         while self.running:
@@ -4803,6 +4939,16 @@ class TradingEngine:
             "daily_stop": self.cfg.max_daily_loss_usd,
             "rpc": self._live_rpc,
             "restrictions": dict(self._live_restrictions),
+            "unfunded": self._live_unfunded,
+            "drift_stop": self._live_drift_stop,
+            "base": str(self._live_base()) if self.mode == "live" else None,
+            "cap": self.cfg.live_capital_usd,
+            "min_capital": str(self.LIVE_MIN_CAPITAL),
+            "window_pct": self.cfg.live_window_pct,
+            "total_pct": self.cfg.live_total_pct,
+            "daily_pct": self.cfg.live_daily_loss_pct,
+            "clip": self.cfg.order_clip_usd,
+            "was_on": self.live_was_on,
             "broker": status,
         }
 
@@ -5234,7 +5380,9 @@ class TradingEngine:
                         + (f" ({sp['last_error']})" if sp["last_error"] else ""))
             if self.mode == "live":
                 bs = self.paper.status()
-                if self._live_error:
+                if self._live_unfunded:
+                    add("live", "waiting", "реальный счёт ждёт пополнения: " + self._live_error)
+                elif self._live_error:
                     add("live", "error", "реальный счёт: " + self._live_error)
                 elif getattr(self.paper, "client", None) is None:
                     add("live", "warning", "реальный счёт не подключён к бирже")

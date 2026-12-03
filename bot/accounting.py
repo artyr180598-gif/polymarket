@@ -551,7 +551,7 @@ class Portfolio:
     def day_pnl(self, equity_now: Decimal) -> Decimal:
         return usdc(D(equity_now) - self.day_baseline)
 
-    def adjust_capital(self, amount: Decimal) -> Decimal:
+    def adjust_capital(self, amount: Decimal, *, allow_zero: bool = False) -> Decimal:
         """Add (or withdraw) virtual capital. Not income: realized is unchanged.
 
         initial_cash and cash move together, so the book-value identity and
@@ -562,7 +562,7 @@ class Portfolio:
             return _ZERO
         if self.cash + amount < 0:
             raise ValueError("нельзя вывести больше свободных денег")
-        if self.initial_cash + amount <= 0:
+        if self.initial_cash + amount < 0 or (self.initial_cash + amount == 0 and not allow_zero):
             raise ValueError("стартовый капитал должен остаться положительным")
         self.cash = usdc(self.cash + amount)
         self.initial_cash = usdc(self.initial_cash + amount)
