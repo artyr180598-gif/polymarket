@@ -931,6 +931,31 @@ def live_short(view: dict) -> str:
     return "выключен (включается только вами)"
 
 
+def buys(rows: list[dict]) -> tuple[str, dict]:
+    """Bought per market, one short line each."""
+    lines = ["🛒 <b>Покупки</b> · последние рынки (время UTC)", ""]
+    for m in rows:
+        end = time.strftime("%H:%M", time.gmtime(m["end"])) if m.get("end") else "?"
+        parts = [f"до {end}"]
+        if m.get("Up"):
+            parts.append(f"Вверх {shares_txt(m['Up'])} шт")
+        if m.get("Down"):
+            parts.append(f"Вниз {shares_txt(m['Down'])} шт")
+        parts.append(f"{usd(m['spent'])}")
+        result = m.get("result")
+        if result is None:
+            parts.append("⏳ идёт")
+        else:
+            won = dec(result) or 0
+            parts.append(("✅ " if won > 0 else "🔻 " if won < 0 else "➖ ") + usd(result, sign=True))
+        lines.append(" · ".join(parts))
+    if not rows:
+        lines.append("Пока ничего не куплено.")
+    else:
+        lines += ["", "Вверх/Вниз — сколько акций куплено, $ — сколько потрачено, в конце — итог рынка."]
+    return "\n".join(lines), kb([btn("🔄 Обновить", "buy")], BACK)
+
+
 def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
                     live: dict | None = None) -> tuple[str, dict]:
     live_on = bool(live and live.get("trading"))
@@ -961,10 +986,10 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
         [switch],
         [btn("📊 Итоги" if live_on else "💼 Обычный счёт", "pf")]
         + ([btn("🛡 Осторожный счёт", "tw")] if twin is not None else []),
-        [btn("📈 Ставки сейчас", "pos:0"), btn("📜 История", "h:all:d:0")],
-        [btn("🤖 Что делает бот", "bot"), btn("⚙️ Настройки", "set")],
-        [btn("🧾 Проверка", "hl")] + ([btn("💵 Реальный счёт", "lv")] if live is not None else []),
-        [btn("❓ Помощь", "help")],
+        [btn("📈 Ставки сейчас", "pos:0"), btn("🛒 Покупки", "buy")],
+        [btn("📜 История", "h:all:d:0"), btn("🤖 Что делает бот", "bot")],
+        [btn("⚙️ Настройки", "set"), btn("🧾 Проверка", "hl")],
+        ([btn("💵 Реальный счёт", "lv")] if live is not None else []) + [btn("❓ Помощь", "help")],
     )
     return "\n".join(lines), keyboard
 
@@ -1098,15 +1123,12 @@ def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
                                   if daily else "выключен"),
             f"🎯 Осторожность: покупает, только если цена хотя бы на {cfg.get('maker_min_edge', 0) * 100:g}¢ ниже его оценки",
             f"⏱ Рынки: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])} · {', '.join(cfg['enabled_assets'])}",
-            "🔔 Сообщения о покупках: " + ("включены" if cfg.get("notify_fills", True) else "выключены"),
             "",
             "Чтобы изменить — нажмите кнопку и отправьте число. Бот спросит подтверждение.",
         ]
         return "\n".join(lines), kb(
             [btn("🏷 В один рынок, %", "si:live_window_pct"), btn("📊 Во всех сразу, %", "si:live_total_pct")],
             [btn("🛑 Стоп на день, %", "si:live_daily_loss_pct"), btn("💰 Добавить/снять деньги", "si:capital")],
-            [btn("🔕 Выключить сообщения о покупках" if cfg.get("notify_fills", True)
-                 else "🔔 Включить сообщения о покупках", "tg:notify_fills")],
             tf_row[:3], tf_row[3:],
             BACK,
         )
@@ -1145,9 +1167,11 @@ MAKER_HELP = {
     "buttons": ("Что делают кнопки", [
         "📈 Ставки сейчас — что куплено в идущих рынках и сколько это даёт сейчас (обновляется само).",
         "📜 История — покупки 🛒, обмены пар на $1 🔁 и итоги рынков 🏁.",
-        "📊 Итоги — прибыль, рынки в плюс и в минус, где сейчас деньги.",
+        "🛒 Покупки — сколько куплено в каждом рынке, за сколько и чем он закончился.",
+        "💼 Обычный счёт — прибыль, рынки в плюс и в минус, где сейчас деньги.",
+        "🛡 Осторожный счёт — то же для второго учебного счёта, который считает строже.",
         "🤖 Что делает бот — открытые рынки, оценка бота, заявки; пауза и запуск.",
-        "⚙️ Настройки — сколько бот может ставить, стоп на день, уведомления о покупках.",
+        "⚙️ Настройки — сколько бот может ставить и стоп на день.",
         "🧾 Проверка — всё ли работает и сходятся ли деньги.",
         "🔀 — переключение учебных и реальных денег (реальные — только с подтверждением).",
         "💵 Реальный счёт — деньги на бирже и реальная торговля.",

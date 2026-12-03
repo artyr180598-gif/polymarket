@@ -106,42 +106,33 @@ def _filled_engine(tmp_path, **kw):
     return engine, sent
 
 
-def test_buys_are_reported_once_per_market_in_plain_words(tmp_path):
+def test_buys_never_go_to_the_chat_and_have_their_own_screen(tmp_path):
     engine, sent = _filled_engine(tmp_path)
     try:
-        engine._flush_fill_notes()
-        assert sent == [], "waits a few seconds to group the fills"
-        engine._flush_fill_notes(force=True)
-        assert len(sent) == 1
-        text = sent[0]
-        assert text.startswith("🛒 Купил · BTC рынок до ")
-        assert "«Вверх» 5 шт по 52¢ = $2.60" in text, "split fills at one price are one line"
-        assert "«Вверх» 5 шт по 51¢ = $2.55" in text and "«Вниз» 5 шт по 44¢ = $2.20" in text
-        assert text.endswith("В рынке: Вверх 10 · Вниз 5 (пар 5)")
-        engine._flush_fill_notes(force=True)
-        assert len(sent) == 1, "nothing twice"
-    finally:
-        engine.ledger.close()
-
-
-def test_buy_messages_can_be_switched_off(tmp_path):
-    engine, sent = _filled_engine(tmp_path, notify_fills=False)
-    try:
-        engine._flush_fill_notes(force=True)
-        assert sent == []
-    finally:
-        engine.ledger.close()
-
-
-def test_buy_message_says_when_pairs_were_exchanged(tmp_path):
-    """Local run 03.12: «bought Down 5 · В рынке: Вверх 0 · Вниз 0» — the pair
-    had been exchanged for $1 and the message did not say so."""
-    engine, sent = _filled_engine(tmp_path)
-    try:
+        assert not any("Купил" in t or "🛒" in t for t in sent), "no message per buy in the chat"
         assert asyncio.run(engine._merge(engine.windows[SLUG])) > 0
-        engine._flush_fill_notes(force=True)
-        text = sent[-1]
-        assert "🔁 Обменял 5 пар «Вверх+Вниз» на $1: +$0.22" in text
-        assert text.endswith("В рынке: Вверх 5 · Вниз 0")
+        assert not any("Обменял" in t for t in sent)
+        ctl = TelegramController(engine)
+        menu, menu_kb = asyncio.run(ctl.handle("menu", callback=True))
+        assert "'buy'" in str(menu_kb) and "🛒 Покупки" in str(menu_kb)
+        text, _ = asyncio.run(ctl.handle("buy", callback=True))
+        lines = [ln for ln in text.splitlines() if ln.startswith("до ")]
+        assert len(lines) == 1, text
+        assert "Вверх 10 шт" in lines[0] and "Вниз 5 шт" in lines[0], lines[0]
+        assert "$7.35" in lines[0] and "⏳ идёт" in lines[0], lines[0]
+    finally:
+        engine.ledger.close()
+
+
+def test_buys_screen_shows_the_result_of_a_closed_market(tmp_path):
+    engine, _ = _filled_engine(tmp_path)
+    try:
+        engine.portfolio.redeem(SLUG, "Up")
+        row = engine.buys_view()[0]
+        assert row["result"] == engine.portfolio.markets[SLUG].realized
+        from bot import tg_views as v
+        text, _ = v.buys(engine.buys_view())
+        assert "✅ +$" in text
+        assert "Пока ничего" in v.buys([])[0]
     finally:
         engine.ledger.close()

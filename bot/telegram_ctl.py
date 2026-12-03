@@ -381,6 +381,8 @@ class TelegramController:
                 twin = self.maker.statistics() if self.maker is not None and engine is not self.live else None
                 return v.maker_portfolio(engine.statistics(), engine.capital_view(), twin)
             return v.portfolio(engine.statistics(), engine.capital_view())
+        if head == "buy" and self._maker_mode:
+            return v.buys(engine.buys_view())
         if head == "bot":
             if self._maker_mode:
                 return v.maker_status(engine.health(), engine.maker_view())
