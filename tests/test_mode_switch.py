@@ -86,7 +86,7 @@ def test_real_on_holds_paper_and_off_waits_for_every_result_then_checks_the_bala
         assert not any("учебная" in t for t in chat) and any("реальная" in t for t in chat), chat
 
         menu, kb = await s.ctl.handle("m", callback=True)
-        assert "реальный режим" in menu and "lv:off" in _buttons(kb)
+        assert "Режим: 💵 <b>РЕАЛЬНЫЕ деньги</b>" in menu and _buttons(kb)[:2] == ["lv:on", "lv:off"]
         assert "lv:buy" in _buttons(kb) and "lv:pos:0" in _buttons(kb) and "lv:bot" in _buttons(kb)
         status, status_kb = await s.ctl.handle("lv:bot", callback=True)
         assert "pause" not in _buttons(status_kb) and "resume" not in _buttons(status_kb), \
@@ -111,7 +111,7 @@ def test_real_on_holds_paper_and_off_waits_for_every_result_then_checks_the_bala
         assert s.switch.mode == "stopping", "a bet is still open"
         assert s.paper.paused and s.paper.held
         menu, kb = await s.ctl.handle("m", callback=True)
-        assert "выключаются" in menu and "итог рынков: 1" in menu
+        assert "реальный счёт выключается" in menu and "итог рынков: 1" in menu
 
         # The market ends and pays out on chain, then the books.
         s.live._session = object()
@@ -131,7 +131,7 @@ def test_real_on_holds_paper_and_off_waits_for_every_result_then_checks_the_bala
         assert "+$3.60" in final[0]
         assert not s.live.ledger.get_flag("mode_live") and not s.live.ledger.get_flag("mode_stopping")
         menu, kb = await s.ctl.handle("m", callback=True)
-        assert "lv:on" in _buttons(kb) and "реальный режим" not in menu
+        assert _buttons(kb)[:2] == ["lv:on", "lv:off"] and "учебные деньги" in menu
 
     try:
         asyncio.run(go())

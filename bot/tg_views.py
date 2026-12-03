@@ -802,6 +802,17 @@ def live_not_configured() -> tuple[str, dict]:
             "POLYMARKET_RELAYER_API_KEY_ADDRESS (см. docs/LIVE_RU.md)."), kb(BACK)
 
 
+def on_off_row() -> list[dict]:
+    """Two separate buttons, always in the same place."""
+    return [btn("▶️ Включить реальный счёт", "lv:on"), btn("⏹ Выключить реальный счёт", "lv:off")]
+
+
+def mode_line(mode: str) -> str:
+    return {"live": "Режим: 💵 <b>РЕАЛЬНЫЕ деньги</b>",
+            "stopping": "Режим: ⏳ <b>реальный счёт выключается</b>"}.get(
+        mode, "Режим: 📘 <b>учебные деньги</b> (реальный счёт выключен)")
+
+
 def wind_down_text(switch: dict) -> list[str]:
     """What the real account still finishes before paper trading comes back."""
     if (switch or {}).get("mode") != "stopping":
@@ -830,6 +841,7 @@ def live_screen(view: dict, stats: dict, health: dict, switch: dict | None = Non
     mode = (switch or {}).get("mode", "paper")
     lines = [
         "💵 <b>Реальный счёт</b> (настоящие деньги)",
+        mode_line(mode),
         "",
         "Сейчас: " + live_state_text(view),
         *wind_down_text(switch or {}),
@@ -859,11 +871,7 @@ def live_screen(view: dict, stats: dict, health: dict, switch: dict | None = Non
     rows = []
     if view.get("drift_stop"):
         rows.append([btn("✅ Принять баланс биржи", "lv:accept")])
-    if view.get("trading"):
-        rows.append([btn("⏹ Остановить реальные деньги → учебные", "lv:off")])
-    elif view.get("connected") and not view.get("error"):
-        rows.append([btn("▶️ Продолжить реальную торговлю" if mode == "stopping"
-                         else "▶️ Запустить реальную торговлю", "lv:on")])
+    rows.append(on_off_row())
     rows.append([btn("📈 Ставки", "lv:pos:0"), btn("🛒 Покупки", "lv:buy")])
     rows.append([btn("📜 История", "lv:h:all:d:0"), btn("🤖 Что делает бот", "lv:bot")])
     rows.append([btn("⚙️ Сколько ставить", "lv:set"), btn("🧾 Проверка", "lv:hl")])
@@ -987,12 +995,13 @@ def live_main_menu(view: dict, stats: dict, switch: dict, twin: dict | None = No
     """Main screen while real money trades (or is winding down)."""
     stopping = switch.get("mode") == "stopping"
     approx = "" if stats.get("valuation_complete") else " ≈"
-    head = ("⏳ <b>Реальные деньги выключаются</b>" if stopping
-            else ("🟢 <b>Торгует на РЕАЛЬНЫЕ деньги</b>" if view.get("trading")
+    head = ("Новых ставок нет, ждём итогов купленного." if stopping
+            else ("🟢 торгует" if view.get("trading")
                   else ("🔴 <b>Реальная торговля остановлена</b> — " + esc(view["error"]) if view.get("error")
                         else "🛑 <b>Стоп на день</b> — новые ставки завтра (UTC), купленное ждёт итога")))
     lines = [
-        "🤖 <b>PolyBot</b> · 💵 реальный режим",
+        "🤖 <b>PolyBot</b>",
+        mode_line(switch.get("mode", "live")),
         head,
         "",
         "💵 <b>Реальный счёт</b>",
@@ -1005,14 +1014,9 @@ def live_main_menu(view: dict, stats: dict, switch: dict, twin: dict | None = No
     if paper is not None:
         lines.append(f"💼 Обычный: {usd(paper.get('total_pnl'), sign=True)}"
                      + (f" · 🛡 Осторожный: {usd(twin.get('total_pnl'), sign=True)}" if twin is not None else ""))
-    if stopping:
-        first = [btn("🔄 Обновить", "m")]
-        if view.get("connected") and not view.get("error"):
-            first.append(btn("▶️ Продолжить реальную", "lv:on"))
-    else:
-        first = [btn("⏹ Остановить реальные деньги → учебные", "lv:off")]
     return "\n".join(lines), kb(
-        first,
+        on_off_row(),
+        *([[btn("🔄 Обновить", "m")]] if stopping else []),
         [btn("📈 Ставки сейчас", "lv:pos:0"), btn("🛒 Покупки", "lv:buy")],
         [btn("📜 История", "lv:h:all:d:0"), btn("🤖 Что делает бот", "lv:bot")],
         [btn("⚙️ Сколько ставить", "lv:set"), btn("🧾 Проверка", "lv:hl")],
@@ -1027,8 +1031,8 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
     approx = "" if stats.get("valuation_complete") else " ≈"
     lines = [
         f"🤖 <b>PolyBot</b> · {SHORT_STATUS.get(health.get('status', ''), '❔')}",
-        ("🟢 <b>Торгует на РЕАЛЬНЫЕ деньги</b>" if live_on
-         else "Сейчас учебные деньги — виртуальные, настоящие не тратятся"),
+        (mode_line("live") if live_on else mode_line("paper")),
+        *([] if live_on else ["Учебные деньги виртуальные — настоящие не тратятся."]),
         "",
         ("💵 <b>Реальный счёт</b>" if live_on else "💼 <b>Обычный счёт</b>"),
         f"💰 На счёте: <b>{usd(stats.get('equity'))}</b>{approx} (старт {usd(stats.get('initial'))})",
@@ -1045,10 +1049,8 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
         lines.append("≈ — часть рынков ещё идёт, сумма по текущим ценам")
     # The mode switch is always on the screen; if real trading cannot start
     # yet, the next screen says why.
-    switch = (btn("⏹ Остановить реальные деньги → учебные", "lv:off") if live_on
-              else btn("▶️ Сейчас учебные деньги → включить реальные", "lv:on"))
     keyboard = kb(
-        [switch],
+        on_off_row(),
         [btn("📊 Итоги" if live_on else "💼 Обычный счёт", "pf")]
         + ([btn("🛡 Осторожный счёт", "tw")] if twin is not None else []),
         [btn("📈 Ставки сейчас", "pos:0"), btn("🛒 Покупки", "buy")],
