@@ -594,17 +594,23 @@ def test_main_menu_switches_real_on_and_back_to_paper_with_one_tap(tmp_path):
         await engine._live_start()
         ctl = TelegramController(paper, live=engine)
         menu, kb = await ctl.handle("m", callback=True)
-        assert "lv:on" in _buttons(kb) and "учебные" in menu
+        assert _buttons(kb)[:2] == ["lv:on", "lv:off"] and "учебные деньги" in menu
         text, kb = await ctl.handle("lv:on", callback=True)
         assert engine.paused
         text, _ = await ctl.handle(_confirm_token(kb), callback=True)
         assert not engine.paused, "real trading starts right after ✅"
         menu, kb = await ctl.handle("m", callback=True)
-        assert "РЕАЛЬНЫЕ деньги" in menu and "lv:off" in _buttons(kb) and "lv:on" not in _buttons(kb)
+        assert "Режим: 💵 <b>РЕАЛЬНЫЕ деньги</b>" in menu and _buttons(kb)[:2] == ["lv:on", "lv:off"]
+        text, _ = await ctl.handle("lv:on", callback=True)
+        assert "уже включён" in text, "pressing «включить» again only says so"
         text, kb = await ctl.handle("lv:off", callback=True)
-        assert engine.paused
+        assert engine.paused and "выключен" in text
+        await ctl.switch.tick()
         menu, kb = await ctl.handle("m", callback=True)
-        assert "lv:on" in _buttons(kb) and "РЕАЛЬНЫЕ деньги" not in menu
+        assert _buttons(kb)[:2] == ["lv:on", "lv:off"] and "учебные деньги" in menu
+        assert "РЕАЛЬНЫЕ деньги" not in menu
+        text, _ = await ctl.handle("lv:off", callback=True)
+        assert "уже выключен" in text, "pressing «выключить» again only says so"
         await asyncio.sleep(0)
     try:
         asyncio.run(go())
@@ -830,8 +836,9 @@ def test_mode_switch_is_always_on_the_main_screen(tmp_path):
         await engine._live_start()
         ctl = TelegramController(paper, live=engine)
         menu, kb = await ctl.handle("m", callback=True)
-        first = kb["inline_keyboard"][0][0]
-        assert first["callback_data"] == "lv:on" and "учебные" in first["text"]
+        first, second = kb["inline_keyboard"][0][:2]
+        assert first["callback_data"] == "lv:on" and first["text"] == "▶️ Включить реальный счёт"
+        assert second["callback_data"] == "lv:off" and second["text"] == "⏹ Выключить реальный счёт"
         text, kb = await ctl.handle("lv:on", callback=True)
         assert "пока нельзя" in text and "пополните" in text.lower() and engine.paused
         assert not any(d.startswith("ok:") for d in _buttons(kb)), "no confirmation offered without money"
@@ -840,8 +847,7 @@ def test_mode_switch_is_always_on_the_main_screen(tmp_path):
         text, kb = await ctl.handle("lv:on", callback=True)
         await ctl.handle(_confirm_token(kb), callback=True)
         menu, kb = await ctl.handle("m", callback=True)
-        first = kb["inline_keyboard"][0][0]
-        assert first["callback_data"] == "lv:off" and "Остановить реальные" in first["text"]
+        assert [b["callback_data"] for b in kb["inline_keyboard"][0]] == ["lv:on", "lv:off"]
         text, _ = await ctl.handle("lv:off", callback=True)
         assert engine.paused and "выключена" in text
         await asyncio.sleep(0)

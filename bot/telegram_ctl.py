@@ -788,7 +788,7 @@ class TelegramController:
         if rest == "on":
             view = live.live_view()
             if not live.paused:
-                note = "Реальные деньги уже включены."
+                note = "Реальный счёт уже включён и торгует."
             elif view.get("unfunded"):
                 note = ("⏳ Включить реальные деньги пока нельзя: на Polymarket мало денег "
                         f"(сейчас {v.usd(view.get('balance'))}, нужно хотя бы {v.usd(view.get('min_capital'))}).\n"
@@ -811,8 +811,14 @@ class TelegramController:
                     "бот перестанет ставить, дождётся итогов купленного, сверит баланс с биржей и включит учебные.",
                     token, back="m")
         elif rest == "off":
-            self.switch.stop_live()
-            note = self._stop_note("⏹ Реальная торговля выключена: новых ставок нет, заявки на бирже отменяются.")
+            if self.switch.mode == "stopping":
+                note = ("⏳ Реальный счёт уже выключается: ждём итогов купленного, "
+                        "потом сверка баланса и включение учебных счетов.")
+            elif self.switch.mode == "paper" and live.paused and live.live_wind_down()["done"]:
+                note = "Реальный счёт уже выключен. Сейчас работают учебные счета."
+            else:
+                self.switch.stop_live()
+                note = self._stop_note("⏹ Реальный счёт выключен: новых ставок нет, заявки на бирже отменяются.")
         elif rest == "kill":
             self.switch.stop_live("все заявки отменены вами")
             note = self._stop_note("🛑 Все заявки на бирже отменяются, реальная торговля выключена.")
