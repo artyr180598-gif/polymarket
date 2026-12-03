@@ -5501,7 +5501,7 @@ class TradingEngine:
             if self.stream is not None:
                 st = self.stream.status()
                 if self.stream.healthy():
-                    add("stream", "ok", f"цены приходят мгновенно ({st['books']} рынков), "
+                    add("stream", "ok", f"цены приходят мгновенно (рынков: {(st['books'] + 1) // 2}), "
                         f"заявки пересчитываются каждые {self._loop_interval():g} с")
                 else:
                     add("stream", "warning" if live else "waiting",
