@@ -66,6 +66,8 @@ class TelegramController:
         # The open-bets screen keeps itself fresh: {"data", "message_id", "until", "body", "sent"}.
         self._auto: dict[str, Any] | None = None
         self._auto_task: asyncio.Task | None = None
+        # Pop-up text for the button just pressed (a refusal must be seen).
+        self._alert = ""
 
     # Backwards-compatible flag used by older tests/tools.
     @property
@@ -217,13 +219,15 @@ class TelegramController:
             await self._deliver(text, keyboard, edit_id, html)
             await asyncio.sleep(0.35)
 
-    async def _answer(self, callback_id: str, text: str = "") -> None:
+    async def _answer(self, callback_id: str, text: str = "", alert: bool = False) -> None:
         if not self._session or not callback_id:
             return
         try:
             payload = {"callback_query_id": callback_id}
             if text:
-                payload["text"] = text
+                payload["text"] = text[:200]
+            if alert:
+                payload["show_alert"] = True
             await self._post("answerCallbackQuery", payload)
         except Exception:  # noqa: BLE001
             pass
@@ -265,6 +269,7 @@ class TelegramController:
                 await self._answer(query.get("id", ""))
                 return
             data = query.get("data") or "m"
+            self._alert = ""
             reply, keyboard = await self.handle(data, callback=True)
             message_id = message.get("message_id")
             auto = self._auto_screen(data)
@@ -273,7 +278,9 @@ class TelegramController:
                               "body": reply, "sent": time.time()}
             elif self._auto and self._auto.get("message_id") == message_id:
                 self._auto = None
-            await self._answer(query.get("id", ""), "Обновлено")
+            alert = getattr(self, "_alert", "")
+            # A refusal pops up over the chat so it cannot be missed.
+            await self._answer(query.get("id", ""), alert or "Обновлено", alert=bool(alert))
             await self.send(self._stamp(reply, auto=auto), keyboard=keyboard, edit_id=message_id)
 
     # ---- self-refreshing open-bets screen ---------------------------------
@@ -790,12 +797,18 @@ class TelegramController:
             if not live.paused:
                 note = "Реальный счёт уже включён и торгует."
             elif view.get("unfunded"):
-                note = ("⏳ Включить реальные деньги пока нельзя: на Polymarket мало денег "
-                        f"(сейчас {v.usd(view.get('balance'))}, нужно хотя бы {v.usd(view.get('min_capital'))}).\n"
-                        "Пополните счёт — бот сам увидит деньги примерно за 30 секунд, потом нажмите кнопку ещё раз.")
+                self._alert = (f"Реальный счёт не включён: на Polymarket {v.usd(view.get('balance'))}, "
+                               f"а нужно хотя бы {v.usd(view.get('min_capital'))}. Пополните счёт.")
+                return v.live_refused(
+                    f"На бирже Polymarket сейчас <b>{v.usd(view.get('balance'))}</b>, а для торговли нужно "
+                    f"хотя бы <b>{v.usd(view.get('min_capital'))}</b>.",
+                    "Пополните счёт на Polymarket. Бот увидит деньги сам примерно через 30 секунд — "
+                    "потом нажмите «▶️ Включить реальный счёт» ещё раз, и придёт подтверждение.")
             elif not view.get("connected") or view.get("error"):
-                note = ("⚠️ Включить реальные деньги пока нельзя: "
-                        + v.esc(view.get("error") or "нет подключения к бирже") + ".")
+                why = view.get("error") or "нет подключения к бирже"
+                self._alert = "Реальный счёт не включён: " + str(why)
+                return v.live_refused(v.esc(why), "Бот сам повторяет подключение каждую минуту. "
+                                                    "Подробности — в «💵 Реальный счёт».")
             else:
                 token = self._remember({"action": "live_on"})
                 view = live.live_view()
