@@ -1014,7 +1014,9 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(Decimal(row["pnl"]), Decimal("12.2") - cost)
         self.assertNotEqual(row["payout"], row["pnl"])
         self.assertEqual(engine.portfolio.equity({}), engine.portfolio.initial_cash + engine.portfolio.realized)
-        self.assertTrue(any("выплата $12.200000" in line and "итог $" in line for line in engine.events))
+        # The owner sees the profit (payout minus cost), not the payout.
+        self.assertTrue(any("✅ +$8.47 за 5 минут" in line for line in engine.events))
+        self.assertFalse(any("$12.2" in line for line in engine.events))
 
 
 class PersistenceAndTelegramTests(unittest.TestCase):

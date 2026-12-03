@@ -42,7 +42,7 @@ def test_every_maker_button_routes_to_a_working_screen(tmp_path):
             assert required in seen
         assert not any(c.startswith(("w", "sm")) and c not in ("set",) for c in seen if c != "w"), seen
         text, _ = asyncio.run(tg.handle("m", callback=True))
-        assert "мейкер-стратегия" in text
+        assert "PolyBot" in text and "учебные" in text
     finally:
         engine.ledger.close()
 
@@ -56,9 +56,9 @@ def test_history_shows_fills_merges_and_results(tmp_path):
         engine.ledger.record_merge(mode="paper", slug=SLUG, pairs="2.858570", pnl="0.171514")
         engine.ledger.record_resolution(mode="paper", slug=SLUG, winner="Up", pnl="1.2", payout="7.14", **KW)
         text, _ = asyncio.run(tg.handle("h:all:d:0", callback=True))
-        assert "🛒" in text and "🔁" in text and "победил Вверх" in text
+        assert "🛒" in text and "🔁" in text and "победил «Вверх»" in text
         text, _ = asyncio.run(tg.handle("h:merge:d:0", callback=True))
-        assert "слияние" in text and "🛒" not in text
+        assert "обменяли пары" in text and "🛒" not in text
     finally:
         engine.ledger.close()
 
@@ -96,7 +96,7 @@ def test_maker_status_and_health_are_honest_when_idle(tmp_path):
         health = engine.health()
         assert health["status"] == "waiting", "no market in work yet must not say working"
         text, _ = asyncio.run(tg.handle("bot", callback=True))
-        assert "Рынков в работе сейчас: 0" in text and "PAPER" in text
+        assert "Открытых рынков сейчас: 0" in text and "Что делает бот" in text
         engine.paused = True
         assert engine.health()["status"] == "paused"
     finally:
