@@ -139,6 +139,10 @@ class LiveBroker:
     _running: bool = False
     _done_tokens: dict[str, str] = field(default_factory=dict)
     _release_after_fills: set[str] = field(default_factory=set)
+    # Order whose placement request is on the wire right now: an emergency
+    # stop must not forget it, or an accepted order would rest untracked.
+    _inflight: str = ""
+    last_fill_at: float = 0.0
 
     # ---- synchronous interface used by the engine ------------------------
 
@@ -250,10 +254,14 @@ class LiveBroker:
             # Cancelled before it ever left: nothing to send, release at once.
             self._finalize(order_id)
             return
-        response = await self.client.place_limit_order(
-            token_id=order.token_id, price=str(order.price), size=str(order.original),
-            side="BUY", post_only=True,
-        )
+        self._inflight = order_id
+        try:
+            response = await self.client.place_limit_order(
+                token_id=order.token_id, price=str(order.price), size=str(order.original),
+                side="BUY", post_only=True,
+            )
+        finally:
+            self._inflight = ""
         if not getattr(response, "ok", False):
             self.rejected_count += 1
             self._error(f"заявка отклонена биржей: {getattr(response, 'code', '')} {getattr(response, 'message', '')}")
@@ -327,6 +335,7 @@ class LiveBroker:
         delta = min(delta, order.remaining)
         st.matched += delta
         order.remaining -= delta
+        self.last_fill_at = time.time()
         self.fills.append(Fill(
             order_id=order_id, outcome=order.outcome, shares=delta, price=order.price,
             fee=_ZERO, role="MAKER", placed_at=order.placed_at, book="exchange",
@@ -384,9 +393,11 @@ class LiveBroker:
                     await self._refresh(order_id)
                 except Exception as exc:  # noqa: BLE001
                     self._error(f"refresh {order_id}: {exc}")
-            elif not st.submitted and not st.final:
+            elif not st.submitted and not st.final and order_id != self._inflight:
                 self._actions = [a for a in self._actions if a[1] != order_id]
                 self._finalize(order_id)
+            # The in-flight order is cancelled by _submit right after the
+            # exchange accepts it (cancel_wanted is already set).
 
     async def merge(self, condition_id: str, pairs: Decimal) -> bool:
         amount = int((D(pairs) * _UNITS).to_integral_value(rounding=ROUND_DOWN))

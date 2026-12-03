@@ -687,7 +687,8 @@ def test_capital_and_limits_follow_the_exchange_balance(tmp_path):
         engine.resume()
         ex.balance += 500 * 10**6                      # deposit while trading
         await engine._live_reconcile()
-        assert engine.portfolio.initial_cash == D("1000"), "one look is not enough"
+        await engine._live_reconcile()
+        assert engine.portfolio.initial_cash == D("1000"), "two looks are not enough"
         await engine._live_reconcile()
         assert engine.portfolio.initial_cash == D("1500") and not engine.paused
         engine.pause()
@@ -746,7 +747,6 @@ def test_money_vanishing_while_trading_stops_and_needs_the_owner(tmp_path):
 
 
 def test_restart_remembers_real_was_on_but_starts_stopped(tmp_path):
-    from bot.telegram_ctl import TelegramController
     from bot import tg_views as v
 
     engine, ex = _engine(tmp_path)
@@ -849,4 +849,82 @@ def test_mode_switch_is_always_on_the_main_screen(tmp_path):
         asyncio.run(go())
     finally:
         paper.ledger.close()
+        _stop(engine)
+
+
+def test_unsettled_fills_are_never_taken_for_a_deposit(tmp_path):
+    """A matched fill leaves the book before it leaves the wallet on chain:
+    a surplus that changes from check to check, or follows fresh fills, is not money in."""
+    engine, ex = _engine(tmp_path, balance="1000")
+
+    async def go():
+        await engine._live_start()
+        engine.resume()
+        for surplus in (3, 7, 2, 9, 4, 6):
+            ex.balance = (1000 + surplus) * 10**6
+            await engine._live_reconcile()
+        assert engine.portfolio.initial_cash == D("1000")
+        engine.paper.last_fill_at = __import__("time").time()   # fills keep coming
+        for _ in range(4):
+            ex.balance = 1005 * 10**6
+            await engine._live_reconcile()
+        assert engine.portfolio.initial_cash == D("1000")
+        engine.pause()
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
+        _stop(engine)
+
+
+def test_emergency_stop_never_forgets_an_order_on_the_wire():
+    broker, ex, port = _broker()
+    gate = asyncio.Event()
+    real_place = ex.place_limit_order
+
+    async def slow_place(**kwargs):
+        await gate.wait()
+        return await real_place(**kwargs)
+    ex.place_limit_order = slow_place
+
+    async def go():
+        oid = _place(broker)
+        submit = asyncio.create_task(broker.process_actions())
+        await asyncio.sleep(0)               # request is on the wire
+        stop = asyncio.create_task(broker.cancel_everything())
+        await asyncio.sleep(0)
+        gate.set()                           # exchange accepts it after cancel_all
+        await submit
+        await stop
+        exchange_id = broker.state[oid].exchange_id
+        assert exchange_id and broker.state[oid].cancel_sent, "accepted late order is cancelled at once"
+        assert ("cancel", exchange_id) in ex.calls
+    asyncio.run(go())
+
+
+def test_failed_connection_is_retried_without_switching_trading_on(tmp_path):
+    engine, ex = _engine(tmp_path)
+    engine.LIVE_RETRY_S = 0.01
+    attempts = []
+
+    async def flaky(**kwargs):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise ConnectionError("exchange down")
+        return ex
+    engine._live_client_factory = flaky
+    engine.paper.client = None
+
+    async def go():
+        await engine._live_start()
+        assert engine.paper.client is None and "подключение" in engine._live_error
+        for _ in range(100):
+            if engine.paper.client is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert len(attempts) == 3 and engine.paper.client is ex
+        assert engine._live_error == "" and engine.paused, "reconnecting never trades by itself"
+    try:
+        asyncio.run(go())
+    finally:
         _stop(engine)

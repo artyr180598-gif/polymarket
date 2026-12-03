@@ -594,6 +594,7 @@ class TradingEngine:
         self._live_unfunded = False
         self._live_drift_stop = False
         self._live_deposit_seen = 0
+        self._live_deposit_amount: Decimal | None = None
         self.live_was_on = False
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
@@ -4719,8 +4720,21 @@ class TradingEngine:
         except Exception as exc:  # noqa: BLE001
             log.warning("live armed flag: %s", exc)
 
+    LIVE_RETRY_S = 60.0
+
+    async def _live_retry_later(self) -> None:
+        await asyncio.sleep(self.LIVE_RETRY_S)
+        if self.running and self.mode == "live":
+            await self._live_start()
+
     async def _live_start(self) -> None:
-        """Connect the real account; any problem keeps it stopped."""
+        """Connect the real account; any problem keeps it stopped.
+
+        A failed connection (exchange or RPC briefly down during a deploy) is
+        retried every minute. Connecting never switches trading on.
+        """
+        if self._live_error.startswith("подключение к бирже"):
+            self._live_error = ""
         try:
             rpc_url = None
             if self._session is not None:
@@ -4752,8 +4766,17 @@ class TradingEngine:
                     text = text.replace(secret, "***")
             self._live_error = f"подключение к бирже: {type(exc).__name__}: {text}"[:240]
             self.paused = True
-            self._note("ERROR", "Реальный счёт остановлен — " + self._live_error, notify=True)
+            self.paper.client = None
+            self._live_attempts = getattr(self, "_live_attempts", 0) + 1
+            if self._live_attempts == 1 or self._live_attempts % 30 == 0:
+                self._note("ERROR", "Реальный счёт не подключён — " + self._live_error
+                           + ". Повтор подключения каждую минуту.", notify=True)
+            if self.running:
+                self._tasks.append(asyncio.create_task(self._live_retry_later(), name="live-retry"))
             return
+        if getattr(self, "_live_attempts", 0):
+            self._live_attempts = 0
+            self._note("INFO", "Реальный счёт: подключение восстановлено.", notify=True)
         self._tasks.append(asyncio.create_task(self.paper.run(), name="live-broker"))
         self._tasks.append(asyncio.create_task(self._live_reconcile_loop(), name="live-reconcile"))
         try:
@@ -4885,11 +4908,16 @@ class TradingEngine:
         book = self.portfolio.cash + self.portfolio.reserved
         drift = (balance - book) - self._live_offset
         tolerance = max(D("0.50"), self._live_base() * D("0.01"))
+        recent_fill = time.time() - float(getattr(self.paper, "last_fill_at", 0.0) or 0.0) < 90
         if drift > tolerance and not self._live_chain_pending():
-            # Seen twice in a row (60 s), so a payout in flight is not taken for a deposit.
+            # A deposit: the same surplus three checks in a row (90 s) with no
+            # fresh fills. A fill that is matched but not yet settled on chain
+            # also shows as a surplus for a while; it changes or disappears.
             self._live_mismatch = 0
-            self._live_deposit_seen += 1
-            if self._live_deposit_seen >= 2:
+            same = self._live_deposit_amount is not None and abs(drift - self._live_deposit_amount) <= D("0.05")
+            self._live_deposit_seen = self._live_deposit_seen + 1 if same and not recent_fill else (0 if recent_fill else 1)
+            self._live_deposit_amount = drift
+            if self._live_deposit_seen >= 3:
                 cap = D(str(self.cfg.live_capital_usd or 0))
                 flow = drift if cap <= 0 else min(drift, max(cap - self._live_base(), _ZERO))
                 self._live_book_flow(flow)
@@ -4897,8 +4925,10 @@ class TradingEngine:
                 self._live_resize()
                 self._live_update_funding()
                 self._live_deposit_seen = 0
+                self._live_deposit_amount = None
             return
         self._live_deposit_seen = 0
+        self._live_deposit_amount = None
         if drift < -tolerance:
             self._live_mismatch += 1
         else:

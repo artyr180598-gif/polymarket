@@ -809,7 +809,7 @@ def live_settings(view: dict) -> tuple[str, dict]:
         f"На один рынок: {view.get('window_pct'):g}% → {usd(view.get('window_cap'))}",
         f"Все позиции: {view.get('total_pct'):g}% → {usd(view.get('total_cap'))}",
         f"Размер заявки: {usd(view.get('clip'))}",
-        f"Стоп дневного убытка: " + (f"{daily:g}% → {usd(view.get('daily_stop'))}" if daily else "выкл"),
+        "Стоп дневного убытка: " + (f"{daily:g}% → {usd(view.get('daily_stop'))}" if daily else "выкл"),
         "",
         "Пропорции по умолчанию — как у бумажного бота. Суммы пересчитываются сами при "
         "пополнении, выводе, прибыли и убытке. Минимум для торговли "
