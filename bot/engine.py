@@ -629,7 +629,6 @@ class TradingEngine:
         # not clear this flag when the UTC day rolls.
         self.paused = self.manual_pause or not cfg.auto_start
         self.halt_reason = ""
-        self._fill_buf: dict[str, dict] = {}
         self._halt_day = ""
         self.errors: list[str] = []
         self._error_times: list[float] = []
@@ -4169,60 +4168,29 @@ class TradingEngine:
                 self._persist(copy=False)
         return
 
-    FILL_NOTE_DELAY_S = 10.0
-
-    def _buy_note_text(self, slug: str, rows: list[tuple[str, Decimal, Decimal]],
-                       merged: Decimal = _ZERO, merge_pnl: Decimal = _ZERO) -> str:
-        """🛒 What was bought in one market, and what this market holds now."""
-        cents = Decimal("0.01")
-        grouped: dict[tuple[str, Decimal], Decimal] = {}
-        for outcome, shares, price in rows:
-            grouped[(outcome, price)] = grouped.get((outcome, price), _ZERO) + shares
-        try:
-            end = int(slug.rsplit("-", 1)[-1]) + 300
-            name = f"рынок до {time.strftime('%H:%M', time.gmtime(end))} UTC"
-        except ValueError:
-            name = slug
-
-        def num(x: Decimal) -> str:
-            text = f"{x.quantize(cents):f}"
-            return text.rstrip("0").rstrip(".") if "." in text else text
-
-        lines = [f"🛒 Купил · BTC {name}" if rows else f"🔁 BTC {name}"]
-        spent = _ZERO
-        for (outcome, price), shares in sorted(grouped.items(), key=lambda kv: (kv[0][0] != "Up", -kv[0][1])):
-            cost = shares * price
-            spent += cost
-            word = "Вверх" if outcome == "Up" else "Вниз"
-            lines.append(f"«{word}» {num(shares)} шт по {price * 100:.0f}¢ = ${cost.quantize(cents)}")
-        if merged > 0:
-            sign = "+" if merge_pnl >= 0 else "−"
-            lines.append(f"🔁 Обменял {num(merged)} пар «Вверх+Вниз» на $1: {sign}${abs(merge_pnl).quantize(cents)}")
-        book = self.portfolio.markets.get(slug)
-        if book is not None:
-            held = {o: (book.outcomes[o].shares if o in book.outcomes else _ZERO) for o in ("Up", "Down")}
-            pairs = min(held["Up"], held["Down"])
-            line = f"В рынке: Вверх {num(held['Up'])} · Вниз {num(held['Down'])}"
-            if pairs > 0:
-                line += f" (пар {num(pairs)})"
-            lines.append(line)
-        return "\n".join(lines)
-
-    def _flush_fill_notes(self, force: bool = False) -> None:
-        now = time.time()
-        for slug, buf in list(self._fill_buf.items()):
-            window = self.windows.get(slug)
-            ended = window is None or window.seconds_to_end <= 0
-            if not (force or ended or now - buf["since"] >= self.FILL_NOTE_DELAY_S):
-                continue
-            self._fill_buf.pop(slug, None)
-            if buf["rows"] or buf.get("merged"):
-                self._note("INFO", self._buy_note_text(slug, buf["rows"], buf.get("merged", _ZERO),
-                                                       buf.get("merge_pnl", _ZERO)), notify=True)
+    def buys_view(self, limit: int = 12) -> list[dict[str, Any]]:
+        """Bought per market, newest first: shares per side and money spent."""
+        rows = self.ledger.conn.execute(
+            "SELECT slug, outcome, shares, notional, ts FROM fills WHERE mode = ? AND id > ("
+            "  SELECT COALESCE(MAX(id), 0) - 5000 FROM fills) ORDER BY id",
+            (self.mode,),
+        ).fetchall()
+        markets: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            m = markets.setdefault(row["slug"], {"slug": row["slug"], "Up": _ZERO, "Down": _ZERO,
+                                                 "spent": _ZERO, "ts": 0.0})
+            m[row["outcome"]] = m.get(row["outcome"], _ZERO) + D(row["shares"])
+            m["spent"] += D(row["notional"])
+            m["ts"] = max(m["ts"], float(row["ts"]))
+        out = sorted(markets.values(), key=lambda m: m["ts"], reverse=True)[:limit]
+        for m in out:
+            bounds = _slug_bounds(m["slug"])
+            m["end"] = bounds[3] if bounds else 0.0
+            book = self.portfolio.markets.get(m["slug"])
+            m["result"] = (book.realized if book is not None and book.closed else None)
+        return out
 
     async def _on_window(self, window: Window) -> None:
-        if self._fill_buf:
-            self._flush_fill_notes()
         if self.cfg.strategy == "copy_wallet":
             await self._copy_window_maintenance(window)
             return
@@ -4538,10 +4506,6 @@ class TradingEngine:
             placed_at=fill.placed_at, queue_ahead=fill.queue_ahead,
             book=fill.book, model_fair=model_fair,
         )
-        if self.cfg.strategy == "maker_ladder" and getattr(self.cfg, "notify_fills", True):
-            # One chat message per market every few seconds, not one per fill.
-            buf = self._fill_buf.setdefault(window.slug, {"since": time.time(), "rows": []})
-            buf["rows"].append((fill.outcome, D(fill.shares), D(fill.price)))
         side = "Вверх" if fill.outcome == "Up" else "Вниз"
         role = "Мейкер" if fill.role == "MAKER" else "Тейкер"
         self._note(
@@ -4772,10 +4736,6 @@ class TradingEngine:
             self._note("ERROR", f"MERGE учёт {window.slug}: {exc}")
             return _ZERO
         self.ledger.record_merge(mode=self.mode, slug=window.slug, pairs=pairs, pnl=pnl, tx=tx)
-        if self.cfg.strategy == "maker_ladder" and getattr(self.cfg, "notify_fills", True):
-            buf = self._fill_buf.setdefault(window.slug, {"since": time.time(), "rows": []})
-            buf["merged"] = buf.get("merged", _ZERO) + pairs
-            buf["merge_pnl"] = buf.get("merge_pnl", _ZERO) + pnl
         # Dozens of merges per market flooded the chat; the market's closing
         # message carries the total (it includes every merge).
         self._note("INFO", f"MERGE {pairs} пар · результат ${pnl} · {window.asset} {window.timeframe}")
@@ -5047,7 +5007,12 @@ class TradingEngine:
             self._live_mismatch = 0
         if self._live_mismatch >= 3 and not self.paused:
             self._live_drift_stop = True
-            self._live_error = f"баланс на бирже расходится с учётом на ${usdc(drift)}"
+            gap = abs(drift).quantize(D("0.01"))
+            self._live_error = (f"баланс на бирже расходится с учётом: на бирже на ${gap} "
+                                f"{'меньше' if drift < 0 else 'больше'}, чем в учёте")
+            unknown = getattr(self.paper, "unknown_filled", None)
+            if unknown:
+                self._live_error += " (на бирже исполнилась заявка без записи в учёте: " + unknown[-1] + ")"
             self.pause()
             self._note("ERROR", "Реальный счёт остановлен: " + self._live_error, notify=True)
 

@@ -381,6 +381,8 @@ class TelegramController:
                 twin = self.maker.statistics() if self.maker is not None and engine is not self.live else None
                 return v.maker_portfolio(engine.statistics(), engine.capital_view(), twin)
             return v.portfolio(engine.statistics(), engine.capital_view())
+        if head == "buy" and self._maker_mode:
+            return v.buys(engine.buys_view())
         if head == "bot":
             if self._maker_mode:
                 return v.maker_status(engine.health(), engine.maker_view())
@@ -425,11 +427,15 @@ class TelegramController:
                 await self.live.live_accept_balance()
             text, keyboard = self._live_screen("")
             return "✅ Баланс биржи принят.\n\n" + text, keyboard
-        if self._maker_mode and head in ("cmp", "mk") and self.maker is not None:
+        if self._maker_mode and head in ("cmp", "mk", "tw") and self.maker is not None:
             if head == "mk" and rest == "pause":
                 self.maker.pause()
             elif head == "mk" and rest == "resume":
                 self.maker.resume()
+            if head in ("tw", "mk"):
+                return v.maker_portfolio(self.maker.statistics(), self.maker.capital_view(),
+                                         title="🛡 Осторожный счёт", cautious=True,
+                                         paused=self.maker.health().get("status") == "paused")
             return v.twin_compare(
                 engine.statistics(), engine.health(),
                 self.maker.statistics(), self.maker.health(),
