@@ -41,9 +41,11 @@ LEGACY = {
 
 
 class TelegramController:
-    def __init__(self, engine: TradingEngine, maker: TradingEngine | None = None) -> None:
+    def __init__(self, engine: TradingEngine, maker: TradingEngine | None = None,
+                 live: TradingEngine | None = None) -> None:
         self.engine = engine
         self.maker = maker
+        self.live = live
         self.token = (engine.cfg.telegram_bot_token or "").strip()
         self.chat_id = str(engine.cfg.telegram_chat_id or "").strip()
         self.enabled = bool(self.token and self.chat_id)
@@ -315,6 +317,8 @@ class TelegramController:
                 frames.append(rest)
             engine.update_setting("enabled_timeframes", [t for t in TIMEFRAMES if t in frames])
             return self._settings_screen()
+        if head == "lv":
+            return self._live_screen(rest)
         if self._maker_mode and head in ("cmp", "mk") and self.maker is not None:
             if head == "mk" and rest == "pause":
                 self.maker.pause()
@@ -419,7 +423,8 @@ class TelegramController:
     def _main(self) -> tuple[str, dict]:
         if self._maker_mode:
             return v.maker_main_menu(self.engine.health(), self.engine.statistics(),
-                                     twin=self.maker.statistics() if self.maker is not None else None)
+                                     twin=self.maker.statistics() if self.maker is not None else None,
+                                     live=self.live.live_view() if self.live is not None else None)
         return v.main_menu(self.engine.health(), self.engine.statistics())
 
     def _status_screen(self) -> tuple[str, dict]:
@@ -558,6 +563,32 @@ class TelegramController:
             shown = f"{value:g}"
         return v.confirm(f"Установить «{label}» = {shown}?", token)
 
+    def _live_screen(self, rest: str) -> tuple[str, dict]:
+        live = self.live
+        if live is None:
+            return v.live_not_configured()
+        note = ""
+        if rest == "on":
+            if not live.paused:
+                note = "Реальная торговля уже включена."
+            else:
+                token = self._remember({"action": "live_on"})
+                view = live.live_view()
+                return v.confirm(
+                    "⚠️ <b>Включить торговлю НАСТОЯЩИМИ деньгами?</b>\n\n"
+                    f"Баланс на бирже: {v.usd(view.get('balance'))}\n"
+                    f"Капитал бота: {v.usd(view.get('capital'))} · на рынок до {v.usd(view.get('window_cap'))} · "
+                    f"всего до {v.usd(view.get('total_cap'))} · стоп за день {v.usd(view.get('daily_stop'))}\n\n"
+                    "Выключить можно в любой момент кнопкой «⏸ Выключить».", token, back="lv")
+        elif rest == "off":
+            live.pause()
+            note = "⏸ Реальная торговля выключена, все заявки снимаются."
+        elif rest == "kill":
+            live.pause()
+            note = "🛑 Все реальные заявки снимаются на бирже, торговля выключена."
+        text, keyboard = v.live_screen(live.live_view(), live.statistics(), live.health())
+        return (note + "\n\n" + text if note else text), keyboard
+
     def _remember(self, action: dict) -> str:
         now = time.time()
         self._pending = {k: a for k, a in self._pending.items() if a["expires"] > now}
@@ -582,6 +613,13 @@ class TelegramController:
             engine.update_setting(action["key"], action["value"])
             text, keyboard = self._settings_screen()
             return "✅ Сохранено.\n\n" + text, keyboard
+        if kind == "live_on":
+            if self.live is None:
+                return self._main()
+            self.live.resume()
+            text, keyboard = self._live_screen("")
+            prefix = "✅ Реальная торговля включена." if not self.live.paused else "⚠️ Не включено — см. причину ниже."
+            return prefix + "\n\n" + text, keyboard
         if kind == "capital":
             applied = engine.adjust_capital(action["value"])
             text, keyboard = v.portfolio(engine.statistics(), engine.capital_view())

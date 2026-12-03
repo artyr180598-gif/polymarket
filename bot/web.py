@@ -19,7 +19,8 @@ class RiskUpdate(BaseModel):
     enabled_assets: Optional[list[str]] = None
 
 
-def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None = None) -> FastAPI:
+def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None = None,
+               live: TradingEngine | None = None) -> FastAPI:
     app = FastAPI(title="PolyBot", version="2.0.0", lifespan=lifespan)
 
     def verify_pin(x_bot_pin: Optional[str] = Header(default=None)) -> None:
@@ -98,6 +99,15 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
         out = {"copy": engine.statistics()}
         if maker is not None:
             out["maker"] = maker.statistics()
+        return JSONResponse(out)
+
+    @app.get("/api/live", dependencies=[Depends(verify_read)])
+    async def live_status() -> JSONResponse:
+        """Real-money account (read-only): status, balance, limits, broker state."""
+        if live is None:
+            return JSONResponse({"configured": False})
+        out = {"configured": True, **live.live_view(), "statistics": live.statistics(),
+               "health": live.health()}
         return JSONResponse(out)
 
     @app.get("/api/statistics", dependencies=[Depends(verify_read)])

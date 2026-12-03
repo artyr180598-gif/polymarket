@@ -21,6 +21,7 @@ STATUS = {
 }
 COMPONENT_ICON = {"ok": "🟢", "waiting": "🟡", "warning": "🟠", "error": "🔴", "idle": "⚪"}
 COMPONENT_NAME = {
+    "live": "Реальный счёт",
     "bot": "Бот",
     "data_api": "Лента сделок кошелька",
     "activity": "Лента MERGE/REDEEM",
@@ -730,6 +731,48 @@ def twin_compare(main_stats: dict, main_health: dict, twin_stats: dict, twin_hea
     return "\n".join(lines), kb(*rows, [btn("🔄 Обновить", "cmp")], BACK)
 
 
+def live_state_text(view: dict) -> str:
+    if view.get("error"):
+        return "🔴 остановлен — " + esc(view["error"])
+    if not view.get("connected"):
+        return "не подключён к бирже"
+    if view.get("trading"):
+        return "🟢 ТОРГУЕТ настоящими деньгами"
+    return "⏸ подключён, торговля выключена"
+
+
+def live_not_configured() -> tuple[str, dict]:
+    return ("💵 <b>Реальный счёт не настроен.</b>\n\nНужны переменные Railway LIVE_ENABLED=true, "
+            "POLYMARKET_DEPOSIT_WALLET, POLYMARKET_PRIVATE_KEY, POLYMARKET_RELAYER_API_KEY и "
+            "POLYMARKET_RELAYER_API_KEY_ADDRESS (см. docs/LIVE_RU.md)."), kb(BACK)
+
+
+def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
+    broker = view.get("broker") or {}
+    lines = [
+        "💵 <b>Реальный счёт</b> (настоящие деньги)",
+        "",
+        "Состояние: " + live_state_text(view),
+        f"Баланс на бирже: {usd(view.get('balance'))}",
+        f"Капитал бота: {usd(stats.get('equity'))} из {usd(stats.get('initial'))} · "
+        f"итог {usd(stats.get('total_pnl'), sign=True)}",
+        f"Лимиты: на рынок {usd(view.get('window_cap'))}, всего {usd(view.get('total_cap'))}, "
+        f"стоп за день {usd(view.get('daily_stop'))}",
+        f"Заявок на бирже: {broker.get('orders', 0)} · поставлено {broker.get('placed', 0)} · "
+        f"отклонено {broker.get('rejected', 0)}",
+    ]
+    if broker.get("last_error"):
+        lines.append("Последняя ошибка: " + esc(broker["last_error"]))
+    lines += ["", "Если бот завис или пропала связь, биржа сама снимет все его заявки через ~10 секунд."]
+    rows = []
+    if view.get("trading"):
+        rows.append([btn("⏸ Выключить", "lv:off")])
+    elif view.get("connected") and not view.get("error"):
+        rows.append([btn("▶️ Включить торговлю", "lv:on")])
+    rows.append([btn("🛑 Снять все заявки", "lv:kill"), btn("🔄 Обновить", "lv")])
+    return "\n".join(lines), kb(*rows, BACK)
+
+
 def help_menu() -> tuple[str, dict]:
     text = "❓ <b>Помощь</b>\n\nВыберите тему."
     rows = [[btn(title, f"hp:{key}")] for key, (title, _) in HELP_TOPICS.items()]
@@ -743,7 +786,8 @@ def help_topic(key: str) -> tuple[str, dict]:
 
 # ---- maker strategy screens ----------------------------------------------------
 
-def maker_main_menu(health: dict, stats: dict, twin: dict | None = None) -> tuple[str, dict]:
+def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
+                    live: dict | None = None) -> tuple[str, dict]:
     status = STATUS.get(health.get("status", ""), "❔ Неизвестно")
     lines = [
         "🤖 <b>PolyBot — мейкер-стратегия (PAPER)</b>",
@@ -759,7 +803,10 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None) -> tupl
                      f"({pct(twin.get('return_pct'))})")
     if not stats.get("accounting_ok", True):
         lines.append("🔴 Найдено расхождение в учёте — откройте «Здоровье системы».")
+    if live is not None:
+        lines.append("💵 Реальный счёт: " + live_state_text(live))
     keyboard = kb(
+        *([[btn("💵 Реальный счёт", "lv")]] if live is not None else []),
         *([[btn("⚖️ Оптимистично / осторожно", "cmp")]] if twin is not None else []),
         [btn("📊 Мой портфель", "pf"), btn("🤖 Работа бота", "bot")],
         [btn("📈 Открытые позиции", "pos:0"), btn("📜 История", "h:all:d:0")],
