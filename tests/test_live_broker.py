@@ -818,3 +818,35 @@ def test_transient_exchange_disconnect_is_reported_plainly():
     broker = _broker()[0]
     broker._error("poll: ConnectionTerminated: error_code:0, last_stream_id:39999")
     assert "кратковременный обрыв" in broker.errors[-1]
+
+
+def test_mode_switch_is_always_on_the_main_screen(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    engine, ex = _engine(tmp_path, balance="0")
+    paper = TradingEngine(BotConfig(db_path=str(tmp_path / "paper.db"), strategy="maker_ladder"))
+
+    async def go():
+        await engine._live_start()
+        ctl = TelegramController(paper, live=engine)
+        menu, kb = await ctl.handle("m", callback=True)
+        first = kb["inline_keyboard"][0][0]
+        assert first["callback_data"] == "lv:on" and "PAPER" in first["text"]
+        text, kb = await ctl.handle("lv:on", callback=True)
+        assert "пока нельзя" in text and "пополните" in text.lower() and engine.paused
+        assert not any(d.startswith("ok:") for d in _buttons(kb)), "no confirmation offered without money"
+        ex.balance = 100 * 10**6
+        await engine._live_reconcile()
+        text, kb = await ctl.handle("lv:on", callback=True)
+        await ctl.handle(_confirm_token(kb), callback=True)
+        menu, kb = await ctl.handle("m", callback=True)
+        first = kb["inline_keyboard"][0][0]
+        assert first["callback_data"] == "lv:off" and "РЕАЛ" in first["text"]
+        text, _ = await ctl.handle("lv:off", callback=True)
+        assert engine.paused and "PAPER" in text
+        await asyncio.sleep(0)
+    try:
+        asyncio.run(go())
+    finally:
+        paper.ledger.close()
+        _stop(engine)
