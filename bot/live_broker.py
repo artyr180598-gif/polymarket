@@ -40,8 +40,52 @@ _UNITS = Decimal(10) ** 6  # pUSD and CTF shares use 6 decimals
 _OPEN_STATUSES = {"LIVE", "OPEN", "DELAYED", "UNMATCHED", "PENDING"}
 
 
+# Polygon JSON-RPC endpoints tried in order when the SDK default is refused
+# (polygon.drpc.org answered Railway with a Cloudflare 400 on 03.12).
+RPC_FALLBACKS = (
+    "https://polygon-bor-rpc.publicnode.com",
+    "https://polygon.llamarpc.com",
+    "https://polygon-rpc.com",
+    "https://1rpc.io/matic",
+    "https://polygon.drpc.org",
+)
+
+
+def production_environment(rpc_url: str | None = None) -> Any:
+    """The SDK's production environment, optionally with another Polygon RPC."""
+    import dataclasses  # noqa: PLC0415
+
+    from polymarket import environments  # noqa: PLC0415
+
+    base = environments.PRODUCTION
+    if not rpc_url:
+        return base
+    config = dataclasses.replace(base._config, rpc_url=rpc_url)  # noqa: SLF001
+    return environments._create_environment(name=base.name, config=config)  # noqa: SLF001
+
+
+async def pick_rpc(session: Any, candidates: list[str], timeout_s: float = 6.0) -> str | None:
+    """First endpoint that answers eth_chainId with Polygon mainnet (137)."""
+    import aiohttp  # noqa: PLC0415
+
+    body = {"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}
+    for url in candidates:
+        if not url:
+            continue
+        try:
+            async with session.post(url, json=body, timeout=aiohttp.ClientTimeout(total=timeout_s)) as r:
+                if r.status != 200:
+                    continue
+                data = await r.json(content_type=None)
+                if str(data.get("result", "")).lower() == "0x89":
+                    return url
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
 async def create_owner_client(*, private_key: str, deposit_wallet: str, relayer_api_key: str,
-                              relayer_address: str) -> Any:
+                              relayer_address: str, rpc_url: str | None = None) -> Any:
     """SDK client for the dedicated trading account (owner signer + Relayer key).
 
     Merge and redeem are wallet transactions that only the owner signer can
@@ -53,6 +97,7 @@ async def create_owner_client(*, private_key: str, deposit_wallet: str, relayer_
     return await AsyncSecureClient.create(
         private_key=private_key, wallet=deposit_wallet,
         api_key=RelayerApiKey(key=relayer_api_key, address=relayer_address),
+        environment=production_environment(rpc_url),
     )
 
 
