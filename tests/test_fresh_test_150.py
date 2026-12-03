@@ -62,6 +62,10 @@ def test_fresh_start_backs_up_then_starts_at_the_new_bankroll_once(tmp_path):
         assert fresh.portfolio.initial_cash == D("150") and fresh.portfolio.cash == D("150")
         assert not fresh.portfolio.markets
         assert fresh.ledger.stats("paper")["fills"] == 0
+        # Production 03.12: a note written before the event feed existed was
+        # reported as a failed reset and paused the account.
+        assert fresh._reset_error == "" and not fresh.manual_pause
+        assert "Новый тест" in fresh._fresh_note
     finally:
         fresh.ledger.close()
     backups = [f for f in os.listdir(tmp_path) if ".pre-reset-" in f]

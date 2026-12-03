@@ -1244,6 +1244,9 @@ class TradingEngine:
                     )
         if self._preset_note:
             self._note("INFO", self._preset_note, notify=True)
+        if getattr(self, "_fresh_note", ""):
+            self._note("INFO", self._fresh_note, notify=True)
+            self._fresh_note = ""
         if self._reset_error:
             self.paused = True
             self.manual_pause = True
@@ -4842,8 +4845,9 @@ class TradingEngine:
             if reset.get("reset"):
                 self.ledger.vacuum()
                 log.info("MAKER fresh start: backup=%s cleared=%s", reset["backup_path"], reset["counts"])
-                self._note("INFO", f"Новый тест: история и баланс начаты заново (${self.cfg.bankroll_usd:g}). "
-                                   f"Старая история сохранена: {os.path.basename(reset['backup_path'])}")
+                # The event feed does not exist yet here: start() shows this note.
+                self._fresh_note = (f"Новый тест: история и баланс начаты заново (${self.cfg.bankroll_usd:g}). "
+                                    f"Старая история сохранена: {os.path.basename(reset['backup_path'])}")
         except Exception as exc:  # noqa: BLE001
             self._reset_error = f"{type(exc).__name__}: {exc}"
             log.error("MAKER fresh start not applied (history kept): %s", self._reset_error)
