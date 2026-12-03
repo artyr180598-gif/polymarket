@@ -1025,7 +1025,7 @@ class ResolutionTests(unittest.TestCase):
         self.assertNotEqual(row["payout"], row["pnl"])
         self.assertEqual(engine.portfolio.equity({}), engine.portfolio.initial_cash + engine.portfolio.realized)
         # The owner sees the profit (payout minus cost), not the payout.
-        self.assertTrue(any("✅ +$8.47 за 5 минут" in line for line in engine.events))
+        self.assertTrue(any("победил «Вверх» · +$8.47 ·" in line for line in engine.events))
         self.assertFalse(any("$12.2" in line for line in engine.events))
 
 

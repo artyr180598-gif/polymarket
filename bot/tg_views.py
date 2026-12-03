@@ -319,31 +319,44 @@ def _pnl_text(row: dict) -> str:
 
 
 def positions(rows: list[dict], page: int, per_page: int = 6) -> tuple[str, dict]:
+    """Short: one block per market, how many shares of each side and the result right now."""
     if not rows:
-        return ("📈 <b>Открытые ставки</b>\n\nСейчас открытых ставок нет. "
-                "Они появляются, когда бот что-то купил и рынок ещё не закончился."), kb(BACK)
-    pages = max(1, (len(rows) + per_page - 1) // per_page)
+        return ("📈 <b>Открытые ставки</b>\n\nСейчас ничего не куплено — "
+                "ставки появятся, когда бот что-то купит."), kb([btn("🔄 Обновить", "pos:0")], BACK)
+    markets: dict[str, list[dict]] = {}
+    for row in rows:
+        markets.setdefault(row["slug"], []).append(row)
+    slugs = list(markets)
+    pages = max(1, (len(slugs) + per_page - 1) // per_page)
     page = max(0, min(page, pages - 1))
-    chunk = rows[page * per_page:(page + 1) * per_page]
-    lines = [f"📈 <b>Открытые ставки</b> ({len(rows)}), стр. {page + 1}/{pages}",
-             "Каждая акция принесёт $1, если её сторона победит, и $0 — если нет.", ""]
-    buttons = []
-    for offset, row in enumerate(chunk):
-        index = page * per_page + offset
-        mark = "" if row.get("mark_source") == "best_bid" else " ≈"
-        lines.append(
-            f"<b>{index + 1}. {market_name(row['slug'])} · ставка «{outcome_ru(row['outcome'])}»</b>\n"
-            f"   {dec(row['shares']):.2f} акций · купили по {dec(row['avg_price']) * 100:.0f}¢"
-            f" · сейчас стоят {dec(row['mark']) * 100:.0f}¢{mark}\n"
-            f"   прибыль сейчас: {_pnl_text(row)}"
-        )
-        buttons.append(btn(f"🔎 {index + 1}", f"pd:{index}"))
+
+    def result(lots: list[dict]) -> Decimal:
+        return sum((dec(r.get("estimate")) or Decimal(0) for r in lots), Decimal(0))
+
+    def rough(lots: list[dict]) -> bool:
+        return any(r.get("mark_source") != "best_bid" for r in lots)
+
+    total = result(rows)
+    lines = [f"📈 <b>Открытые ставки</b> · сейчас <b>{usd(total, sign=True)}</b>{' ≈' if rough(rows) else ''}", ""]
+    for slug in slugs[page * per_page:(page + 1) * per_page]:
+        lots = markets[slug]
+        pnl = result(lots)
+        icon = "🟢" if pnl > 0 else ("🔴" if pnl < 0 else "⚪️")
+        sides = " · ".join(
+            f"{outcome_ru(r['outcome'])} {dec(r['shares']) or 0:g} шт по {(dec(r['avg_price']) or 0) * 100:.0f}¢"
+            for r in sorted(lots, key=lambda r: str(r["outcome"]).lower() != "up"))
+        if any(r.get("ended") for r in lots):
+            state = f"рынок закончился, ждём итог · примерно {usd(pnl, sign=True)}"
+        else:
+            state = f"сейчас {usd(pnl, sign=True)}{' ≈' if rough(lots) else ''}"
+        lines.append(f"{icon} <b>{market_name(slug)}</b>\n   {sides}\n   {state}")
+    lines.append("\n«Сейчас» — если продать по текущей цене. В конце рынка победившая сторона платит $1 за акцию.")
     nav = []
     if page > 0:
         nav.append(btn("◀️", f"pos:{page - 1}"))
     if page < pages - 1:
         nav.append(btn("▶️", f"pos:{page + 1}"))
-    return "\n".join(lines), kb(buttons[:3], buttons[3:6], nav, [btn("🔄 Обновить", f"pos:{page}")], BACK)
+    return "\n".join(lines), kb(nav, [btn("🔄 Обновить", f"pos:{page}")], BACK)
 
 
 def position_detail(row: dict | None, index: int) -> tuple[str, dict]:

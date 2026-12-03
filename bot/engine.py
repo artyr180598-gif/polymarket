@@ -5171,10 +5171,7 @@ class TradingEngine:
         result = f"+${won}" if won > 0 else (f"−${-won}" if won < 0 else "$0")
         start = self.portfolio.initial_cash
         balance = (start + self.portfolio.realized).quantize(cents)
-        since = (balance - start).quantize(cents)
-        since_text = f"+${since}" if since > 0 else (f"−${-since}" if since < 0 else "$0")
-        return (f"{mark} {result} за 5 минут (победил «{word}»)\n"
-                f"На счёте ${balance} · с начала {'теста ' if self.mode != 'live' else ''}{since_text}")
+        return f"{mark} Рынок закрыт · победил «{word}» · {result} · на счёте ${balance}"
 
     def _report_if_closed(self, window: Window) -> None:
         book = self.portfolio.markets.get(window.slug)

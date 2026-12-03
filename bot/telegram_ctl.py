@@ -60,6 +60,9 @@ class TelegramController:
         self._awaiting: dict[str, Any] | None = None
         # Confirmation tokens: token -> {"action": ..., "value": ..., "expires": ts}
         self._pending: dict[str, dict[str, Any]] = {}
+        # The open-bets screen keeps itself fresh: {"data", "message_id", "until", "body", "sent"}.
+        self._auto: dict[str, Any] | None = None
+        self._auto_task: asyncio.Task | None = None
 
     # Backwards-compatible flag used by older tests/tools.
     @property
@@ -86,6 +89,7 @@ class TelegramController:
             self.live.set_notifier(self.notify_live)
         self._send_task = asyncio.create_task(self._sender(), name="telegram_send")
         self._task = asyncio.create_task(self._poll(), name="telegram")
+        self._auto_task = asyncio.create_task(self._auto_refresh(), name="telegram_auto")
         text, keyboard = self._main()
         await self.send("Бот запущен.\n\n" + text, keyboard=keyboard)
         if self.live is not None:
@@ -108,7 +112,7 @@ class TelegramController:
 
     async def stop(self) -> None:
         self._running = False
-        tasks = (self._task, self._send_task, self._restart_task)
+        tasks = (self._task, self._send_task, self._restart_task, getattr(self, "_auto_task", None))
         for task in tasks:
             if task:
                 task.cancel()
@@ -250,13 +254,64 @@ class TelegramController:
             if chat_id != self.chat_id:
                 await self._answer(query.get("id", ""))
                 return
-            reply, keyboard = await self.handle(query.get("data") or "m", callback=True)
-            # A visible time stamp: a refresh always changes the message, so
-            # Telegram never answers "not modified" and the screen visibly
-            # updates even when the numbers did not move.
-            reply = f"{reply}\n\n🕒 обновлено {time.strftime('%H:%M:%S', time.gmtime())} UTC"
+            data = query.get("data") or "m"
+            reply, keyboard = await self.handle(data, callback=True)
+            message_id = message.get("message_id")
+            auto = self._auto_screen(data)
+            if auto:
+                self._auto = {"data": data, "message_id": message_id, "until": time.time() + self.AUTO_FOR_S,
+                              "body": reply, "sent": time.time()}
+            elif self._auto and self._auto.get("message_id") == message_id:
+                self._auto = None
             await self._answer(query.get("id", ""), "Обновлено")
-            await self.send(reply, keyboard=keyboard, edit_id=message.get("message_id"))
+            await self.send(self._stamp(reply, auto=auto), keyboard=keyboard, edit_id=message_id)
+
+    # ---- self-refreshing open-bets screen ---------------------------------
+
+    AUTO_EVERY_S = 5.0
+    AUTO_FOR_S = 600.0
+
+    @staticmethod
+    def _auto_screen(data: str) -> bool:
+        parts = str(data or "").split(":")
+        if parts and parts[0] == "lv":
+            parts = parts[1:]
+        return bool(parts) and parts[0] == "pos"
+
+    def _stamp(self, reply: str, *, auto: bool = False) -> str:
+        # A visible time stamp: a refresh always changes the message, so
+        # Telegram never answers "not modified" and the screen visibly
+        # updates even when the numbers did not move.
+        clock = time.strftime('%H:%M:%S', time.gmtime())
+        if auto:
+            return f"{reply}\n\n🕒 {clock} UTC · обновляется само каждые {self.AUTO_EVERY_S:g} с (10 минут)"
+        return f"{reply}\n\n🕒 обновлено {clock} UTC"
+
+    async def _auto_refresh_once(self) -> None:
+        auto = self._auto
+        if not auto:
+            return
+        now = time.time()
+        if now >= auto["until"]:
+            self._auto = None
+            return
+        reply, keyboard = await self.handle(auto["data"], callback=True)
+        if self._auto is not auto:
+            return          # the owner pressed another button meanwhile
+        if reply == auto["body"] and now - auto["sent"] < 30:
+            return          # nothing moved: do not spend Telegram edits
+        auto["body"], auto["sent"] = reply, now
+        await self.send(self._stamp(reply, auto=True), keyboard=keyboard, edit_id=auto["message_id"])
+
+    async def _auto_refresh(self) -> None:
+        while self._running:
+            try:
+                await asyncio.sleep(self.AUTO_EVERY_S)
+                await self._auto_refresh_once()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:  # noqa: BLE001
+                log.warning("auto refresh: %s", exc)
 
     # ---- routing -------------------------------------------------------------
 
