@@ -841,9 +841,9 @@ def test_mode_switch_is_always_on_the_main_screen(tmp_path):
         await ctl.handle(_confirm_token(kb), callback=True)
         menu, kb = await ctl.handle("m", callback=True)
         first = kb["inline_keyboard"][0][0]
-        assert first["callback_data"] == "lv:off" and "РЕАЛ" in first["text"]
+        assert first["callback_data"] == "lv:off" and "Остановить реальные" in first["text"]
         text, _ = await ctl.handle("lv:off", callback=True)
-        assert engine.paused and "выключены" in text
+        assert engine.paused and "выключена" in text
         await asyncio.sleep(0)
     try:
         asyncio.run(go())

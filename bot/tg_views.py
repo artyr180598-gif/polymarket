@@ -802,13 +802,37 @@ def live_not_configured() -> tuple[str, dict]:
             "POLYMARKET_RELAYER_API_KEY_ADDRESS (см. docs/LIVE_RU.md)."), kb(BACK)
 
 
-def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
+def wind_down_text(switch: dict) -> list[str]:
+    """What the real account still finishes before paper trading comes back."""
+    if (switch or {}).get("mode") != "stopping":
+        return []
+    wd = switch.get("wind_down") or {}
+    left = []
+    if wd.get("open_markets"):
+        left.append(f"итог рынков: {len(wd['open_markets'])}")
+    if wd.get("orders"):
+        left.append(f"снятие заявок: {wd['orders']}")
+    if wd.get("chain_pending"):
+        left.append("обмен пар / выплату на бирже")
+    lines = ["⏳ <b>Реальная торговля выключается.</b> Новых ставок нет.",
+             "Ждём: " + (", ".join(left) if left else "сверку баланса с биржей") + "."]
+    if switch.get("reason"):
+        lines.append("Причина: " + esc(switch["reason"]))
+    if switch.get("check_error"):
+        lines.append("⚠️ " + esc(switch["check_error"]))
+    lines.append("Потом бот сверит баланс с биржей, пришлёт итог и включит учебные счета.")
+    return lines
+
+
+def live_screen(view: dict, stats: dict, health: dict, switch: dict | None = None) -> tuple[str, dict]:
     broker = view.get("broker") or {}
     daily = view.get("daily_pct") or 0
+    mode = (switch or {}).get("mode", "paper")
     lines = [
         "💵 <b>Реальный счёт</b> (настоящие деньги)",
         "",
         "Сейчас: " + live_state_text(view),
+        *wind_down_text(switch or {}),
         f"Деньги на бирже: {usd(view.get('balance'))}",
         f"Заработано ботом: {usd(stats.get('total_pnl'), sign=True)} (вложено {usd(stats.get('initial'))})",
         "",
@@ -831,15 +855,17 @@ def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
     if broker.get("last_error"):
         lines.append("Последняя ошибка: " + esc(broker["last_error"]))
     lines += ["", "🛡 Если бот зависнет или пропадёт связь, биржа сама отменит все его заявки примерно через 10 секунд.",
-              "Учебные счета работают всегда, что бы ни происходило с реальным."]
+              "Пока торгуют реальные деньги, учебные счета на паузе и в чат приходят сообщения только реального счёта."]
     rows = []
     if view.get("drift_stop"):
         rows.append([btn("✅ Принять баланс биржи", "lv:accept")])
     if view.get("trading"):
-        rows.append([btn("⏸ Выключить реальные деньги", "lv:off")])
+        rows.append([btn("⏹ Остановить реальные деньги → учебные", "lv:off")])
     elif view.get("connected") and not view.get("error"):
-        rows.append([btn("▶️ Включить торговлю", "lv:on")])
-    rows.append([btn("📈 Ставки", "lv:pos:0"), btn("📜 История", "lv:h:all:d:0")])
+        rows.append([btn("▶️ Продолжить реальную торговлю" if mode == "stopping"
+                         else "▶️ Запустить реальную торговлю", "lv:on")])
+    rows.append([btn("📈 Ставки", "lv:pos:0"), btn("🛒 Покупки", "lv:buy")])
+    rows.append([btn("📜 История", "lv:h:all:d:0"), btn("🤖 Что делает бот", "lv:bot")])
     rows.append([btn("⚙️ Сколько ставить", "lv:set"), btn("🧾 Проверка", "lv:hl")])
     rows.append([btn("🛑 Отменить все заявки", "lv:kill"), btn("🔄 Обновить", "lv")])
     return "\n".join(lines), kb(*rows, BACK)
@@ -886,7 +912,7 @@ def live_settings(view: dict) -> tuple[str, dict]:
 def live_restart_notice(view: dict) -> tuple[str, dict]:
     text = ("💵 <b>Бот перезапустился.</b>\n\nДо перезапуска реальные деньги были ВКЛЮЧЕНЫ. "
             "Для безопасности после перезапуска они всегда выключены — включите снова, если нужно. "
-            "Учебные счета уже работают.\n\n"
+            "Уже купленное на бирже дождётся итога рынка; после сверки баланса включатся учебные счета.\n\n"
             "Реальный счёт сейчас: " + live_state_text(view))
     rows = []
     if view.get("connected") and not view.get("error"):
@@ -956,6 +982,45 @@ def buys(rows: list[dict]) -> tuple[str, dict]:
     return "\n".join(lines), kb([btn("🔄 Обновить", "buy")], BACK)
 
 
+def live_main_menu(view: dict, stats: dict, switch: dict, twin: dict | None = None,
+                   paper: dict | None = None) -> tuple[str, dict]:
+    """Main screen while real money trades (or is winding down)."""
+    stopping = switch.get("mode") == "stopping"
+    approx = "" if stats.get("valuation_complete") else " ≈"
+    head = ("⏳ <b>Реальные деньги выключаются</b>" if stopping
+            else ("🟢 <b>Торгует на РЕАЛЬНЫЕ деньги</b>" if view.get("trading")
+                  else ("🔴 <b>Реальная торговля остановлена</b> — " + esc(view["error"]) if view.get("error")
+                        else "🛑 <b>Стоп на день</b> — новые ставки завтра (UTC), купленное ждёт итога")))
+    lines = [
+        "🤖 <b>PolyBot</b> · 💵 реальный режим",
+        head,
+        "",
+        "💵 <b>Реальный счёт</b>",
+        f"💰 На бирже: <b>{usd(view.get('balance'))}</b> · в работе у бота {usd(stats.get('equity'))}{approx}",
+        f"📈 Прибыль: <b>{usd(stats.get('total_pnl'), sign=True)}</b> · сегодня {usd(stats.get('day_pnl'), sign=True)}{approx}",
+    ]
+    if stopping:
+        lines += [""] + wind_down_text(switch)[1:]
+    lines += ["", "Учебные счета на паузе, пока работает реальный. В чат приходят сообщения только реального счёта."]
+    if paper is not None:
+        lines.append(f"💼 Обычный: {usd(paper.get('total_pnl'), sign=True)}"
+                     + (f" · 🛡 Осторожный: {usd(twin.get('total_pnl'), sign=True)}" if twin is not None else ""))
+    if stopping:
+        first = [btn("🔄 Обновить", "m")]
+        if view.get("connected") and not view.get("error"):
+            first.append(btn("▶️ Продолжить реальную", "lv:on"))
+    else:
+        first = [btn("⏹ Остановить реальные деньги → учебные", "lv:off")]
+    return "\n".join(lines), kb(
+        first,
+        [btn("📈 Ставки сейчас", "lv:pos:0"), btn("🛒 Покупки", "lv:buy")],
+        [btn("📜 История", "lv:h:all:d:0"), btn("🤖 Что делает бот", "lv:bot")],
+        [btn("⚙️ Сколько ставить", "lv:set"), btn("🧾 Проверка", "lv:hl")],
+        [btn("💵 Реальный счёт", "lv"), btn("❓ Помощь", "help")],
+        [btn("💼 Обычный счёт", "pf")] + ([btn("🛡 Осторожный счёт", "tw")] if twin is not None else []),
+    )
+
+
 def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
                     live: dict | None = None) -> tuple[str, dict]:
     live_on = bool(live and live.get("trading"))
@@ -980,8 +1045,8 @@ def maker_main_menu(health: dict, stats: dict, twin: dict | None = None,
         lines.append("≈ — часть рынков ещё идёт, сумма по текущим ценам")
     # The mode switch is always on the screen; if real trading cannot start
     # yet, the next screen says why.
-    switch = (btn("🔀 Сейчас РЕАЛЬНЫЕ деньги → выключить", "lv:off") if live_on
-              else btn("🔀 Сейчас учебные деньги → включить реальные", "lv:on"))
+    switch = (btn("⏹ Остановить реальные деньги → учебные", "lv:off") if live_on
+              else btn("▶️ Сейчас учебные деньги → включить реальные", "lv:on"))
     keyboard = kb(
         [switch],
         [btn("📊 Итоги" if live_on else "💼 Обычный счёт", "pf")]
@@ -1173,7 +1238,9 @@ MAKER_HELP = {
         "🤖 Что делает бот — открытые рынки, оценка бота, заявки; пауза и запуск.",
         "⚙️ Настройки — сколько бот может ставить и стоп на день.",
         "🧾 Проверка — всё ли работает и сходятся ли деньги.",
-        "🔀 — переключение учебных и реальных денег (реальные — только с подтверждением).",
+        "▶️/⏹ — переключение учебных и реальных денег (реальные — только с подтверждением). "
+        "Пока торгуют реальные, учебные на паузе. При выключении реальных бот дожидается итогов "
+        "всех купленных рынков, сверяет баланс с биржей и только потом включает учебные.",
         "💵 Реальный счёт — деньги на бирже и реальная торговля.",
     ]),
     "how": ("Как работает бот", [
