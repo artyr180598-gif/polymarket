@@ -586,6 +586,7 @@ class TradingEngine:
         self._live_mismatch = 0
         self._live_checked_at = 0.0
         self._live_rpc = ""
+        self._live_restrictions: dict[str, Any] = {}
         self.windows: dict[str, Window] = {}
         self.marks: dict[tuple[str, str], Decimal] = {}
         self.mark_updated_at: dict[tuple[str, str], float] = {}
@@ -4716,7 +4717,8 @@ class TradingEngine:
             self.paper.client = client
             # Clean slate: nothing from an earlier run may keep resting.
             await client.cancel_all()
-            if not await self.paper.ensure_trading_approvals():
+            await self._live_check_restrictions(client)
+            if not self._live_error and not await self.paper.ensure_trading_approvals():
                 self._live_error = "разрешения на торговлю (approvals) не выставлены — откройте счёт на polymarket.com"
             await self._live_reconcile(initial=True)
         except Exception as exc:  # noqa: BLE001
@@ -4733,6 +4735,27 @@ class TradingEngine:
         self._tasks.append(asyncio.create_task(self._live_reconcile_loop(), name="live-reconcile"))
         self._note("INFO", f"Реальный счёт подключён. Баланс на бирже ${self._live_balance}. "
                            "Торговля выключена, включение — только вручную.", notify=True)
+
+    async def _live_check_restrictions(self, client: Any) -> None:
+        """Read-only: can this account open positions, and where does Polymarket see the server."""
+        try:
+            closed_only = bool(await client.get_closed_only_mode())
+        except Exception as exc:  # noqa: BLE001
+            closed_only = None
+            self._note_once("live-closed-only", "WARNING", f"Не удалось проверить режим аккаунта: {exc}", 300)
+        self._live_restrictions = {"closed_only": closed_only, "server_country": "", "server_blocked": None}
+        if closed_only:
+            self._live_error = ("аккаунт в режиме «только закрытие позиций»: Polymarket не разрешает "
+                                "открывать новые сделки")
+        if self._session is not None:
+            try:
+                async with self._session.get("https://polymarket.com/api/geoblock") as response:
+                    data = await response.json(content_type=None)
+                # Informational: the server's location (the IP field is not kept).
+                self._live_restrictions["server_country"] = str(data.get("country") or "")
+                self._live_restrictions["server_blocked"] = bool(data.get("blocked"))
+            except Exception as exc:  # noqa: BLE001
+                self._note_once("live-geoblock", "WARNING", f"Не удалось проверить страну сервера: {exc}", 300)
 
     async def _live_reconcile(self, *, initial: bool = False) -> None:
         """Exchange collateral must move exactly like the book's cash + reserve."""
@@ -4779,6 +4802,7 @@ class TradingEngine:
             "total_cap": self.cfg.max_total_exposure_usd,
             "daily_stop": self.cfg.max_daily_loss_usd,
             "rpc": self._live_rpc,
+            "restrictions": dict(self._live_restrictions),
             "broker": status,
         }
 

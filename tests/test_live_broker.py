@@ -101,6 +101,10 @@ class FakeExchange:
         return _Handle(self.tx, ("redeem", condition_id))
 
     approved = True
+    closed_only = False
+
+    async def get_closed_only_mode(self):
+        return self.closed_only
 
     async def get_trading_approvals_state(self):
         return SimpleNamespace(is_fully_approved=self.approved)
@@ -458,6 +462,7 @@ def test_broker_calls_match_the_official_sdk():
         "get_balance_allowance": {"asset_type"},
         "get_trading_approvals_state": set(),
         "setup_trading_approvals": set(),
+        "get_closed_only_mode": set(),
     }
     for name, params in expected.items():
         sig = inspect.signature(getattr(client, name))
@@ -541,3 +546,25 @@ def test_rpc_is_picked_by_chain_id():
     session = _Session()
     picked = asyncio.run(pick_rpc(session, ["https://bad.example", "https://eth.example", "https://good.example"]))
     assert picked == "https://good.example" and len(session.seen) == 3
+
+
+def test_closed_only_account_cannot_be_switched_on(tmp_path):
+    engine, ex = _engine(tmp_path)
+    ex.closed_only = True
+    try:
+        asyncio.run(engine._live_start())
+        assert "только закрытие" in engine._live_error
+        assert engine.live_view()["restrictions"]["closed_only"] is True
+        engine.resume()
+        assert engine.paused
+    finally:
+        _stop(engine)
+
+
+def test_unrestricted_account_reports_no_restrictions(tmp_path):
+    engine, ex = _engine(tmp_path)
+    try:
+        asyncio.run(engine._live_start())
+        assert engine._live_error == "" and engine.live_view()["restrictions"]["closed_only"] is False
+    finally:
+        _stop(engine)

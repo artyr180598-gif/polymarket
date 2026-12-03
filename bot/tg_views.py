@@ -761,6 +761,11 @@ def live_screen(view: dict, stats: dict, health: dict) -> tuple[str, dict]:
         f"Заявок на бирже: {broker.get('orders', 0)} · поставлено {broker.get('placed', 0)} · "
         f"отклонено {broker.get('rejected', 0)}",
     ]
+    restrictions = view.get("restrictions") or {}
+    if restrictions:
+        closed = restrictions.get("closed_only")
+        lines.append("Ограничения аккаунта: " + ("❌ только закрытие позиций" if closed
+                                                 else ("✅ нет" if closed is False else "не проверено")))
     if broker.get("last_error"):
         lines.append("Последняя ошибка: " + esc(broker["last_error"]))
     lines += ["", "Если бот завис или пропала связь, биржа сама снимет все его заявки через ~10 секунд."]
