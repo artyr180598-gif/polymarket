@@ -1,0 +1,87 @@
+"""Paper: a cancelled bid is freed at once only when the trade stream proves it could not fill."""
+
+from __future__ import annotations
+
+import time
+from decimal import Decimal as D
+
+from bot.config import BotConfig
+from bot.engine import TradingEngine, Window
+from bot.market_ws import MarketStream
+
+UP, DOWN = "tok-up", "tok-down"
+
+
+def _stream(now: float, covered: float) -> MarketStream:
+    s = MarketStream()
+    s.connected = True
+    s.subscribed = frozenset({UP, DOWN})
+    s.covered_since = {UP: covered, DOWN: covered}
+    s.last_message_at = now
+    return s
+
+
+def _trade(s: MarketStream, token: str, price: str, at: float) -> None:
+    s.trades.append({"token": token, "price": price, "size": "10", "side": "SELL", "ts": at, "received_at": at})
+
+
+def test_quiet_stream_proves_no_fill():
+    now = time.time()
+    s = _stream(now, now - 100)
+    _trade(s, UP, "0.50", now - 20)          # above our 45¢ bid: cannot fill it
+    _trade(s, DOWN, "0.40", now - 15)        # other side far below 1 − 0.45
+    assert s.no_fill_possible(UP, DOWN, D("0.45"), now - 30, now)
+
+
+def test_any_possible_match_keeps_the_ghost():
+    now = time.time()
+    s = _stream(now, now - 100)
+    _trade(s, UP, "0.45", now - 10)          # sale at our price
+    assert not s.no_fill_possible(UP, DOWN, D("0.45"), now - 30, now)
+    s = _stream(now, now - 100)
+    _trade(s, UP, "0.46", now - 10)          # within the 2¢ safety margin
+    assert not s.no_fill_possible(UP, DOWN, D("0.45"), now - 30, now)
+    s = _stream(now, now - 100)
+    _trade(s, DOWN, "0.54", now - 10)        # buy of the other side ≈ 1 − 0.45
+    assert not s.no_fill_possible(UP, DOWN, D("0.45"), now - 30, now)
+
+
+def test_gaps_and_stale_stream_keep_the_old_rule():
+    now = time.time()
+    assert not _stream(now, now - 10).no_fill_possible(UP, DOWN, D("0.45"), now - 30, now), "reconnected after placement"
+    s = _stream(now, now - 100)
+    s.connected = False
+    assert not s.no_fill_possible(UP, DOWN, D("0.45"), now - 30, now)
+    s = _stream(now, now - 100)
+    s.last_message_at = now - 120
+    assert not s.no_fill_possible(UP, DOWN, D("0.45"), now - 30, now)
+    s = _stream(now, now - 100)
+    s.subscribed = frozenset({UP})
+    assert not s.no_fill_possible(UP, DOWN, D("0.45"), now - 30, now)
+
+
+def test_engine_frees_only_provably_dead_ghosts(tmp_path):
+    engine = TradingEngine(BotConfig(db_path=str(tmp_path / "m.db"), strategy="maker_ladder", bankroll_usd=150))
+    try:
+        now = time.time()
+        engine.stream = _stream(now, now - 300)
+        window = Window(slug="btc-updown-5m-1", asset="BTC", timeframe="5m", condition_id="c",
+                        tokens={"Up": UP, "Down": DOWN}, start_ts=now - 100, end_ts=now + 200,
+                        tick=D("0.01"), min_shares=D("5"), fee_rate=D("0"), fee_exponent=D("1"))
+        quiet = engine.paper.place(outcome="Up", token_id=UP, price=D("0.45"), shares=D("10"), best_ask=None, bid_size_at_price=D("0"))
+        busy = engine.paper.place(outcome="Down", token_id=DOWN, price=D("0.40"), shares=D("10"), best_ask=None, bid_size_at_price=D("0"))
+        fresh = engine.paper.place(outcome="Up", token_id=UP, price=D("0.30"), shares=D("10"), best_ask=None, bid_size_at_price=D("0"))
+        for oid in (quiet, busy, fresh):
+            engine.paper.orders[oid].placed_at = now - 60
+            engine.paper.cancel(oid)
+        engine.paper.ghosts[quiet].cancel_ts = now - 10
+        engine.paper.ghosts[busy].cancel_ts = now - 10
+        engine.paper.ghosts[fresh].cancel_ts = now - 1          # too recent: an event may be in flight
+        _trade(engine.stream, DOWN, "0.39", now - 30)           # could have filled the Down bid
+        reserved = engine.portfolio.reserved
+        assert engine._release_quiet_ghosts(window) == 1
+        assert quiet not in engine.paper.ghosts and busy in engine.paper.ghosts and fresh in engine.paper.ghosts
+        assert engine.portfolio.reserved == reserved - D("4.5")
+        assert engine.verify_accounting(full=True)["ok"]
+    finally:
+        engine.ledger.close()

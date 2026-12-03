@@ -88,6 +88,9 @@ class MarketStream:
         self.wanted: frozenset[str] = frozenset()
         self.subscribed: frozenset[str] = frozenset()
         self.connected = False
+        # When each token's trades started to arrive without a break. Cleared
+        # on every disconnect: a gap means a trade may have been missed.
+        self.covered_since: dict[str, float] = {}
         self.last_message_at = 0.0
         self.connects = 0
         self.errors = 0
@@ -108,6 +111,37 @@ class MarketStream:
     def healthy(self, now: float | None = None) -> bool:
         now = time.time() if now is None else now
         return self.connected and bool(self.subscribed) and now - self.last_message_at <= self.stale_after_s
+
+    def no_fill_possible(self, token: str, other: str, price: Decimal, since: float,
+                         now: float | None = None, tolerance: Decimal = Decimal("0.02")) -> bool:
+        """True only when a buy at ``price`` on ``token`` cannot have filled since ``since``.
+
+        Every match on the market is one ``last_trade_price`` event. A bid can
+        be filled by a sale at or below its price on its own token, or by a buy
+        of the other outcome at about ``1 - price`` (the two buys are matched
+        against each other). Any such event, any gap in the stream, or a trade
+        history that does not reach back to ``since`` answers False.
+        """
+        now = time.time() if now is None else now
+        if not self.healthy(now) or token not in self.subscribed or other not in self.subscribed:
+            return False
+        start = max(self.covered_since.get(token, now + 1), self.covered_since.get(other, now + 1))
+        if start > since:
+            return False
+        if len(self.trades) == self.trades.maxlen and self.trades[0]["received_at"] > since:
+            return False
+        mirror = Decimal(1) - price - tolerance
+        for trade in reversed(self.trades):
+            if trade["received_at"] < since:
+                break
+            px = _d(trade.get("price"))
+            if px is None:
+                return False
+            if trade["token"] == token and px <= price + tolerance:
+                return False
+            if trade["token"] == other and px >= mirror:
+                return False
+        return True
 
     def book(self, token: str, now: float | None = None) -> tuple[list[dict], list[dict]] | None:
         """Local book if the stream is live and has a snapshot for this token."""
@@ -192,18 +226,21 @@ class MarketStream:
                         book.updated_at = 0.0
                     await ws.send_json({"assets_ids": sorted(tokens), "type": "market"})
                     self.subscribed = tokens
+                    self.covered_since = {t: time.time() for t in tokens}
                     self.connected = True
                     self.connects += 1
                     backoff = 1.0
                     await self._read(ws)
             except asyncio.CancelledError:
                 self.connected = False
+                self.covered_since = {}
                 raise
             except Exception as exc:  # noqa: BLE001
                 self.errors += 1
                 self.last_error = f"{type(exc).__name__}: {exc}"[:200]
                 log.warning("market websocket: %s", self.last_error)
             self.connected = False
+            self.covered_since = {}
             if self._running and not self._resubscribe.is_set():
                 await asyncio.sleep(backoff * random.uniform(0.8, 1.2))
                 backoff = min(30.0, backoff * 2)
