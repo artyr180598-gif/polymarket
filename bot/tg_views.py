@@ -1000,6 +1000,27 @@ MAKER_SETTING_LABEL = {
 
 
 def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
+    tf_row = [btn(("✅ " if t in cfg["enabled_timeframes"] else "▫️ ") + TF.get(t, t), f"tf:{t}") for t in timeframes_all]
+    if cfg.get("auto_limits"):
+        daily = cfg.get("live_daily_loss_pct") or 0
+        lines = [
+            "⚙️ <b>Настройки мейкер-стратегии</b>",
+            "",
+            "Лимиты — доли капитала счёта (как у реального счёта), суммы пересчитываются сами:",
+            f"На один рынок: {cfg['live_window_pct']:g}% → ${cfg['max_window_risk_usd']:g} (не меньше $10)",
+            f"Все позиции: {cfg['live_total_pct']:g}% → ${cfg['max_total_exposure_usd']:g}",
+            f"Размер заявки: ${cfg['order_clip_usd']:g} · ступень {cfg.get('rung_shares', 5):g} акций",
+            "Стоп дневного убытка: " + (f"{daily:g}% → ${cfg['max_daily_loss_usd']:g}" if daily else "выкл"),
+            f"Мин. запас к модели: {cfg.get('maker_min_edge', 0) * 100:g}¢ · докупка пары не дороже модели",
+            f"Окна: {', '.join(TF.get(t, t) for t in cfg['enabled_timeframes'])}",
+            f"Активы: {', '.join(cfg['enabled_assets'])}",
+        ]
+        return "\n".join(lines), kb(
+            [btn("🏷 На рынок, %", "si:live_window_pct"), btn("📊 Все позиции, %", "si:live_total_pct")],
+            [btn("🛑 Дневной стоп, %", "si:live_daily_loss_pct"), btn("💰 Капитал", "si:capital")],
+            tf_row[:3], tf_row[3:],
+            BACK,
+        )
     lines = [
         "⚙️ <b>Настройки мейкер-стратегии</b>",
         "",
@@ -1013,7 +1034,6 @@ def maker_settings(cfg: dict, timeframes_all: list[str]) -> tuple[str, dict]:
         "",
         "Изменения сохраняются и действуют после перезапуска. Язык: русский.",
     ]
-    tf_row = [btn(("✅ " if t in cfg["enabled_timeframes"] else "▫️ ") + TF.get(t, t), f"tf:{t}") for t in timeframes_all]
     return "\n".join(lines), kb(
         [btn("💵 Заявка", "si:order_clip_usd"), btn("🏷 На рынок", "si:max_window_risk_usd")],
         [btn("📊 Все позиции", "si:max_total_exposure_usd"), btn("🛑 Дневной стоп", "si:max_daily_loss_usd")],
