@@ -280,6 +280,8 @@ class TelegramController:
             self._awaiting = None
             command, _, arg = lowered.partition(" ")
             if command == "/addwallet":
+                if self._maker_mode:
+                    return self._main()
                 return await self._probe(arg.strip(), offer_switch=True)
             mapped = {
                 "/start": "m", "/menu": "m", "/status": "bot", "/portfolio": "pf", "/pnl": "pf",
@@ -289,11 +291,13 @@ class TelegramController:
             }.get(command)
             if mapped:
                 return await self._callback(mapped)
-            return v.help_menu()
+            return v.maker_help_menu() if self._maker_mode else v.help_menu()
         awaiting = self._awaiting
         if awaiting and time.time() - float(awaiting.get("at", 0)) > 300:
             self._awaiting = awaiting = None
         if awaiting is None:
+            if self._maker_mode:
+                return self._main()
             if is_valid_wallet_address(text):
                 # A pasted address alone never switches anything: check and ask.
                 return await self._probe(text, offer_switch=True)

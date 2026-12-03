@@ -948,3 +948,16 @@ def test_last_fills_are_booked_on_shutdown(tmp_path):
     book = engine.portfolio.markets[window.slug]
     assert book.outcomes["Up"].shares == D("10"), "the last fill reached the books before closing"
     assert engine.portfolio.reserved == 0 and engine.portfolio.check_invariants() == []
+
+
+def test_pasted_wallet_address_does_nothing_in_maker_mode(tmp_path):
+    from bot.telegram_ctl import TelegramController
+
+    paper = TradingEngine(BotConfig(db_path=str(tmp_path / "paper.db"), strategy="maker_ladder"))
+    try:
+        ctl = TelegramController(paper)
+        for text in ("0x" + "1" * 40, "/addwallet 0x" + "1" * 40):
+            reply, kb = asyncio.run(ctl.handle(text))
+            assert "Переключить копирование" not in reply and "PolyBot" in reply
+    finally:
+        paper.ledger.close()
