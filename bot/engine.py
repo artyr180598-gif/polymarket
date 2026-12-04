@@ -4674,6 +4674,12 @@ class TradingEngine:
             trade_ts = float(raw_ts) if raw_ts is not None else None
         except (TypeError, ValueError):
             trade_ts = None
+        # The tape stamps a trade with its block time: whole seconds, 0.3–1.8 s
+        # after the match. A trade matched just before our bid existed could
+        # then look like it filled it. The stream knows the exact match time.
+        exact = self.stream.match_time(row.get("transaction_hash") or row.get("transactionHash")) if self.stream is not None else None
+        if exact is not None:
+            return self.paper.on_trade(token, price, size, "BUY", trade_ts=exact, precise=True)
         return self.paper.on_trade(token, price, size, "BUY", trade_ts=trade_ts)
 
     async def _paper_prints(self, window: Window) -> list[Fill]:

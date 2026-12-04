@@ -85,6 +85,10 @@ class MarketStream:
     def __init__(self, *, stale_after_s: float = 30.0) -> None:
         self.books: dict[str, LocalBook] = {}
         self.trades: deque = deque(maxlen=5000)
+        # Exact match time of each transaction (server time of its first
+        # last_trade_price event). The public tape stamps a trade with the
+        # block time, 0.3–1.8 s later and in whole seconds.
+        self.tx_time: dict[str, float] = {}
         self.wanted: frozenset[str] = frozenset()
         self.subscribed: frozenset[str] = frozenset()
         self.connected = False
@@ -143,6 +147,10 @@ class MarketStream:
                 return False
         return True
 
+    def match_time(self, tx: Any) -> float | None:
+        """Exact time a transaction was matched, if the stream saw it."""
+        return self.tx_time.get(str(tx or "").lower()) or None
+
     def book(self, token: str, now: float | None = None) -> tuple[list[dict], list[dict]] | None:
         """Local book if the stream is live and has a snapshot for this token."""
         now = time.time() if now is None else now
@@ -195,6 +203,12 @@ class MarketStream:
                     if side in ("BUY", "SELL"):
                         local.change(side, price, size, server_ts, now)
             elif kind == "last_trade_price":
+                tx = str(item.get("transaction_hash") or "").lower()
+                if tx and tx not in self.tx_time:
+                    self.tx_time[tx] = server_ts if server_ts > 0 else now
+                    if len(self.tx_time) > 20000:
+                        for old in list(self.tx_time)[:5000]:
+                            del self.tx_time[old]
                 self.trades.append({
                     "token": str(item.get("asset_id") or ""), "price": item.get("price"),
                     "size": item.get("size"), "side": item.get("side"), "ts": server_ts,
