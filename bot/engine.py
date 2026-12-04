@@ -4958,6 +4958,9 @@ class TradingEngine:
         if self.mode != "live":
             cfg.rung_shares = float(cfg.live_rung_shares)
         base = float(self._live_base())
+        cap = float(cfg.live_capital_usd or 0) if self.mode == "live" else 0.0
+        if cap > 0:
+            base = min(base, cap)   # the owner's ceiling for real money
         window = min(max(base * cfg.live_window_pct / 100, self.LIVE_MIN_WINDOW), base * 0.25)
         total = min(max(base * cfg.live_total_pct / 100, 3 * window), base * 0.80)
         clip = min(max(window * cfg.live_clip_ratio, 3.0), window)
@@ -5415,8 +5418,9 @@ class TradingEngine:
             return
         now = time.time()
         if now - self._last_equity_ts > 30:
-            if self.mode != "live":
-                self._live_resize()  # paper limits follow the account's capital
+            # Limits follow the account's current money (start + booked
+            # profit), paper and real alike: a win raises them, a loss lowers.
+            self._live_resize()
             try:
                 # An entry-price fallback is not a market valuation. Do not
                 # write it into the equity history or it will corrupt future
