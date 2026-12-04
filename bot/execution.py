@@ -193,7 +193,22 @@ class PaperBroker:
         self.released[order_id] = order
         return True
 
-    def _check_released(self, token_id: str, price: Decimal, size: Decimal, taker_side: str, ts: float) -> None:
+    def _resting_at(self, order: Resting, ts: float, precise: bool) -> bool:
+        """Was the order on the book when the trade matched?
+
+        ``precise``: ``ts`` is the exchange's match time (stream, ms).
+        Otherwise it is the tape's whole-second block time: anything in the
+        second we joined is history, and the second of the cancel counts.
+        """
+        lat = max(0.0, float(self.latency_s))
+        if precise:
+            return (ts >= order.placed_at + lat
+                    and (order.cancel_ts is None or ts <= order.cancel_ts + lat))
+        return (ts >= math.ceil(order.placed_at + lat)
+                and (order.cancel_ts is None or ts <= math.floor(order.cancel_ts + lat)))
+
+    def _check_released(self, token_id: str, price: Decimal, size: Decimal, taker_side: str, ts: float,
+                        precise: bool = False) -> None:
         """A print that would have filled an order the early release freed.
 
         Judged by the account's own fill rule (``apply_trade_print``, with this
@@ -206,8 +221,7 @@ class PaperBroker:
             if order.cancel_ts is not None and ts > order.cancel_ts + lat + self.RELEASE_WATCH_S:
                 self.released.pop(order_id, None)
                 continue
-            if (order.token_id != token_id or ts < math.ceil(order.placed_at + lat)
-                    or (order.cancel_ts is not None and ts > math.floor(order.cancel_ts + lat))):
+            if order.token_id != token_id or not self._resting_at(order, ts, precise):
                 continue
             queue, got = apply_trade_print(
                 queue_ahead=order.queue_ahead, remaining=order.remaining, our_price=order.price,
@@ -230,6 +244,7 @@ class PaperBroker:
         size: Decimal,
         taker_side: str,
         trade_ts: float | None = None,
+        precise: bool = False,
     ) -> list[Fill]:
         """Fill resting bids from one public print, as the real book would.
 
@@ -237,24 +252,20 @@ class PaperBroker:
         fill more than ``size`` of ours in total. Our bids take it in book
         priority — best price first, then the earliest placed. A ghost
         (cancelled, lock still held) fills only while it was resting:
-        ceil(placed_at + latency) <= ts <= floor(cancel_ts + latency).
+        placed_at + latency <= match time <= cancel_ts + latency. ``precise``
+        means ``trade_ts`` is the exchange's match time from the stream;
+        otherwise it is the tape's whole-second block time (see _resting_at).
         """
         fills: list[Fill] = []
         if trade_ts is None:
             return fills
         ts = float(trade_ts)
         if self.released:
-            self._check_released(token_id, price, size, taker_side, ts)
+            self._check_released(token_id, price, size, taker_side, ts, precise)
         left = D(size)
-        lat = max(0.0, float(self.latency_s))
         candidates = [
             o for o in list(self.orders.values()) + list(self.ghosts.values())
-            if o.token_id == token_id and o.remaining > 0
-            # Timestamps are whole seconds. The queue snapshot already
-            # includes prints from the second we joined, so anything strictly
-            # before the next second is history, not a new fill.
-            and ts >= math.ceil(o.placed_at + lat)
-            and (o.cancel_ts is None or ts <= math.floor(o.cancel_ts + lat))
+            if o.token_id == token_id and o.remaining > 0 and self._resting_at(o, ts, precise)
         ]
         candidates.sort(key=lambda o: (-o.price, o.placed_at))
         for order in candidates:
