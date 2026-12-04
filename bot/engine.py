@@ -762,6 +762,19 @@ class TradingEngine:
                    f"${self.portfolio.initial_cash} (это не прибыль и не убыток)", notify=True)
         return applied
 
+    def align_twin_capital(self, twin: "TradingEngine", flag: str = "twin_capital_aligned_v1") -> Decimal:
+        """Once: give the cautious twin the paper money the owner added to this account.
+
+        Both start from the same bankroll; from now on the Telegram button
+        adds to both. Saved in the twin's database, so it never repeats.
+        """
+        if twin is None or twin.ledger.get_flag(flag):
+            return _ZERO
+        gap = usdc(self.portfolio.initial_cash - twin.portfolio.initial_cash)
+        applied = twin.adjust_capital(gap) if gap > 0 else _ZERO
+        twin.ledger.set_flag(flag, True)
+        return applied
+
     def set_copy_size_mode(self, mode: str) -> int:
         mode = str(mode or "").strip().lower()
         if mode not in ("adaptive", "scale", "fixed", "exact"):

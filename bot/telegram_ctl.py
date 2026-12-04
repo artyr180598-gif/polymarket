@@ -644,12 +644,23 @@ class TelegramController:
 
     # ---- settings with confirmation ----------------------------------------
 
+    def _capital_twin(self):
+        """The cautious paper account that gets the same paper money, if any."""
+        if self._maker_mode and self.maker is not None and self.engine is not self.live:
+            return self.maker
+        return None
+
     def _current_text(self, key: str) -> str:
         cfg = self.engine.cfg
         if key == "reserve_pct":
             return f"{(1 - cfg.copy_adaptive_utilization) * 100:g}%"
         if key == "capital":
-            return f"старт {v.usd(self.engine.portfolio.initial_cash)}, свободно {v.usd(self.engine.portfolio.cash)}"
+            text = f"старт {v.usd(self.engine.portfolio.initial_cash)}, свободно {v.usd(self.engine.portfolio.cash)}"
+            twin = self._capital_twin()
+            if twin is not None:
+                text = (f"💼 обычный: {text}\n🛡 осторожный: старт {v.usd(twin.portfolio.initial_cash)}, "
+                        f"свободно {v.usd(twin.portfolio.cash)}\nСумма добавится (или снимется) на оба счёта")
+            return text
         value = getattr(cfg, key)
         if key.endswith("_pct"):
             return f"{value:g}%"
@@ -680,13 +691,15 @@ class TelegramController:
                 amount = Decimal(text.replace(" ", "").replace(",", ".").replace("$", "").replace("−", "-"))
                 if amount == 0 or not amount.is_finite():
                     raise ValueError("сумма должна быть ненулевой")
-                if self.engine.portfolio.cash + amount < 0:
+                twin = self._capital_twin()
+                if self.engine.portfolio.cash + amount < 0 or (twin is not None and twin.portfolio.cash + amount < 0):
                     raise ValueError("нельзя вывести больше свободных денег")
                 token = self._remember({"action": "capital", "value": str(amount)})
-                word = "Пополнить" if amount > 0 else "Вывести"
                 word = "Добавить" if amount > 0 else "Снять"
-                return v.confirm(f"{word} {v.usd(abs(amount))} учебных денег?\n"
-                                 "Это не считается прибылью или убытком, история не изменится.", token)
+                where = (" на оба учебных счёта: 💼 обычный и 🛡 осторожный (каждому)" if twin is not None else "")
+                return v.confirm(f"{word} {v.usd(abs(amount))} учебных денег{where}?\n"
+                                 "Это не считается прибылью или убытком, история не изменится. "
+                                 "Лимиты пересчитаются от новой суммы.", token)
             if key == "reserve_pct":
                 pct = float(text.replace(",", ".").replace("%", "").strip())
                 if not 0 <= pct <= 90:
@@ -885,8 +898,16 @@ class TelegramController:
             return prefix + "\n\n" + text, keyboard
         if kind == "capital":
             applied = engine.adjust_capital(action["value"])
+            note = f"✅ Учебные деньги: {v.usd(applied, sign=True)}"
+            twin = self._capital_twin()
+            if twin is not None:
+                try:
+                    twin.adjust_capital(action["value"])
+                    note += " на обоих счетах (💼 обычный и 🛡 осторожный)"
+                except ValueError as exc:
+                    note += f" на обычном счёте. 🛡 Осторожный не изменён: {v.esc(str(exc))}"
             text, keyboard = v.portfolio(engine.statistics(), engine.capital_view())
-            return f"✅ Учебные деньги: {v.usd(applied, sign=True)}.\n\n" + text, keyboard
+            return note + ".\n\n" + text, keyboard
         return self._main()
 
 

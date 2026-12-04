@@ -72,6 +72,13 @@ def main() -> None:
                     maker.resume()
             except Exception:
                 log.exception("maker.start failed; copy account keeps running")
+        if maker is not None and cfg.strategy == "maker_ladder":
+            try:
+                # Once: the cautious account gets the paper money the owner
+                # added to the main account before the button did both.
+                engine.align_twin_capital(maker)
+            except Exception:
+                log.exception("twin capital alignment failed")
         if live is not None:
             try:
                 # Connects and checks the wallet; trading stays OFF.
