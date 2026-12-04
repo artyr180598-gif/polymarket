@@ -205,6 +205,13 @@ class BotConfig:
     # How far a hedge (the second side of a pair) may pay over the model.
     # Closed markets: hedges above the model lost 8-13%, so none by default.
     maker_hedge_over: float = 0.0
+    # Last seconds of a window: no bids at all (neither new nor pair-closing)
+    # on a side the model gives less than this probability. Production
+    # 03-04.12: such fills lost 42% of their cost (−$54 on ~400 fills),
+    # negative in all three periods checked; the model itself is calibrated
+    # there, the sellers who hit those bids know more.
+    maker_late_cheap_s: float = 120.0
+    maker_late_cheap_p: float = 0.30
     # Limits as a share of the account's own capital (like the real account)
     # instead of fixed dollars: the paper test then trades exactly like a
     # real account of the same size.
@@ -493,6 +500,8 @@ class BotConfig:
             maker_fair=_flag("MAKER_FAIR", "true"),
             maker_min_edge=_float("MAKER_MIN_EDGE", 0.03, 0.0, 0.30),
             maker_hedge_over=_float("MAKER_HEDGE_OVER", 0.0, 0.0, 0.10),
+            maker_late_cheap_s=_float("MAKER_LATE_CHEAP_S", 120.0, 0.0, 300.0),
+            maker_late_cheap_p=_float("MAKER_LATE_CHEAP_P", 0.30, 0.0, 0.50),
             maker_auto_limits=_flag("MAKER_AUTO_LIMITS", "true"),
             maker_reset_id=os.getenv("MAKER_RESET_ID", "").strip(),
             maker_move_k=_float("MAKER_MOVE_K", 0.5, 0.0, 5.0),

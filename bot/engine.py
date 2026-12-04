@@ -273,6 +273,11 @@ def _strategy_lines(cfg) -> list[str]:
         + (" и не дороже его оценки." if not getattr(cfg, "maker_hedge_over", 0) else
            f" и не дороже оценки + {cfg.maker_hedge_over * 100:g}¢."),
         "Пара «Вверх+Вниз» дешевле $1 сразу меняется на $1 — эта прибыль уже без риска.",
+        *((f"В последние {getattr(cfg, 'maker_late_cheap_s', 0):g} с рынка бот не ставит заявки на сторону, "
+           f"которую модель оценивает ниже {getattr(cfg, 'maker_late_cheap_p', 0) * 100:g}% "
+           "(даже чтобы закрыть пару): такие покупки чаще всего проигрывают.",)
+          if getattr(cfg, "maker_fair", True) and getattr(cfg, "maker_late_cheap_s", 0) > 0
+          and getattr(cfg, "maker_late_cheap_p", 0) > 0 else ()),
         "Остальное ждёт итога рынка: победившая сторона платит $1 за акцию, проигравшая — $0.",
         "Заявки стоят с начала рынка и до 3 секунд до конца. Бот ничего не продаёт.",
         f"Сколько ставит: заявка ${cfg.order_clip_usd:g}, в один рынок до ${cfg.max_window_risk_usd:g}, "
@@ -4389,6 +4394,7 @@ class TradingEngine:
             fair_move=fair_move * D(str(getattr(self.cfg, "maker_move_k", 0.5))),
             step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
             pending_shares=self._ghost_shares(window),
+            min_side_fair=self._late_cheap_floor(window),
         )
         if quotes:
             why = ""
@@ -5181,6 +5187,13 @@ class TradingEngine:
                     released += 1
         self.ghosts_released_fast = getattr(self, "ghosts_released_fast", 0) + released
         return released
+
+    def _late_cheap_floor(self, window: Window) -> Decimal:
+        """Near the end of a window: the lowest model probability a side may be bid at."""
+        last_s = float(getattr(self.cfg, "maker_late_cheap_s", 0.0) or 0.0)
+        if last_s > 0 and window.seconds_to_end <= last_s:
+            return D(str(getattr(self.cfg, "maker_late_cheap_p", 0.0) or 0.0))
+        return _ZERO
 
     def _ghost_shares(self, window: Window) -> dict[str, Decimal]:
         """Shares per side in this window's cancelled bids that may still fill."""
