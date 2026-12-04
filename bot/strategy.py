@@ -157,6 +157,7 @@ def plan_quotes(
     hedge_over_fair: Decimal = FAIR_HEDGE_OVER,
     fair_move: Decimal = Decimal(0),
     step_ahead: bool = False,
+    pending_shares: dict[str, Decimal] | None = None,
 ) -> list[Quote]:
     """Up to three resting bids per outcome.
 
@@ -171,6 +172,11 @@ def plan_quotes(
     probability plus ``hedge_over_fair``. ``fair_move`` (how far the
     probability moves on a typical 2-second BTC move) widens both margins:
     in a fast market a bid goes stale before it can be cancelled.
+
+    ``pending_shares``: shares per side in cancelled bids that can still be
+    filled (an exchange print from before the cancel). They already count as
+    completing pairs: without this, every re-quote in a falling market planned
+    the same missing shares again, and the old and the new bids all filled.
     """
     fair: dict[str, Decimal] | None = None
     if fair_up is not None:
@@ -212,6 +218,7 @@ def plan_quotes(
 
     hedge_cap_v = D(hedge_cap) if hedge_cap is not None else PAIR_SUM_MAX
     real = {name: held_shares.get(name, Decimal(0)) for name in ("Up", "Down")}
+    pending = {name: max(D((pending_shares or {}).get(name, 0)), Decimal(0)) for name in ("Up", "Down")}
     any_real = real["Up"] > 0 or real["Down"] > 0
     # anchor, ask, shares to balance (None when this is not the light side)
     chosen: dict[str, tuple[Decimal, Decimal | None, Decimal | None]] = {}
@@ -230,7 +237,8 @@ def plan_quotes(
             if (open_min <= anchor <= OPEN_BID_MAX and touch - anchor <= FAIR_MAX_SHADE
                     and (ask is None or anchor < ask)):
                 opening = anchor
-        if real[other] > real[outcome]:
+        short = real[other] - real[outcome] - pending[outcome]
+        if short > 0:
             ceiling = hedge_cap_v - held_avg.get(other, Decimal(0))
             if fair is not None:
                 ceiling = min(ceiling, fair[outcome] + D(hedge_over_fair) - move)
@@ -239,7 +247,7 @@ def plan_quotes(
             if opening is not None and (not hedge_ok or opening >= _on_tick(px, tick)):
                 chosen[outcome] = (opening, ask, None)
             elif hedge_ok:
-                chosen[outcome] = (_on_tick(px, tick), ask, real[other] - real[outcome])
+                chosen[outcome] = (_on_tick(px, tick), ask, short)
             continue
         if fair is not None:
             if opening is not None:
@@ -282,7 +290,8 @@ def plan_quotes(
     # side used to eat the whole budget and the pair could never be closed.
     room_hedge = min(room_account, D(free_cash))
     # Shares still missing on each side to complete pairs we already hold.
-    missing = {o: max(real[("Down" if o == "Up" else "Up")] - real[o], Decimal(0)) for o in ("Up", "Down")}
+    missing = {o: max(real[("Down" if o == "Up" else "Up")] - real[o] - pending[o], Decimal(0))
+               for o in ("Up", "Down")}
     if room <= 0 and not (room_hedge > 0 and any(missing[o] > 0 for o in chosen)):
         return []
 
