@@ -1,5 +1,7 @@
 # Pinned to the versions the test suite passed with (reproducible Docker builds).
 fastapi==0.165.0
+# FastAPI's telemetry breaks with opentelemetry-api 1.46.0 (get_logger signature).
+opentelemetry-api==1.45.0
 starlette==1.7.0
 pydantic==2.13.5
 uvicorn[standard]==0.54.0

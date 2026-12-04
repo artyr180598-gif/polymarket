@@ -4388,6 +4388,7 @@ class TradingEngine:
             hedge_over_fair=D(str(getattr(self.cfg, "maker_hedge_over", 0.0))),
             fair_move=fair_move * D(str(getattr(self.cfg, "maker_move_k", 0.5))),
             step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
+            pending_shares=self._ghost_shares(window),
         )
         if quotes:
             why = ""
@@ -5180,6 +5181,13 @@ class TradingEngine:
                     released += 1
         self.ghosts_released_fast = getattr(self, "ghosts_released_fast", 0) + released
         return released
+
+    def _ghost_shares(self, window: Window) -> dict[str, Decimal]:
+        """Shares per side in this window's cancelled bids that may still fill."""
+        out: dict[str, Decimal] = {}
+        for order in self._ghosts_for(window):
+            out[order.outcome] = out.get(order.outcome, _ZERO) + max(order.remaining, _ZERO)
+        return out
 
     def _ghosts_for(self, window: Window) -> list[Resting]:
         tokens = set(window.tokens.values())
