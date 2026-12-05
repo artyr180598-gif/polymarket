@@ -276,6 +276,11 @@ def _strategy_lines(cfg) -> list[str]:
         *((f"Если BTC мечется сильнее {getattr(cfg, 'maker_max_vol_bps', 0):g} б.п. в секунду (в среднем за 10 минут), "
            "бот не ставит новых заявок и снимает стоящие: в такие часы заявки исполняются в основном себе в убыток.",)
           if getattr(cfg, "maker_fair", True) and getattr(cfg, "maker_max_vol_bps", 0) > 0 else ()),
+        *((f"Если за последние {getattr(cfg, 'maker_trend_s', 0):g} с BTC заметно сдвинулся "
+           f"(больше {getattr(cfg, 'maker_trend_z', 0):g} обычного движения за это время), бот не ставит заявки "
+           "на сторону против движения: при падении — на «Вверх», при росте — на «Вниз». Другая сторона торгуется как обычно.",)
+          if getattr(cfg, "maker_fair", True) and getattr(cfg, "maker_trend_s", 0) > 0
+          and getattr(cfg, "maker_trend_z", 0) > 0 else ()),
         *((f"В последние {getattr(cfg, 'maker_late_cheap_s', 0):g} с рынка бот не ставит заявки на сторону, "
            f"которую модель оценивает ниже {getattr(cfg, 'maker_late_cheap_p', 0) * 100:g}% "
            "(даже чтобы закрыть пару): такие покупки чаще всего проигрывают.",)
@@ -4358,6 +4363,7 @@ class TradingEngine:
         budget = self._risk_budget(window)
         fair_p: Decimal | None = None
         fair_move = _ZERO
+        blocked: set[str] = set()
         if self.spot is not None:
             fq = self._fair(window)
             if fq is not None:
@@ -4376,6 +4382,7 @@ class TradingEngine:
                 self._cancel_window(window)
                 await self._merge(window)
                 return
+            blocked = self._against_trend(fq)
             # Fail closed: no price model, no new ladders (hedges still quote).
             allow_open = fair_p is not None
         else:
@@ -4408,6 +4415,7 @@ class TradingEngine:
             step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
             pending_shares=self._ghost_shares(window),
             min_side_fair=self._late_cheap_floor(window),
+            blocked_sides=blocked,
         )
         if quotes:
             why = ""
@@ -4423,6 +4431,9 @@ class TradingEngine:
             why = "лимит всех позиций исчерпан"
         elif budget["free_cash"] <= 0:
             why = "нет свободных денег"
+        elif blocked:
+            why = ("BTC резко идёт вниз: на «Вверх» заявок нет" if "Up" in blocked
+                   else "BTC резко идёт вверх: на «Вниз» заявок нет")
         else:
             why = "нет перевеса по модели"
         window.plan = {
@@ -5207,6 +5218,31 @@ class TradingEngine:
         if fq is None or not fq.spot or fq.spot <= 0:
             return None
         return float(fq.sigma_1s) / float(fq.spot) * 1e4
+
+    def _against_trend(self, fq, now: float | None = None) -> set[str]:
+        """Sides BTC is moving against: no bid on them for now.
+
+        The move over the last ``maker_trend_s`` seconds in units of the
+        10-minute one-second sigma scaled to that period (a z-score). Above
+        ``maker_trend_z`` down, Up gets no bid; above it up, Down gets none.
+        """
+        period = float(getattr(self.cfg, "maker_trend_s", 0.0) or 0.0)
+        limit = float(getattr(self.cfg, "maker_trend_z", 0.0) or 0.0)
+        if period <= 0 or limit <= 0 or fq is None or self.spot is None or not fq.sigma_1s:
+            return set()
+        sec = int(time.time() if now is None else now)
+        prices = getattr(self.spot, "prices", None)
+        if prices is None:
+            return set()
+        last, first = prices.at(sec), prices.at(sec - int(period))
+        if last is None or first is None:
+            return set()
+        z = (float(last) - float(first)) / (float(fq.sigma_1s) * math.sqrt(period))
+        if z <= -limit:
+            return {"Up"}
+        if z >= limit:
+            return {"Down"}
+        return set()
 
     def _late_cheap_floor(self, window: Window) -> Decimal:
         """Near the end of a window: the lowest model probability a side may be bid at."""

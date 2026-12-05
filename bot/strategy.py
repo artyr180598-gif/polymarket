@@ -159,6 +159,7 @@ def plan_quotes(
     step_ahead: bool = False,
     pending_shares: dict[str, Decimal] | None = None,
     min_side_fair: Decimal = Decimal(0),
+    blocked_sides: frozenset[str] | set[str] | tuple[str, ...] = (),
 ) -> list[Quote]:
     """Up to three resting bids per outcome.
 
@@ -176,6 +177,9 @@ def plan_quotes(
 
     ``min_side_fair``: with a model, no bid at all (new or pair-closing) on a
     side whose model probability is below this (set near the end of a window).
+
+    ``blocked_sides``: outcomes that get no bid at all (new or pair-closing),
+    e.g. the side BTC is moving against right now.
 
     ``pending_shares``: shares per side in cancelled bids that can still be
     filled (an exchange print from before the cancel). They already count as
@@ -229,6 +233,8 @@ def plan_quotes(
     for outcome, (touch, ask) in touches.items():
         other = "Down" if outcome == "Up" else "Up"
         if fair is not None and fair[outcome] < D(min_side_fair):
+            continue
+        if outcome in blocked_sides:
             continue
         opening: Decimal | None = None
         if fair is not None and allow_open:

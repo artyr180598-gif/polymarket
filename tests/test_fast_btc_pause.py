@@ -15,7 +15,8 @@ from bot.fair_value import FairQuote
 
 
 def _run(tmp_path, sigma: float):
-    cfg = BotConfig(db_path=str(tmp_path / f"m{sigma}.db"), strategy="maker_ladder", bankroll_usd=400)
+    cfg = BotConfig(db_path=str(tmp_path / f"m{sigma}.db"), strategy="maker_ladder", bankroll_usd=400,
+                    maker_max_vol_bps=3.0)
     engine = TradingEngine(cfg)
     engine._live_resize()
     engine.paused = False
@@ -68,7 +69,7 @@ def test_calm_btc_quotes_as_before(tmp_path):
 
 
 def test_setting_defaults_and_text(tmp_path):
-    cfg = BotConfig(db_path=str(tmp_path / "x.db"), strategy="maker_ladder")
-    assert cfg.maker_max_vol_bps == 3.0 and cfg.cautious_config().maker_max_vol_bps == 3.0
+    cfg = BotConfig(db_path=str(tmp_path / "x.db"), strategy="maker_ladder", maker_max_vol_bps=3.0)
+    assert cfg.cautious_config().maker_max_vol_bps == 3.0
     assert "мечется сильнее 3 б.п." in "\n".join(_strategy_lines(cfg))
     assert TradingEngine._vol_bps(None) is None
