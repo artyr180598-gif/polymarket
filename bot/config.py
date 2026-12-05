@@ -215,7 +215,15 @@ class BotConfig:
     # No bids while BTC's 10-minute volatility is above this many basis
     # points per second. Production 03-05.12 (4100 fills): above 3 bp/s the
     # fills lost $232 (negative in 3 of 4 periods), below they made $242.
-    maker_max_vol_bps: float = 3.0
+    maker_max_vol_bps: float = 0.0
+    # No bid on the side BTC is moving against: if BTC moved more than
+    # MAKER_TREND_Z one-second sigmas (scaled to the period) over the last
+    # MAKER_TREND_S seconds, the side it moved against is not bid (new or
+    # pair-closing). Production 03-05.12 (4525 fills): such bids (60 s, 1.0)
+    # lost $116 on $702, negative in all three days; the other side and
+    # quiet markets keep quoting.
+    maker_trend_s: float = 60.0
+    maker_trend_z: float = 1.0
     # Limits as a share of the account's own capital (like the real account)
     # instead of fixed dollars: the paper test then trades exactly like a
     # real account of the same size.
@@ -506,7 +514,9 @@ class BotConfig:
             maker_hedge_over=_float("MAKER_HEDGE_OVER", 0.0, 0.0, 0.10),
             maker_late_cheap_s=_float("MAKER_LATE_CHEAP_S", 120.0, 0.0, 300.0),
             maker_late_cheap_p=_float("MAKER_LATE_CHEAP_P", 0.30, 0.0, 0.50),
-            maker_max_vol_bps=_float("MAKER_MAX_VOL_BPS", 3.0, 0.0, 100.0),
+            maker_max_vol_bps=_float("MAKER_MAX_VOL_BPS", 0.0, 0.0, 100.0),
+            maker_trend_s=_float("MAKER_TREND_S", 60.0, 0.0, 600.0),
+            maker_trend_z=_float("MAKER_TREND_Z", 1.0, 0.0, 10.0),
             maker_auto_limits=_flag("MAKER_AUTO_LIMITS", "true"),
             maker_reset_id=os.getenv("MAKER_RESET_ID", "").strip(),
             maker_move_k=_float("MAKER_MOVE_K", 0.5, 0.0, 5.0),
