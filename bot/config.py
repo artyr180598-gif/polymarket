@@ -212,6 +212,10 @@ class BotConfig:
     # there, the sellers who hit those bids know more.
     maker_late_cheap_s: float = 120.0
     maker_late_cheap_p: float = 0.30
+    # No bids while BTC's 10-minute volatility is above this many basis
+    # points per second. Production 03-05.12 (4100 fills): above 3 bp/s the
+    # fills lost $232 (negative in 3 of 4 periods), below they made $242.
+    maker_max_vol_bps: float = 3.0
     # Limits as a share of the account's own capital (like the real account)
     # instead of fixed dollars: the paper test then trades exactly like a
     # real account of the same size.
@@ -502,6 +506,7 @@ class BotConfig:
             maker_hedge_over=_float("MAKER_HEDGE_OVER", 0.0, 0.0, 0.10),
             maker_late_cheap_s=_float("MAKER_LATE_CHEAP_S", 120.0, 0.0, 300.0),
             maker_late_cheap_p=_float("MAKER_LATE_CHEAP_P", 0.30, 0.0, 0.50),
+            maker_max_vol_bps=_float("MAKER_MAX_VOL_BPS", 3.0, 0.0, 100.0),
             maker_auto_limits=_flag("MAKER_AUTO_LIMITS", "true"),
             maker_reset_id=os.getenv("MAKER_RESET_ID", "").strip(),
             maker_move_k=_float("MAKER_MOVE_K", 0.5, 0.0, 5.0),

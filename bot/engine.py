@@ -273,6 +273,9 @@ def _strategy_lines(cfg) -> list[str]:
         + (" и не дороже его оценки." if not getattr(cfg, "maker_hedge_over", 0) else
            f" и не дороже оценки + {cfg.maker_hedge_over * 100:g}¢."),
         "Пара «Вверх+Вниз» дешевле $1 сразу меняется на $1 — эта прибыль уже без риска.",
+        *((f"Если BTC мечется сильнее {getattr(cfg, 'maker_max_vol_bps', 0):g} б.п. в секунду (в среднем за 10 минут), "
+           "бот не ставит новых заявок и снимает стоящие: в такие часы заявки исполняются в основном себе в убыток.",)
+          if getattr(cfg, "maker_fair", True) and getattr(cfg, "maker_max_vol_bps", 0) > 0 else ()),
         *((f"В последние {getattr(cfg, 'maker_late_cheap_s', 0):g} с рынка бот не ставит заявки на сторону, "
            f"которую модель оценивает ниже {getattr(cfg, 'maker_late_cheap_p', 0) * 100:g}% "
            "(даже чтобы закрыть пару): такие покупки чаще всего проигрывают.",)
@@ -4363,6 +4366,16 @@ class TradingEngine:
                 self._last_fair[window.slug] = fq.p_up
             else:
                 self._last_fair.pop(window.slug, None)
+            vol_bps = self._vol_bps(fq)
+            limit_bps = float(getattr(self.cfg, "maker_max_vol_bps", 0.0) or 0.0)
+            if limit_bps > 0 and vol_bps is not None and vol_bps > limit_bps:
+                # BTC is moving fast: resting bids go stale before they can be
+                # cancelled and are filled mostly when they are already bad.
+                window.plan = {"at": round(window.seconds_from_start, 1), "quotes": 0,
+                               "why": f"BTC движется слишком быстро ({vol_bps:.1f} б.п./с > {limit_bps:g})"}
+                self._cancel_window(window)
+                await self._merge(window)
+                return
             # Fail closed: no price model, no new ladders (hedges still quote).
             allow_open = fair_p is not None
         else:
@@ -5188,6 +5201,13 @@ class TradingEngine:
         self.ghosts_released_fast = getattr(self, "ghosts_released_fast", 0) + released
         return released
 
+    @staticmethod
+    def _vol_bps(fq) -> float | None:
+        """BTC volatility of the last 10 minutes, basis points per second."""
+        if fq is None or not fq.spot or fq.spot <= 0:
+            return None
+        return float(fq.sigma_1s) / float(fq.spot) * 1e4
+
     def _late_cheap_floor(self, window: Window) -> Decimal:
         """Near the end of a window: the lowest model probability a side may be bid at."""
         last_s = float(getattr(self.cfg, "maker_late_cheap_s", 0.0) or 0.0)
@@ -5670,8 +5690,14 @@ class TradingEngine:
             add("requests", "ok",
                 f"поставлено {self.paper.placed_count}, отменено {self.paper.cancel_count} "
                 f"(в среднем {(self.paper.placed_count + self.paper.cancel_count) / run_min:.0f} в минуту)")
-            add("quoting", "ok" if live else "waiting",
-                f"открытых рынков {len(live)}, заявок ждут продавца {resting}")
+            too_fast = [w.plan.get("why", "") for w in self.windows.values()
+                    if not w.resolved and isinstance(w.plan, dict)
+                    and str(w.plan.get("why", "")).startswith("BTC движется")]
+            if too_fast:
+                add("quoting", "waiting", "новых заявок нет: " + too_fast[0] + " — это защита, не ошибка")
+            else:
+                add("quoting", "ok" if live else "waiting",
+                    f"открытых рынков {len(live)}, заявок ждут продавца {resting}")
             if self.halt_reason:
                 add("risk", "warning", f"сработал стоп ({self.halt_reason}) — новые ставки только завтра")
         if self.paused:
