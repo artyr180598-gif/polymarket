@@ -276,10 +276,10 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
     <div class="panel feeds">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
       <div class="ptitle"><span>Потоки данных</span><span class="muted" id="feedSrc">—</span></div>
-      <div class="feed" data-c="255,195,90"><div class="fh"><span style="color:var(--gold)">BTC · цена</span><b id="fBtc">—</b></div><canvas id="fcBtc"></canvas></div>
-      <div class="feed" data-c="76,201,255"><div class="fh"><span style="color:var(--cyan)">Модель · «Вверх»</span><b id="fModel">—</b></div><canvas id="fcModel"></canvas></div>
-      <div class="feed" data-c="46,242,196"><div class="fh"><span class="up">Стакан «Вверх»</span><b id="fUp">—</b></div><canvas id="fcUp"></canvas></div>
-      <div class="feed" data-c="255,77,141"><div class="fh"><span class="down">Стакан «Вниз»</span><b id="fDown">—</b></div><canvas id="fcDown"></canvas></div>
+      <div class="feed" data-c="255,195,90"><div class="fh"><span style="color:var(--gold)">BTC · цена</span><b id="fBtc">—</b></div><canvas id="feedBtc"></canvas></div>
+      <div class="feed" data-c="76,201,255"><div class="fh"><span style="color:var(--cyan)">Модель · «Вверх»</span><b id="fModel">—</b></div><canvas id="feedModel"></canvas></div>
+      <div class="feed" data-c="46,242,196"><div class="fh"><span class="up">Стакан «Вверх»</span><b id="fUp">—</b></div><canvas id="feedUp"></canvas></div>
+      <div class="feed" data-c="255,77,141"><div class="fh"><span class="down">Стакан «Вниз»</span><b id="fDown">—</b></div><canvas id="feedDown"></canvas></div>
     </div>
 
     <div class="stage core" id="coreBox">
@@ -1123,13 +1123,13 @@ function drawFeeds() {
   const bt = D.ticks.filter(p => p[0] >= now - 302); let lo = Infinity, hi = -Infinity; for (const p of bt) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
   const sp = w && w.start_price && now >= w.start_ts ? w.start_price : null; if (sp) { lo = Math.min(lo, sp); hi = Math.max(hi, sp); }
   const pad = Math.max((hi - lo) * .12, 3);
-  feedChart("fcBtc", 0, bt, lo - pad, hi + pad, {col: "255,195,90", base: sp});
+  feedChart("feedBtc", 0, bt, lo - pad, hi + pad, {col: "255,195,90", base: sp});
   $("fBtc").textContent = D.live ? usd0(D.live) : "—";
   const cur = w ? w.start_ts : 0;
-  feedChart("fcModel", 1, H.model, 0, 1, {col: "76,201,255", base: .5, bands: [.65, .35]});
+  feedChart("feedModel", 1, H.model, 0, 1, {col: "76,201,255", base: .5, bands: [.65, .35]});
   const f = w && now >= w.start_ts ? w.fair_up : null;
   $("fModel").innerHTML = f == null ? "—" : `<span class="${f >= .5 ? "up" : "down"}">${(f * 100).toFixed(1)}%</span>`;
-  for (const [k, id, i, col, el] of [["up", "fcUp", 2, "46,242,196", "fUp"], ["down", "fcDown", 3, "255,77,141", "fDown"]]) {
+  for (const [k, id, i, col, el] of [["up", "feedUp", 2, "46,242,196", "fUp"], ["down", "feedDown", 3, "255,77,141", "fDown"]]) {
     const pts = H[k].filter(p => p[0] >= now - 302); let a = Math.min(...pts.map(p => p[1]), 1), b = Math.max(...pts.map(p => p[2]), 0);
     if (!pts.length) { a = 0; b = 1; } const pd = Math.max((b - a) * .15, .02);
     feedChart(id, i, H[k], Math.max(0, a - pd), Math.min(1, b + pd), {col, ask: true});
