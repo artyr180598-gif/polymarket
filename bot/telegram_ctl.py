@@ -96,6 +96,7 @@ class TelegramController:
         self._send_task = asyncio.create_task(self._sender(), name="telegram_send")
         self._task = asyncio.create_task(self._poll(), name="telegram")
         self._auto_task = asyncio.create_task(self._auto_refresh(), name="telegram_auto")
+        await self._set_menu_button()
         text, keyboard = self._main()
         await self.send("Бот запущен.\n\n" + text, keyboard=keyboard)
         if self.live is not None:
@@ -549,7 +550,39 @@ class TelegramController:
 
     # ---- screens with data ---------------------------------------------------
 
+    def _app_url(self) -> str:
+        from .tg_webapp import app_url
+        return app_url(getattr(self.engine.cfg, "public_url", ""), "")
+
+    def _with_app(self, screen: tuple[str, dict]) -> tuple[str, dict]:
+        """Main menu: the live app (Telegram Mini App) opens from the top row."""
+        text, keyboard = screen
+        url = self._app_url()
+        if not url:
+            return text, keyboard
+        rows = list((keyboard or {}).get("inline_keyboard", []))
+        rows.insert(0, [{"text": "📊 Открыть приложение", "web_app": {"url": url}}])
+        return text, {**(keyboard or {}), "inline_keyboard": rows}
+
+    async def _set_menu_button(self) -> None:
+        """The blue button next to the message field opens the live app."""
+        url = self._app_url()
+        if not url:
+            return
+        try:
+            status, body, _ = await self._post("setChatMenuButton", {
+                "chat_id": int(str(self.chat_id).strip()),
+                "menu_button": {"type": "web_app", "text": "📊 Приложение", "web_app": {"url": url}},
+            })
+            if status != 200:
+                log.warning("telegram menu button %s %s", status, body[:180])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("telegram menu button: %s", exc)
+
     def _main(self) -> tuple[str, dict]:
+        return self._with_app(self._main_screen())
+
+    def _main_screen(self) -> tuple[str, dict]:
         if self._maker_mode and self.live is not None and self.switch.real_active:
             return v.live_main_menu(self.live.live_view(), self.live.statistics(), self.switch.state(),
                                     twin=self.maker.statistics() if self.maker is not None else None,

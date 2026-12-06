@@ -222,6 +222,16 @@ class BotConfig:
     # pair-closing). Production 03-05.12 (4525 fills): such bids (60 s, 1.0)
     # lost $116 on $702, negative in all three days; the other side and
     # quiet markets keep quoting.
+    # "momo" (default): trade like the mo-money wallet — bid only the side the
+    # model makes the favourite (>= MAKER_FAV_MIN), up to the model price +
+    # MAKER_FAV_OVER, never the cheap side; a hedge is buying the new
+    # favourite when the market turns. Production 03-05.12: such buys made
+    # +$195 on $2001 while all other buys lost $208; on mo-money's own 10 500
+    # BTC 5m fills (05-06.12) the same filter made +7.3%, both halves positive.
+    # "classic": the earlier rules (bid below the model, pairs under $1).
+    maker_style: str = "classic"   # from_env() defaults to "momo"
+    maker_fav_min: float = 0.65
+    maker_fav_over: float = 0.03
     maker_trend_s: float = 60.0
     maker_trend_z: float = 1.0
     # Limits as a share of the account's own capital (like the real account)
@@ -309,6 +319,9 @@ class BotConfig:
     dashboard_pin: str = ""
     # Read-only token for monitoring (GET endpoints only, never actions).
     audit_token: str = ""
+    # https address of the live app (Telegram Mini App button). Empty: taken
+    # from Railway's RAILWAY_PUBLIC_DOMAIN; still empty: no button.
+    public_url: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     db_path: str = "data/polybot.db"
@@ -515,6 +528,10 @@ class BotConfig:
             maker_late_cheap_s=_float("MAKER_LATE_CHEAP_S", 120.0, 0.0, 300.0),
             maker_late_cheap_p=_float("MAKER_LATE_CHEAP_P", 0.30, 0.0, 0.50),
             maker_max_vol_bps=_float("MAKER_MAX_VOL_BPS", 0.0, 0.0, 100.0),
+            maker_style=(os.getenv("MAKER_STYLE", "momo").strip().lower()
+                         if os.getenv("MAKER_STYLE", "momo").strip().lower() in ("momo", "classic") else "momo"),
+            maker_fav_min=_float("MAKER_FAV_MIN", 0.65, 0.50, 0.95),
+            maker_fav_over=_float("MAKER_FAV_OVER", 0.03, 0.0, 0.10),
             maker_trend_s=_float("MAKER_TREND_S", 60.0, 0.0, 600.0),
             maker_trend_z=_float("MAKER_TREND_Z", 1.0, 0.0, 10.0),
             maker_auto_limits=_flag("MAKER_AUTO_LIMITS", "true"),
@@ -562,6 +579,9 @@ class BotConfig:
             dashboard_port=_int("PORT", _int("DASHBOARD_PORT", 8080, 1, 65535), 1, 65535),
             dashboard_pin=os.getenv("DASHBOARD_PIN", "").strip(),
             audit_token=os.getenv("AUDIT_TOKEN", "").strip(),
+            public_url=os.getenv("PUBLIC_URL", "").strip() or (
+                "https://" + os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+                if os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip() else ""),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=str(os.getenv("TELEGRAM_CHAT_ID", "")).strip(),
             db_path=_strategy_db_path(strategy),

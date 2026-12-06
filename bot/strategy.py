@@ -160,6 +160,7 @@ def plan_quotes(
     pending_shares: dict[str, Decimal] | None = None,
     min_side_fair: Decimal = Decimal(0),
     blocked_sides: frozenset[str] | set[str] | tuple[str, ...] = (),
+    pair_check: bool = True,
 ) -> list[Quote]:
     """Up to three resting bids per outcome.
 
@@ -180,6 +181,9 @@ def plan_quotes(
 
     ``blocked_sides``: outcomes that get no bid at all (new or pair-closing),
     e.g. the side BTC is moving against right now.
+
+    ``pair_check`` False (favourite style): a model bid is judged by the
+    model alone, also when it completes pairs; the pair may cost over $1.
 
     ``pending_shares``: shares per side in cancelled bids that can still be
     filled (an exchange print from before the cancel). They already count as
@@ -339,7 +343,7 @@ def plan_quotes(
             closes_pairs = missing[outcome] > 0 and qty <= max(missing[outcome], min_shares)
             # The pair-sum cap protects hedges and the old ladder. A model
             # opening is judged by its edge, not by the other side's price.
-            if (fair is None or hedging or closes_pairs) and not _pair_ok(
+            if (fair is None or ((hedging or closes_pairs) and pair_check)) and not _pair_ok(
                     outcome, px, qty, held_avg, held_shares, planned_high, pair_cap, real_avg, real_held):
                 continue
             notional = (qty * px).quantize(Decimal("0.000001"))

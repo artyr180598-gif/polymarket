@@ -127,7 +127,7 @@ class EmptyPaperSurfaceTests(unittest.TestCase):
                     "fees_paid", "maker_rebates", "taker_rebates", "liquidity_rewards",
                     "positions", "fills", "merges", "stats", "breakdown", "windows", "errors", "edge", "limits"):
             self.assertIn(key, body)
-        html = client.get("/").text
+        html = client.get("/classic").text
         for label in ("Обзор", "Позиции", "Сделки", "Рынки", "Статистика", "Стратегия", "Ошибки", "Управление"):
             self.assertIn(label, html)
         paused = client.post("/api/action/pause")
