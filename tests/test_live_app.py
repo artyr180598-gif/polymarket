@@ -145,3 +145,18 @@ def test_app_explains_itself_to_a_beginner():
     for key in re.findall(r'class="gq" data-g="(\w+)"', page):
         assert key in gloss, key
 
+
+
+def test_app_is_minimal_and_fits_phones():
+    """Busy widgets are gone; the closed glossary cannot widen the page on phones."""
+    import re
+    from pathlib import Path
+    page = (Path(__file__).parent.parent / "bot" / "static" / "app.html").read_text(encoding="utf-8")
+    for gone in ('id="streams"', 'id="radial"', 'id="candles"', 'id="tape"', 'id="near"', 'id="feedBtc"', 'class="corner'):
+        assert gone not in page, gone
+    for kept in ('id="secNow"', 'id="nowCard"', 'id="lastRes"', 'id="secPrice"', 'id="secResults"', 'id="secMarkets"', 'id="mkMore"'):
+        assert kept in page, kept
+    gloss = re.search(r"#gloss\{[^}]*\}", page).group(0)
+    assert "display:none" in gloss and "translateX" not in gloss
+    # the live-money warning is the part of the status that phones keep
+    assert '"РЕАЛЬНЫЙ счёт · торгует"' in page

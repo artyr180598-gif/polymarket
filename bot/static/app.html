@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#050b16">
+<meta name="theme-color" content="#060b14">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="PolyBot">
@@ -14,266 +14,193 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
 :root{
-  --bg:#040912; --bg2:#071122; --panel:rgba(10,22,40,.62); --panel-b:rgba(80,170,220,.16);
-  --line:rgba(120,190,255,.10); --text:#dbe8f7; --muted:#7f93ad; --dim:#4d6079;
-  --teal:#2ef2c4; --teal2:#18b6a0; --cyan:#4cc9ff; --pink:#ff4d8d; --red:#ff5468; --green:#2ee59d;
-  --gold:#ffc35a; --violet:#8b7bff;
+  --bg:#060b14; --card:#0b1422; --card2:#0e1a2b; --line:rgba(140,180,230,.10); --line2:rgba(140,180,230,.18);
+  --text:#e4ecf6; --muted:#8a9bb2; --dim:#55667d;
+  --teal:#2ef2c4; --teal2:#18b6a0; --cyan:#4cc9ff; --pink:#ff4d8d; --red:#ff5468; --green:#2ee59d; --gold:#ffc35a;
   --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
   --sans:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:var(--bg);color:var(--text);font-family:var(--sans);-webkit-font-smoothing:antialiased;min-height:100%}
-body{overflow-x:hidden;padding-bottom:env(safe-area-inset-bottom)}
-#bg{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
-.wrap{position:relative;z-index:1;max-width:1600px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px 28px}
-/* header */
-header{display:flex;align-items:center;gap:14px;padding:6px 2px 14px}
-.logo{width:34px;height:34px;flex:none}
-.brand{font-weight:700;letter-spacing:.06em;font-size:15px}
-.brand small{display:block;font-weight:500;letter-spacing:.02em;color:var(--muted);font-size:11px;margin-top:1px}
-.hline{flex:1;height:1px;background:linear-gradient(90deg,rgba(76,201,255,.45),rgba(76,201,255,.04));min-width:20px}
-.pill{display:flex;align-items:center;gap:8px;font:500 12px var(--mono);padding:6px 11px;border:1px solid var(--panel-b);border-radius:999px;background:rgba(8,20,36,.7);white-space:nowrap}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(46,229,157,.7);animation:ping 1.8s infinite}
-.pill.pause .dot{background:var(--gold);animation:none;box-shadow:0 0 8px var(--gold)}
-.pill.stop .dot{background:var(--red);animation:none;box-shadow:0 0 8px var(--red)}
-@keyframes ping{0%{box-shadow:0 0 0 0 rgba(46,229,157,.6)}80%{box-shadow:0 0 0 9px rgba(46,229,157,0)}100%{box-shadow:0 0 0 0 rgba(46,229,157,0)}}
-.tag{font:600 10px var(--mono);letter-spacing:.12em;color:var(--gold);border:1px solid rgba(255,195,90,.35);padding:3px 7px;border-radius:6px}
-.clock{font:500 12px var(--mono);color:var(--muted)}
-.navlink{font:500 12px var(--sans);color:var(--cyan);text-decoration:none;border:1px solid rgba(76,201,255,.3);padding:6px 10px;border-radius:8px}
-.navlink:hover{background:rgba(76,201,255,.1)}
-/* grid */
-.grid{display:grid;gap:14px}
-.top{grid-template-columns:minmax(300px,1.05fr) minmax(340px,1.25fr) minmax(300px,1fr)}
-.mid{grid-template-columns:1.6fr 1fr;margin-top:14px}
-.bot{grid-template-columns:1.3fr 1fr;margin-top:14px}
-.kpis{grid-template-columns:repeat(6,1fr);margin-top:14px}
-.panel{position:relative;background:var(--panel);border:1px solid var(--panel-b);border-radius:14px;padding:14px 14px 12px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);overflow:hidden}
-.panel:before{content:"";position:absolute;inset:0;border-radius:14px;pointer-events:none;background:linear-gradient(135deg,rgba(76,201,255,.08),transparent 40%,transparent 70%,rgba(46,242,196,.05))}
-.corner{position:absolute;width:10px;height:10px;border-color:rgba(76,201,255,.55);border-style:solid;pointer-events:none}
-.c1{top:6px;left:6px;border-width:1px 0 0 1px}.c2{top:6px;right:6px;border-width:1px 1px 0 0}
-.c3{bottom:6px;left:6px;border-width:0 0 1px 1px}.c4{bottom:6px;right:6px;border-width:0 1px 1px 0}
-.ptitle{display:flex;align-items:center;justify-content:space-between;font:600 11px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
-.ptitle b{color:var(--text);font-weight:600}
-.mono{font-family:var(--mono)}
+body{overflow-x:hidden;padding-bottom:env(safe-area-inset-bottom);
+  background:radial-gradient(1200px 600px at 50% -10%,rgba(46,140,200,.10),transparent 70%),var(--bg)}
+.wrap{max-width:1280px;margin:0 auto;padding:max(14px,env(safe-area-inset-top)) 16px 32px}
 .up{color:var(--teal)} .down{color:var(--pink)} .pos{color:var(--green)} .neg{color:var(--red)} .muted{color:var(--muted)}
-/* price panel */
-.price-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-.price{font:700 30px var(--mono);letter-spacing:-.01em;transition:color .25s}
-.delta{font:500 13px var(--mono)}
-.sub{font:500 11px var(--mono);color:var(--muted);margin-top:2px}
-.chart{width:100%;display:block}
-#priceChart{height:250px;margin-top:8px}
-.legend{display:flex;gap:14px;flex-wrap:wrap;font:500 11px var(--mono);color:var(--muted);margin-top:6px}
-.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
-/* core */
-.core{display:flex;flex-direction:column}
-.core-time{font:700 30px var(--mono);text-shadow:0 0 18px rgba(46,242,196,.6),0 2px 4px #000}
-.core-lbl{font:500 10px var(--mono);letter-spacing:.2em;color:var(--muted);margin-top:2px}
-.core-probs{display:flex;justify-content:space-between;font:600 13px var(--mono);margin-top:6px;padding:0 4px}
-.core-probs span small{display:block;font:500 10px var(--mono);color:var(--muted);letter-spacing:.1em}
-.core-verdict{margin-top:8px;font:700 10.5px var(--mono);letter-spacing:.14em;padding:3px 9px;border-radius:7px;display:inline-block;background:rgba(4,9,18,.6);border:1px solid rgba(255,255,255,.14);color:var(--muted)}
-.core-verdict:empty{display:none}
-.core-verdict.u{color:var(--teal);border-color:rgba(46,242,196,.5);box-shadow:0 0 16px rgba(46,242,196,.35)}
-.core-verdict.d{color:var(--pink);border-color:rgba(255,77,141,.5);box-shadow:0 0 16px rgba(255,77,141,.35)}
-.core-status{font:500 12px var(--sans);color:var(--muted);text-align:center;margin-top:8px;min-height:18px}
-/* market panel */
-.sides{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.side{border:1px solid var(--line);border-radius:12px;padding:10px;background:rgba(6,14,28,.55);position:relative;overflow:hidden}
-.side.u{box-shadow:inset 0 0 30px rgba(46,242,196,.05)} .side.d{box-shadow:inset 0 0 30px rgba(255,77,141,.05)}
-.side h3{font:700 13px var(--sans);display:flex;justify-content:space-between;align-items:center}
-.side h3 em{font:500 10px var(--mono);font-style:normal;color:var(--muted)}
-.kv{display:flex;justify-content:space-between;font:500 12px var(--mono);margin-top:6px;color:var(--muted)}
-.kv b{color:var(--text);font-weight:600}
-.ladder{margin-top:8px;display:flex;flex-direction:column;gap:3px;min-height:54px}
-.rung{position:relative;height:16px;border-radius:4px;background:rgba(255,255,255,.03);font:500 10px var(--mono);display:flex;align-items:center;padding:0 6px;justify-content:space-between;overflow:hidden}
-.rung i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;opacity:.28}
-.rung span{position:relative}
-.u .rung i{background:var(--teal)} .d .rung i{background:var(--pink)}
-.empty{font:500 11px var(--sans);color:var(--dim);padding:6px 0}
-.pair{margin-top:10px;border:1px dashed rgba(255,195,90,.3);border-radius:10px;padding:8px 10px;font:500 12px var(--mono);display:flex;justify-content:space-between;align-items:center}
-.why{margin-top:8px;font:500 12px var(--sans);color:var(--muted);min-height:16px}
-.tbar{height:4px;border-radius:3px;background:rgba(255,255,255,.06);margin-top:10px;overflow:hidden}
-.tbar i{display:block;height:100%;background:linear-gradient(90deg,var(--teal),var(--cyan));border-radius:3px;transition:width .9s linear}
-/* kpis */
-.kpi{padding:12px 14px}
-.kpi .lbl{font:600 10px var(--mono);letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
-.kpi .val{font:700 22px var(--mono);margin-top:6px;white-space:nowrap}
-.kpi .hint{font:500 11px var(--mono);color:var(--muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.kpi canvas{position:absolute;right:0;bottom:0;width:55%;height:44px;opacity:.85}
-/* equity + radial */
-#eqChart{height:230px}
-.radial-wrap{position:relative}
-#radial{width:100%;height:260px;display:block}
-.radial-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
-.radial-center b{font:700 26px var(--mono)} .radial-center span{font:500 10px var(--mono);letter-spacing:.16em;color:var(--muted)}
-.radial-legend{display:flex;justify-content:center;gap:14px;font:500 11px var(--mono);color:var(--muted)}
-/* tape */
-.tape{display:flex;flex-direction:column;gap:6px;max-height:360px;overflow:auto;scrollbar-width:thin}
-.row{display:grid;grid-template-columns:58px 18px 1fr auto;gap:8px;align-items:center;padding:7px 9px;border-radius:9px;background:rgba(255,255,255,.025);border:1px solid transparent;font:500 12px var(--mono)}
-.row.new{animation:flash 2.4s ease-out}
-.row.u{border-left:2px solid var(--teal)} .row.d{border-left:2px solid var(--pink)} .row.m{border-left:2px solid var(--gold)}
-.row.w{border-left:2px solid var(--green)} .row.l{border-left:2px solid var(--red)}
-@keyframes flash{0%{background:rgba(46,242,196,.22);border-color:rgba(46,242,196,.6);transform:translateX(-6px)}100%{background:rgba(255,255,255,.025);border-color:transparent;transform:none}}
-.row .t{color:var(--dim)} .row .ic{font-size:13px;text-align:center}
-.row .amt{font-weight:700}
-.tabs{display:flex;gap:6px}
-.tabs button{font:600 10px var(--mono);letter-spacing:.1em;background:transparent;color:var(--muted);border:1px solid var(--line);padding:4px 8px;border-radius:7px;cursor:pointer}
-.tabs button.on{color:var(--text);border-color:rgba(76,201,255,.45);background:rgba(76,201,255,.08)}
-/* accounts */
-.acc{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.acard{border:1px solid var(--line);border-radius:12px;padding:12px;background:rgba(6,14,28,.5)}
-.acard h4{font:700 13px var(--sans);margin-bottom:8px}
-.bar{height:6px;border-radius:4px;background:rgba(255,255,255,.06);margin-top:8px;overflow:hidden}
-.bar i{display:block;height:100%;border-radius:4px;transition:width 1s ease}
-/* toast */
-#toasts{position:fixed;left:50%;top:18px;transform:translateX(-50%);z-index:50;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;width:min(520px,92vw)}
-.toast{width:100%;padding:14px 18px;border-radius:14px;font:600 14px var(--sans);display:flex;align-items:center;gap:12px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid;animation:tin .5s cubic-bezier(.2,1.4,.4,1),tout .6s ease-in 5.4s forwards}
-.toast.win{background:rgba(10,48,38,.85);border-color:rgba(46,229,157,.6);box-shadow:0 10px 40px rgba(46,229,157,.25)}
-.toast.loss{background:rgba(52,12,24,.85);border-color:rgba(255,84,104,.6);box-shadow:0 10px 40px rgba(255,84,104,.25)}
-.toast .big{font:700 22px var(--mono);margin-left:auto}
-@keyframes tin{from{opacity:0;transform:translateY(-20px) scale(.95)}to{opacity:1;transform:none}}
-@keyframes tout{to{opacity:0;transform:translateY(-12px)}}
-/* gate */
-#gate{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 40%,rgba(20,60,90,.55),rgba(3,7,14,.96))}
-#gate .box{width:min(360px,90vw);padding:26px;border-radius:18px;border:1px solid var(--panel-b);background:rgba(8,18,34,.9);text-align:center}
-#gate h2{font:700 18px var(--sans);margin:12px 0 4px}
-#gate p{font:500 12px var(--sans);color:var(--muted);min-height:16px}
-#gate input{width:100%;margin-top:14px;padding:12px 14px;border-radius:10px;border:1px solid var(--panel-b);background:#060f1d;color:var(--text);font:600 16px var(--mono);text-align:center;letter-spacing:.2em;outline:none}
-#gate input:focus{border-color:var(--cyan);box-shadow:0 0 0 3px rgba(76,201,255,.15)}
-#gate button{width:100%;margin-top:10px;padding:12px;border:0;border-radius:10px;background:linear-gradient(90deg,var(--teal2),#1f8fd0);color:#021014;font:700 14px var(--sans);cursor:pointer}
-.err{color:var(--red)!important}
-footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--dim)}
-@media (max-width:1180px){
-  .top{grid-template-columns:1fr 1fr}
-  .core{grid-column:1/-1;order:-1}
-  .kpis{grid-template-columns:repeat(3,1fr)}
-}
-@media (max-width:760px){
-  .wrap{padding-left:12px;padding-right:12px}
-  .top,.mid,.bot{grid-template-columns:1fr}
-  .kpis{grid-template-columns:repeat(2,1fr)}
-  .clock,.hline{display:none}
-  header{flex-wrap:wrap;gap:10px}
-  .price{font-size:26px}
-  .core-stage{height:300px}
-  .fc{grid-template-columns:1fr 1fr}
-  #priceChart{height:210px}
-  .acc{grid-template-columns:1fr}
-}
-
-/* core: WebGL plasma under a 2D overlay */
-.core-stage{position:relative;height:360px}
+.mono{font-family:var(--mono)}
+/* header */
+header{display:flex;align-items:center;gap:12px;padding:4px 0 18px;flex-wrap:wrap}
+.logo{width:28px;height:28px;flex:none}
+.brand{font:700 15px var(--sans);letter-spacing:.02em}
+.brand small{display:block;font:500 11px var(--sans);color:var(--muted);letter-spacing:0}
+.sp{flex:1}
+.pill{display:flex;align-items:center;gap:8px;font:600 12px var(--sans);padding:6px 11px;border:1px solid var(--line2);border-radius:999px;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--green);animation:ping 1.8s infinite}
+.pill.pause .dot{background:var(--gold);animation:none} .pill.stop .dot{background:var(--red);animation:none}
+@keyframes ping{0%{box-shadow:0 0 0 0 rgba(46,229,157,.6)}80%,100%{box-shadow:0 0 0 8px rgba(46,229,157,0)}}
+.chip{font:500 12px var(--sans);color:var(--muted);white-space:nowrap}
+.audit{font:600 11px var(--sans);color:var(--green);white-space:nowrap} .audit.bad{color:var(--red)}
+.clock{font:500 12px var(--mono);color:var(--dim)}
+.hbtn,.navlink{font:600 12px var(--sans);color:var(--text);background:transparent;border:1px solid var(--line2);padding:6px 11px;border-radius:9px;cursor:pointer;text-decoration:none;white-space:nowrap}
+.navlink .ni{display:none}
+.hbtn:hover,.navlink:hover{border-color:rgba(76,201,255,.45);background:rgba(76,201,255,.06)}
+/* cards */
+.card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+.ctitle{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;font:600 13px var(--sans);color:var(--text);margin-bottom:12px}
+.ctitle .muted,.ctitle b{font:500 12px var(--mono)}
+section{margin-top:16px}
+section:first-of-type{margin-top:0}
+/* now: model + what the bot does */
+.now{display:grid;grid-template-columns:minmax(320px,1fr) minmax(360px,1.15fr);gap:16px}
+.corecard{display:flex;flex-direction:column;padding-bottom:14px}
+.core-stage{position:relative;height:330px;margin:-4px -8px 0}
 #coreGL,#coreCanvas{position:absolute;inset:0;width:100%;height:100%;display:block}
-.core-over{position:absolute;left:0;right:0;top:0;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
-/* tooltip */
-.tip{position:fixed;z-index:60;pointer-events:none;background:rgba(6,14,28,.94);border:1px solid rgba(76,201,255,.35);border-radius:9px;padding:7px 9px;font:500 11px var(--mono);color:var(--text);box-shadow:0 8px 30px rgba(0,0,0,.5);display:none;white-space:nowrap}
-.tip b{font-weight:700}
-.chart{touch-action:pan-y}
-/* outcome forecast */
-.fc{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
-.fc div{border:1px solid var(--line);border-radius:9px;padding:6px 8px;font:500 11px var(--mono);color:var(--muted)}
-.fc b{display:block;font:700 14px var(--mono);margin-top:2px}
+.core-over{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
+.core-time{font:700 34px var(--mono);text-shadow:0 0 14px rgba(0,0,0,.9),0 2px 3px #000}
+.core-lbl{font:600 10px var(--sans);letter-spacing:.12em;color:#c8d6e6;text-shadow:0 1px 6px #000,0 0 10px #000;margin-top:2px}
+.core-verdict{margin-top:10px;font:700 11px var(--sans);letter-spacing:.08em;padding:4px 10px;border-radius:8px;background:rgba(4,9,18,.75);border:1px solid var(--line2);color:var(--muted)}
+.core-verdict:empty{display:none}
+.core-verdict.u{color:var(--teal);border-color:rgba(46,242,196,.55)} .core-verdict.d{color:var(--pink);border-color:rgba(255,77,141,.55)}
+.probs{display:flex;justify-content:space-between;align-items:baseline;font:600 12px var(--sans);padding:0 2px}
+.probs b{font:700 20px var(--mono);margin:0 6px}
+.gauge{margin-top:10px}
+.gauge .gwrap{position:relative}
+.gauge .gbar{height:8px;border-radius:5px;overflow:hidden;display:flex}
+.gauge .gbar i{display:block;height:100%}
+.gauge .gz1{background:rgba(255,77,141,.75)} .gauge .gz2{background:rgba(255,255,255,.08)} .gauge .gz3{background:rgba(46,242,196,.75)}
+.gauge .gmark{position:absolute;top:-5px;width:4px;height:18px;margin-left:-2px;border-radius:2px;background:#fff;box-shadow:0 0 0 2px var(--card);transition:left .6s cubic-bezier(.2,.8,.2,1);left:50%}
+.gauge .gmark.off{opacity:.2}
+.gauge .glab{display:flex;justify-content:space-between;font:500 11px var(--sans);margin-top:7px;color:var(--dim)}
+.gauge .gnow{margin-top:10px;font:500 13px/1.45 var(--sans);color:var(--text)}
+.gauge .gnow small{display:block;font:500 12px var(--sans);color:var(--muted);margin-top:2px}
+.nowcard{display:flex;flex-direction:column;gap:14px}
+.nowcard .ctitle{margin-bottom:0}
+.steps{display:grid;grid-template-columns:repeat(6,1fr);position:relative}
+.step{position:relative;text-align:center;font:500 11px var(--sans);color:var(--dim);padding-top:22px}
+.step:before{content:"";position:absolute;top:7px;left:-50%;right:50%;height:2px;background:rgba(255,255,255,.07)}
+.step:first-child:before{display:none}
+.step i{position:absolute;top:1px;left:50%;width:14px;height:14px;margin-left:-7px;border-radius:50%;border:2px solid rgba(255,255,255,.15);background:var(--card);z-index:1}
+.step.done{color:var(--muted)} .step.done i{border-color:var(--teal2);background:var(--teal2)} .step.done:before{background:var(--teal2)}
+.step.on{color:var(--text);font-weight:600} .step.on i{border-color:var(--teal);box-shadow:0 0 0 4px rgba(46,242,196,.15)} .step.on:before{background:var(--teal2)}
+.say{display:flex;gap:12px;align-items:flex-start;font:500 15px/1.5 var(--sans);padding:12px 14px;border-radius:12px;background:var(--card2);border:1px solid var(--line)}
+.say .ico{font-size:20px;line-height:1.2;flex:none}
+.outs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.out{border-radius:12px;padding:12px;background:var(--card2);border:1px solid var(--line)}
+.out.u{border-top:2px solid rgba(46,242,196,.6)} .out.d{border-top:2px solid rgba(255,77,141,.6)}
+.out small{display:block;font:600 11px var(--sans);color:var(--muted)}
+.out b{display:block;font:700 22px var(--mono);margin-top:6px}
+.out > span{display:block;font:500 12px var(--sans);color:var(--muted);margin-top:3px}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.facts div{min-width:0}
+.facts small{display:block;font:600 11px var(--sans);color:var(--muted)}
+.facts b{display:block;font:600 14px var(--mono);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .25s}
+.facts span{font:500 12px var(--mono)}
+.tbar{height:3px;border-radius:2px;background:rgba(255,255,255,.06);overflow:hidden}
+.lastres{margin-top:auto;display:flex;justify-content:space-between;gap:10px;align-items:center;font:500 13px var(--sans);color:var(--muted);padding-top:12px;border-top:1px solid var(--line)}
+.lastres b{font:700 15px var(--mono);white-space:nowrap}
+.tbar i{display:block;height:100%;width:0;background:var(--cyan);transition:width .25s linear}
+/* charts */
+.chart{width:100%;display:block}
+#priceChart{height:240px}
+#eqChart{height:220px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font:500 12px var(--sans);color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:2px;margin-right:6px;vertical-align:middle}
+/* results */
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.kpi{padding:14px 16px;overflow:hidden}
+.kpi .lbl{font:600 12px var(--sans);color:var(--muted);display:flex;align-items:center}
+.kpi .val{font:700 24px var(--mono);margin-top:8px;white-space:nowrap}
+.kpi .hint{font:500 12px var(--sans);color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi canvas{position:absolute;right:0;bottom:0;width:45%;height:40px;opacity:.7}
+.grid2{display:grid;grid-template-columns:2fr 1fr;gap:16px}
+.acc{display:flex;flex-direction:column;gap:10px}
+.arow{padding:12px;border-radius:12px;background:var(--card2);border:1px solid var(--line)}
+.arow h4{font:600 13px var(--sans);display:flex;justify-content:space-between}
+.arow h4 b{font:700 14px var(--mono)}
+.arow p{font:500 12px var(--sans);color:var(--muted);margin-top:4px;display:flex;justify-content:space-between}
 /* markets table */
-.mk-wrap{overflow-x:auto;scrollbar-width:thin}
-table.mk{width:100%;border-collapse:separate;border-spacing:0 4px;font:500 12px var(--mono);min-width:640px}
-table.mk th{font:600 10px var(--mono);letter-spacing:.1em;color:var(--muted);text-align:right;padding:0 8px 2px;text-transform:uppercase}
-table.mk th:first-child,table.mk td:first-child{text-align:left}
-table.mk td{padding:7px 8px;background:rgba(255,255,255,.025);text-align:right;white-space:nowrap}
-table.mk td:first-child{border-radius:8px 0 0 8px} table.mk td:last-child{border-radius:0 8px 8px 0}
-table.mk tr.live td{background:rgba(76,201,255,.07)}
+.mk-wrap{overflow-x:auto}
+table.mk{width:100%;border-collapse:collapse;font:500 13px var(--sans);min-width:520px}
+table.mk th{font:600 11px var(--sans);color:var(--muted);text-align:right;padding:0 10px 8px;border-bottom:1px solid var(--line)}
+table.mk th:first-child,table.mk td:first-child,table.mk th.buy{text-align:left}
+table.mk td{padding:10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+table.mk td.buy{font:500 12px var(--mono);text-align:left;white-space:normal}
+table.mk tr.live td{background:rgba(76,201,255,.05)}
 table.mk tr.new td{animation:flash 2.4s ease-out}
-.badge{font:600 10px var(--mono);padding:2px 6px;border-radius:5px;border:1px solid}
+@keyframes flash{0%{background:rgba(46,242,196,.18)}100%{background:transparent}}
+.badge{font:600 11px var(--sans);padding:2px 7px;border-radius:6px;border:1px solid}
 .badge.u{color:var(--teal);border-color:rgba(46,242,196,.4)} .badge.d{color:var(--pink);border-color:rgba(255,77,141,.4)}
 .badge.live{color:var(--cyan);border-color:rgba(76,201,255,.45)}
-.audit{font:600 10px var(--mono);letter-spacing:.08em;padding:3px 7px;border-radius:6px;border:1px solid rgba(46,229,157,.4);color:var(--green);white-space:nowrap}
-.audit.bad{border-color:rgba(255,84,104,.5);color:var(--red)}
-.full{grid-column:1/-1}
-
-/* hero */
-.hero{position:relative;display:grid;grid-template-columns:minmax(250px,.9fr) minmax(380px,1.6fr) minmax(260px,.9fr);gap:14px;align-items:stretch}
-#streams{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
-.feeds{display:flex;flex-direction:column;gap:8px}
-.feed{position:relative;border-top:1px solid var(--line);padding-top:6px}
-.feed:first-of-type{border-top:0;padding-top:0}
-.fh{display:flex;justify-content:space-between;font:600 11px var(--mono);letter-spacing:.04em}
-.fh b{font-weight:700}
-.feed canvas{width:100%;height:64px;display:block;margin-top:3px}
-.stage{position:relative;display:flex;flex-direction:column;padding:4px 6px}
-.stage .ptitle{padding:8px 6px 0}
-.stage .core-stage{flex:1;min-height:420px}
-.core-probs{align-items:flex-end;gap:10px}
-.core-probs .core-status{flex:1;margin:0;font:500 12px var(--sans);color:var(--muted);text-align:center;letter-spacing:0}
-.rightcol{display:flex;flex-direction:column;gap:14px}
-.rightcol #radial{height:230px}
-.near{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.ncard{position:relative;border:1px solid var(--line);border-radius:12px;padding:10px 8px;text-align:center;background:rgba(6,14,28,.55)}
-.ncard:before,.ncard:after{content:"";position:absolute;width:8px;height:8px;border-color:rgba(255,195,90,.6);border-style:solid}
-.ncard:before{top:4px;left:4px;border-width:1px 0 0 1px}.ncard:after{bottom:4px;right:4px;border-width:0 1px 1px 0}
-.ncard .tf{position:absolute;top:6px;right:9px;font:500 10px var(--mono);color:var(--muted)}
-.coin{width:34px;height:34px;margin:4px auto 6px;border-radius:50%;display:flex;align-items:center;justify-content:center;font:700 17px var(--sans);color:#2a1800;background:radial-gradient(circle at 35% 30%,#ffe3a0,#f2a62a 60%,#a86400);box-shadow:0 0 18px rgba(255,180,60,.45)}
-.ncard .nt{font:600 11px var(--mono)} .ncard .ns{font:600 11px var(--mono);margin-top:3px} .ncard .nm{font:500 10px var(--mono);color:var(--muted);margin-top:3px}
-.top2{grid-template-columns:1.5fr 1fr;margin-top:14px}
-.candles{grid-template-columns:repeat(4,1fr);margin-top:14px}
-.cand .ptitle{margin-bottom:4px}
-.cand canvas{width:100%;height:120px;display:block}
-.cand .cf{display:flex;justify-content:space-between;font:500 11px var(--mono);color:var(--muted);margin-top:4px}
-#eqChart{height:240px}
-@media (max-width:1180px){
-  .hero{grid-template-columns:1fr 1fr}
-  .hero .stage{grid-column:1/-1;order:-1}
-  #streams{display:none}
-  .candles{grid-template-columns:repeat(2,1fr)}
-}
-@media (max-width:760px){
-  .hero,.top2{grid-template-columns:1fr}
-  .stage .core-stage{min-height:320px}
-  .candles{grid-template-columns:1fr 1fr}
-  .cand canvas{height:96px}
-  .hint-hover{display:none}
-  .cand .ptitle{font-size:10px;letter-spacing:.06em}
-}
-
-/* ===== next-gen layer ===== */
-@property --a{syntax:"<angle>";initial-value:0deg;inherits:false}
-@keyframes spin{to{--a:360deg}}
-.halo{position:absolute;inset:0;border-radius:14px;padding:1px;pointer-events:none;z-index:1;
-  background:conic-gradient(from var(--a),transparent 0 55%,rgba(46,242,196,.0) 60%,rgba(46,242,196,.95) 76%,rgba(76,201,255,.95) 86%,transparent 100%);
-  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;animation:spin 7s linear infinite}
-.panel{--mx:-400px;--my:-400px}
-.panel:after{content:"";position:absolute;inset:0;border-radius:14px;pointer-events:none;background:radial-gradient(280px circle at var(--mx) var(--my),rgba(110,200,255,.11),transparent 60%);opacity:0;transition:opacity .35s}
-.panel:hover:after{opacity:1}
-body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opacity:.35;
-  background:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 3px)}
-.psub{font:500 11.5px/1.35 var(--sans);color:var(--dim);margin:-6px 0 10px}
-.rise{opacity:0;transform:translateY(16px) scale(.99);animation:rise .8s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:var(--d,0s)}
-@keyframes rise{to{opacity:1;transform:none}}
-/* life of the market */
-.life{margin-top:14px}
-.steps{display:grid;grid-template-columns:repeat(6,1fr);gap:0;position:relative;margin:6px 0 10px}
-.step{position:relative;text-align:center;font:600 10.5px var(--mono);color:var(--dim);letter-spacing:.04em;padding-top:26px}
-.step:before{content:"";position:absolute;top:10px;left:-50%;right:50%;height:2px;background:rgba(255,255,255,.07)}
-.step:first-child:before{display:none}
-.step i{position:absolute;top:3px;left:50%;width:16px;height:16px;margin-left:-8px;border-radius:50%;border:2px solid rgba(255,255,255,.15);background:#071222;z-index:1}
-.step.done{color:var(--muted)} .step.done i{border-color:var(--teal2);background:var(--teal2)} .step.done:before{background:linear-gradient(90deg,var(--teal2),var(--teal2))}
-.step.on{color:var(--text)} .step.on i{border-color:var(--teal);background:#0b2a2a;box-shadow:0 0 0 4px rgba(46,242,196,.15),0 0 18px rgba(46,242,196,.8);animation:beat 1.4s ease-in-out infinite}
-.step.on:before{background:linear-gradient(90deg,var(--teal2),var(--teal))}
-@keyframes beat{50%{box-shadow:0 0 0 8px rgba(46,242,196,.05),0 0 26px rgba(46,242,196,1)}}
-.say{display:flex;gap:12px;align-items:center;font:500 14px/1.45 var(--sans);padding:10px 12px;border-radius:12px;background:linear-gradient(90deg,rgba(46,242,196,.08),rgba(76,201,255,.03));border:1px solid rgba(46,242,196,.18)}
-.say .ico{font-size:22px;flex:none}
-.say b{font-weight:700}
-/* bottom nav (phone / Telegram) */
-#nav{display:none}
-@media (max-width:760px){
-  #nav{display:flex;position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:45;justify-content:space-around;
-    padding:7px 4px;border-radius:18px;background:rgba(8,18,34,.78);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);border:1px solid rgba(76,201,255,.22);box-shadow:0 10px 40px rgba(0,0,0,.55)}
-  #nav button{flex:1;background:none;border:0;color:var(--muted);font:600 10px var(--sans);display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0;border-radius:12px}
-  #nav button span{font-size:17px;line-height:1}
-  #nav button.on{color:var(--teal);background:rgba(46,242,196,.08)}
-  .wrap{padding-bottom:96px}
-  .steps{grid-template-columns:repeat(6,1fr)} .step{font-size:8.5px;letter-spacing:0}
-  .say{font-size:13px}
-}
-/* cinematic result */
+table.mk .wm{display:none}
+.more{display:block;margin:12px auto 0;background:none;border:1px solid var(--line2);color:var(--muted);font:600 12px var(--sans);padding:7px 14px;border-radius:9px;cursor:pointer}
+footer{margin-top:20px;text-align:center;font:500 11px var(--sans);color:var(--dim)}
+/* guide */
+.how .lead{font:500 14px/1.6 var(--sans);color:var(--text);max-width:900px}
+.how .lead b{color:#fff}
+.how .pay{display:inline-block;font:700 12px var(--mono);padding:0 6px;border-radius:6px}
+.how .pay.w{color:var(--green);background:rgba(46,229,157,.1)} .how .pay.l{color:var(--red);background:rgba(255,84,104,.1)}
+.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}
+.fstep{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--card2);min-width:0}
+.fstep.on{border-color:rgba(46,242,196,.55)}
+.fstep .n{font:700 11px var(--mono);color:var(--teal)}
+.fstep h4{font:700 14px var(--sans);margin-top:4px}
+.fstep p{font:500 12.5px/1.5 var(--sans);color:var(--muted);margin-top:6px}
+.fstep p b{color:var(--text)}
+.fstep .live{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line2);font:500 12px/1.5 var(--mono)}
+.fstep .live small{display:block;font:600 10px var(--sans);letter-spacing:.08em;color:var(--dim);margin-bottom:2px}
+.calc{display:grid;grid-template-columns:minmax(240px,1fr) 1.4fr;gap:18px;margin-top:16px;padding:14px;border-radius:12px;border:1px solid var(--line);background:var(--card2)}
+.calc h4{font:700 13px var(--sans)}
+.calc .ctl{margin-top:12px;font:500 12px var(--sans);color:var(--muted)}
+.calc .ctl b{color:var(--text);font:700 13px var(--mono)}
+.calc input[type=range]{width:100%;margin-top:6px;accent-color:var(--teal)}
+.calc .out3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;align-content:start}
+.calc .cbox small{display:block;font:600 11px var(--sans);color:var(--muted)}
+.calc .cbox b{display:block;font:700 18px var(--mono);margin-top:4px}
+.calc .cbox span{display:block;font:500 11px/1.4 var(--sans);color:var(--muted);margin-top:2px}
+.calc .note{grid-column:1/-1;font:500 12.5px/1.55 var(--sans);color:var(--muted)}
+.calc .note b{color:var(--text)}
+.howtog{background:none;border:0;color:var(--cyan);font:600 12px var(--sans);cursor:pointer}
+.how.min .hbody{display:none} .how.min .ctitle{margin-bottom:0}
+/* glossary marks, tooltip, glossary drawer, tour */
+.gq{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-left:6px;border-radius:50%;font:700 9.5px var(--sans);
+  color:var(--muted);border:1px solid var(--line2);cursor:help;flex:none;font-style:normal}
+.gq:hover{color:#fff;border-color:var(--cyan)}
+.tip{position:fixed;z-index:60;pointer-events:none;background:#0d1828;border:1px solid var(--line2);border-radius:10px;padding:8px 10px;font:500 12px/1.45 var(--sans);color:var(--text);
+  box-shadow:0 10px 30px rgba(0,0,0,.5);display:none;max-width:320px}
+.tip b{font-weight:700}
+#gloss{position:fixed;top:0;right:0;bottom:0;width:min(400px,100vw);z-index:75;background:#0a1320;border-left:1px solid var(--line2);
+  display:none;overflow:auto;padding:18px 18px 90px}
+/* closed = display:none: an off-screen drawer would widen the page and make phones zoom out */
+#gloss.on{display:block;animation:slidein .3s cubic-bezier(.2,.8,.2,1)}
+@keyframes slidein{from{transform:translateX(100%)}to{transform:none}}
+#gloss h3{font:700 16px var(--sans);display:flex;justify-content:space-between;align-items:center}
+#gloss h3 button{background:none;border:1px solid var(--line2);color:var(--muted);border-radius:8px;padding:4px 9px;cursor:pointer;font:600 12px var(--sans)}
+#gloss .gi{margin-top:10px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+#gloss .gi b{display:block;font:700 13px var(--sans)}
+#gloss .gi p{font:500 12.5px/1.5 var(--sans);color:var(--muted);margin-top:4px}
+#gloss .gi.hl{border-color:rgba(46,242,196,.6)}
+#tour{position:fixed;inset:0;z-index:70;display:none}
+#tour.on{display:block}
+#tour .hole{position:absolute;border-radius:16px;box-shadow:0 0 0 9999px rgba(2,5,10,.78),0 0 0 2px var(--teal);transition:all .4s cubic-bezier(.2,.8,.2,1);pointer-events:none}
+#tour .tcard{position:absolute;width:min(380px,calc(100vw - 32px));padding:16px;border-radius:16px;background:#0d1828;border:1px solid var(--line2);box-shadow:0 20px 60px rgba(0,0,0,.6);
+  transition:top .4s cubic-bezier(.2,.8,.2,1),left .4s cubic-bezier(.2,.8,.2,1)}
+#tour .tcard .tn{font:600 11px var(--sans);color:var(--teal)}
+#tour .tcard h4{font:700 16px var(--sans);margin-top:4px}
+#tour .tcard p{font:500 13px/1.55 var(--sans);color:var(--muted);margin-top:6px}
+#tour .tcard p b{color:var(--text)}
+#tour .tbtns{display:flex;gap:8px;margin-top:14px;justify-content:flex-end;align-items:center}
+#tour .tbtns button{font:600 12px var(--sans);padding:7px 12px;border-radius:9px;cursor:pointer;border:1px solid var(--line2);background:transparent;color:var(--muted)}
+#tour .tbtns button.go{background:var(--teal);border-color:var(--teal);color:#04121a}
+#tour .tdots{display:flex;gap:5px;margin-right:auto}
+#tour .tdots i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.15)} #tour .tdots i.on{background:var(--teal)}
+/* PIN gate */
+#gate{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;background:rgba(3,6,12,.96)}
+#gate .box{width:min(340px,90vw);padding:26px;border-radius:18px;border:1px solid var(--line2);background:var(--card);text-align:center}
+#gate h2{font:700 18px var(--sans);margin:12px 0 4px}
+#gate p{font:500 12px var(--sans);color:var(--muted);min-height:16px} #gate p.err{color:var(--red)}
+#gate input{width:100%;margin-top:14px;padding:12px;border-radius:10px;border:1px solid var(--line2);background:var(--bg);color:var(--text);font:600 16px var(--mono);text-align:center;letter-spacing:.2em;outline:none}
+#gate input:focus{border-color:var(--cyan)}
+#gate button{width:100%;margin-top:10px;padding:12px;border:0;border-radius:10px;background:var(--teal);color:#04121a;font:700 14px var(--sans);cursor:pointer}
+/* result scene */
 #fxWrap{position:fixed;inset:0;z-index:80;display:none;align-items:center;justify-content:center;cursor:pointer}
 #fxWrap.on{display:flex}
 #fxGL,#fx2{position:absolute;inset:0;width:100%;height:100%}
@@ -293,114 +220,49 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
 @keyframes glitch{0%{transform:translate(2px,-1px)}50%{transform:translate(-3px,1px)}100%{transform:none}}
 .shake{animation:shake .5s cubic-bezier(.36,.07,.19,.97) both}
 @keyframes shake{20%,80%{transform:translate3d(-2px,0,0)}40%,60%{transform:translate3d(4px,0,0)}}
-@media (prefers-reduced-motion:reduce){.halo{animation:none}.rise{opacity:1;transform:none}}
-/* ---------- beginner layer: guide, decision gauge, glossary, tour ---------- */
-.hbtn{font:600 12px var(--sans);color:var(--text);background:rgba(46,242,196,.08);border:1px solid rgba(46,242,196,.3);padding:6px 11px;border-radius:9px;cursor:pointer;white-space:nowrap}
-.hbtn:hover{background:rgba(46,242,196,.16)}
-.gq{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-left:6px;border-radius:50%;font:700 9.5px var(--sans);letter-spacing:0;
-  color:var(--cyan);border:1px solid rgba(76,201,255,.45);background:rgba(76,201,255,.08);cursor:help;vertical-align:1px;flex:none;text-transform:none}
-.gq:hover{background:rgba(76,201,255,.25);color:#fff}
-.gauge{margin:10px 4px 0}
-.gauge .gbar{position:relative;height:12px;border-radius:7px;overflow:hidden;display:flex;border:1px solid rgba(255,255,255,.08)}
-.gauge .gbar i{display:block;height:100%}
-.gauge .gz1{background:linear-gradient(90deg,rgba(255,77,141,.85),rgba(255,77,141,.45))}
-.gauge .gz2{background:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 6px,rgba(255,255,255,.02) 6px 12px)}
-.gauge .gz3{background:linear-gradient(90deg,rgba(46,242,196,.45),rgba(46,242,196,.85))}
-.gauge .gwrap{position:relative}
-.gauge .gmark{position:absolute;top:-5px;width:4px;height:22px;margin-left:-2px;border-radius:2px;background:#fff;box-shadow:0 0 0 2px rgba(4,9,18,.9),0 0 14px #fff;
-  transition:left .6s cubic-bezier(.2,.8,.2,1);left:50%}
-.gauge .gmark.off{opacity:.25}
-.gauge .glab{display:flex;justify-content:space-between;font:600 9.5px var(--mono);letter-spacing:.06em;margin-top:6px;color:var(--dim)}
-.gauge .glab span:nth-child(2){color:var(--muted)}
-.gauge .gnow{margin-top:7px;text-align:center;font:600 13px/1.4 var(--sans)}
-.gauge .gnow small{display:block;font:500 11px var(--sans);color:var(--muted)}
-.how{margin-top:14px}
-.how .lead{font:500 14.5px/1.55 var(--sans);color:var(--text);max-width:980px}
-.how .lead b{color:#fff}
-.how .lead .pay{display:inline-block;font:700 12px var(--mono);padding:1px 7px;border-radius:6px;margin:0 2px}
-.how .lead .pay.w{color:var(--green);background:rgba(46,229,157,.1);border:1px solid rgba(46,229,157,.3)}
-.how .lead .pay.l{color:var(--red);background:rgba(255,84,104,.1);border:1px solid rgba(255,84,104,.3)}
-.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:26px;margin-top:16px;position:relative}
-.fstep{position:relative;border:1px solid var(--line);border-radius:14px;padding:14px 14px 12px;background:linear-gradient(180deg,rgba(10,26,46,.75),rgba(6,14,28,.55));min-width:0}
-.fstep.on{border-color:rgba(46,242,196,.55);box-shadow:0 0 0 1px rgba(46,242,196,.2),0 0 30px rgba(46,242,196,.12)}
-.fstep .n{position:absolute;top:-11px;left:12px;font:700 10px var(--mono);letter-spacing:.12em;color:var(--bg);background:var(--teal);padding:3px 8px;border-radius:6px}
-.fstep.on .n{animation:beat 1.4s ease-in-out infinite}
-.fstep h4{font:700 14px var(--sans);margin-top:4px;display:flex;align-items:center;gap:8px}
-.fstep h4 .em{font-size:20px}
-.fstep p{font:500 12px/1.5 var(--sans);color:var(--muted);margin-top:6px}
-.fstep .live{margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(0,0,0,.25);border:1px dashed rgba(76,201,255,.22);font:500 12px/1.45 var(--mono);min-height:40px}
-.fstep .live small{display:block;font:600 9px var(--mono);letter-spacing:.16em;color:var(--dim);margin-bottom:2px}
-.fstep:not(:last-child):after{content:"";position:absolute;top:50%;right:-22px;width:18px;height:2px;
-  background:repeating-linear-gradient(90deg,var(--teal) 0 4px,transparent 4px 8px);background-size:16px 2px;animation:flowx .8s linear infinite}
-.fstep:not(:last-child):before{content:"";position:absolute;top:calc(50% - 4px);right:-24px;border:5px solid transparent;border-left-color:var(--teal)}
-@keyframes flowx{to{background-position:16px 0}}
-.calc{display:grid;grid-template-columns:minmax(260px,1fr) 1.3fr;gap:18px;margin-top:16px;padding:14px;border-radius:14px;border:1px solid rgba(255,195,90,.22);background:rgba(255,195,90,.035)}
-.calc h4{font:700 13px var(--sans);color:var(--gold)}
-.calc .ctl{margin-top:10px;font:500 12px var(--sans);color:var(--muted)}
-.calc .ctl b{color:var(--text);font:700 13px var(--mono)}
-.calc input[type=range]{width:100%;margin-top:6px;accent-color:var(--gold)}
-.calc .out{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;align-content:start}
-.calc .cbox{border-radius:12px;padding:10px;background:rgba(0,0,0,.25);border:1px solid var(--line)}
-.calc .cbox small{display:block;font:600 9.5px var(--mono);letter-spacing:.12em;color:var(--dim)}
-.calc .cbox b{display:block;font:700 19px var(--mono);margin-top:4px}
-.calc .cbox span{display:block;font:500 11px/1.4 var(--sans);color:var(--muted);margin-top:3px}
-.calc .note{grid-column:1/-1;font:500 12.5px/1.5 var(--sans);color:var(--muted)}
-.calc .note b{color:var(--text)}
-.howtog{background:none;border:0;color:var(--cyan);font:600 11px var(--mono);letter-spacing:.08em;cursor:pointer}
-.how.min .hbody{display:none}
-#gloss{position:fixed;top:0;right:0;bottom:0;width:min(420px,100vw);z-index:75;background:rgba(6,14,26,.94);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
-  border-left:1px solid rgba(76,201,255,.25);transform:translateX(105%);transition:transform .35s cubic-bezier(.2,.8,.2,1);overflow:auto;padding:18px 18px 90px}
-#gloss.on{transform:none}
-#gloss h3{font:700 16px var(--sans);display:flex;justify-content:space-between;align-items:center}
-#gloss h3 button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:8px;padding:4px 9px;cursor:pointer;font:600 12px var(--sans)}
-#gloss .gi{margin-top:12px;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(10,22,40,.6)}
-#gloss .gi b{display:block;font:700 13px var(--sans);color:var(--teal)}
-#gloss .gi p{font:500 12.5px/1.5 var(--sans);color:var(--muted);margin-top:4px}
-#gloss .gi.hl{border-color:rgba(46,242,196,.6);box-shadow:0 0 24px rgba(46,242,196,.15)}
-#tour{position:fixed;inset:0;z-index:70;display:none}
-#tour.on{display:block}
-#tour .hole{position:absolute;border-radius:16px;box-shadow:0 0 0 9999px rgba(2,6,14,.78),0 0 0 2px var(--teal),0 0 40px rgba(46,242,196,.5);
-  transition:all .45s cubic-bezier(.2,.8,.2,1);pointer-events:none}
-#tour .tcard{position:absolute;width:min(380px,calc(100vw - 32px));padding:16px;border-radius:16px;background:rgba(8,20,36,.97);border:1px solid rgba(46,242,196,.45);
-  box-shadow:0 20px 60px rgba(0,0,0,.6);transition:top .45s cubic-bezier(.2,.8,.2,1),left .45s cubic-bezier(.2,.8,.2,1)}
-#tour .tcard .tn{font:700 10px var(--mono);letter-spacing:.16em;color:var(--teal)}
-#tour .tcard h4{font:700 16px var(--sans);margin-top:6px}
-#tour .tcard p{font:500 13px/1.55 var(--sans);color:var(--muted);margin-top:6px}
-#tour .tcard p b{color:var(--text)}
-#tour .tbtns{display:flex;gap:8px;margin-top:14px;justify-content:flex-end}
-#tour .tbtns button{font:600 12px var(--sans);padding:7px 12px;border-radius:9px;cursor:pointer;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted)}
-#tour .tbtns button.go{background:var(--teal);border-color:var(--teal);color:#04121a}
-#tour .tdots{display:flex;gap:5px;margin-right:auto;align-items:center}
-#tour .tdots i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.15)} #tour .tdots i.on{background:var(--teal)}
-@media (max-width:1100px){.flow{grid-template-columns:1fr 1fr}.fstep:nth-child(2):after,.fstep:nth-child(2):before{display:none}}
-@media (max-width:760px){.flow{grid-template-columns:1fr;gap:22px}
-  .fstep:not(:last-child):after{top:auto;bottom:-20px;right:auto;left:30px;width:2px;height:18px;background:repeating-linear-gradient(180deg,var(--teal) 0 4px,transparent 4px 8px)}
-  .fstep:not(:last-child):before{top:auto;bottom:-24px;right:auto;left:26px;border:5px solid transparent;border-top-color:var(--teal)}
-  .fstep:nth-child(2):after,.fstep:nth-child(2):before{display:block}
-  .calc{grid-template-columns:1fr}.calc .out{grid-template-columns:1fr 1fr 1fr}.calc .cbox b{font-size:15px}
-  header .hbtn.sm{display:none}}
+/* phone */
+#nav{display:none}
+@media (max-width:1000px){.now,.grid2{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.flow{grid-template-columns:1fr 1fr}}
+@media (max-width:760px){
+  .wrap{padding-bottom:96px}
+  header{gap:8px;flex-wrap:nowrap} .clock,.chip,header .hbtn,.brand small{display:none}
+  .pill{padding:5px 9px;font-size:11px} .navlink{padding:4px 10px;font-size:15px} .navlink .nl,.pill .long{display:none} .navlink .ni{display:inline}
+  .kpi canvas{display:none}
+  table.mk{min-width:0} table.mk th:nth-child(3),table.mk td:nth-child(3){display:none}
+  table.mk .wm{display:inline} table.mk td{padding:10px 6px} table.mk td.buy{font-size:11px}
+  .card{padding:14px;border-radius:14px}
+  .core-stage{height:290px}
+  .step{font-size:9.5px}
+  .say{font-size:14px}
+  .out b{font-size:19px}
+  .kpi .val{font-size:20px}
+  .flow{grid-template-columns:1fr}
+  .calc{grid-template-columns:1fr}
+  #nav{display:flex;position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:45;justify-content:space-around;
+    padding:6px 4px;border-radius:16px;background:rgba(10,18,30,.92);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid var(--line2)}
+  #nav button{flex:1;background:none;border:0;color:var(--muted);font:600 11px var(--sans);padding:8px 0;border-radius:11px}
+  #nav button.on{color:var(--text);background:rgba(255,255,255,.06)}
+}
 .tg .navlink{display:none}
 .tg .wrap{padding-top:8px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<canvas id="bg"></canvas>
-<div id="toasts"></div>
 <div class="tip" id="tip"></div>
-<aside id="gloss" aria-label="Словарь"><h3>📖 Словарь <button id="glossX">закрыть ✕</button></h3><div id="glossList"></div></aside>
+<aside id="gloss" aria-label="Словарь"><h3>Словарь <button id="glossX">закрыть ✕</button></h3><div id="glossList"></div></aside>
 <div id="tour"><div class="hole" id="tHole"></div><div class="tcard" id="tCard"></div></div>
 <div id="fxWrap"><canvas id="fxGL"></canvas><canvas id="fx2"></canvas><div class="fxcard" id="fxCard"></div></div>
 <nav id="nav">
-  <button data-to="hero" class="on"><span>◉</span>Обзор</button>
-  <button data-to="secMarket"><span>⌁</span>Рынок</button>
-  <button data-to="secResults"><span>▲</span>Итоги</button>
-  <button data-to="secMarkets"><span>☰</span>Рынки</button>
-  <button data-to="secTape"><span>⇄</span>Сделки</button>
+  <button data-to="secNow" class="on">Сейчас</button>
+  <button data-to="secPrice">График</button>
+  <button data-to="secResults">Итоги</button>
+  <button data-to="secMarkets">Рынки</button>
+  <button data-to="secHow">Помощь</button>
 </nav>
 
 <div id="gate"><div class="box">
-  <svg class="logo" viewBox="0 0 40 40" style="width:46px;height:46px"><use href="#lg"/></svg>
+  <svg class="logo" viewBox="0 0 40 40" style="width:42px;height:42px"><use href="#lg"/></svg>
   <h2>PolyBot Live</h2>
   <p id="gateMsg">Введите PIN панели</p>
   <input id="pinInput" type="password" autocomplete="current-password" placeholder="PIN">
@@ -411,9 +273,8 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
   <defs>
     <linearGradient id="lgg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2ef2c4"/><stop offset="1" stop-color="#4c7dff"/></linearGradient>
     <symbol id="lg" viewBox="0 0 40 40">
-      <path d="M20 2 36 11v18L20 38 4 29V11z" fill="none" stroke="url(#lgg)" stroke-width="2"/>
-      <path d="M20 10 28 15v10l-8 5-8-5V15z" fill="rgba(46,242,196,.15)" stroke="url(#lgg)" stroke-width="1.5"/>
-      <circle cx="20" cy="20" r="3.2" fill="#2ef2c4"/>
+      <path d="M20 2 36 11v18L20 38 4 29V11z" fill="none" stroke="url(#lgg)" stroke-width="2.4"/>
+      <circle cx="20" cy="20" r="4" fill="#2ef2c4"/>
     </symbol>
   </defs>
 </svg>
@@ -421,34 +282,20 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
 <div class="wrap">
   <header>
     <svg class="logo" viewBox="0 0 40 40"><use href="#lg"/></svg>
-    <div class="brand">POLYBOT <small>BTC · 5 минут · мейкер</small></div>
-    <div class="hline"></div>
-    <span class="tag" id="modeTag">PAPER</span>
-    <span class="tag" id="styleTag" hidden></span>
-    <span class="audit" id="auditTag" hidden title="Независимый пересчёт денег по всем сделкам в базе">учёт …</span>
+    <div class="brand">PolyBot <small>BTC · рынки по 5 минут</small></div>
     <div class="pill" id="statusPill"><span class="dot"></span><span id="statusText">подключение…</span></div>
+    <span class="chip" id="styleTag" hidden></span>
+    <span class="audit" id="auditTag" hidden title="Независимый пересчёт денег по всем сделкам в базе">учёт …</span>
+    <span class="sp"></span>
     <span class="clock" id="clock">--:--:-- UTC</span>
-    <button class="hbtn" id="tourBtn" title="Пошаговая экскурсия по экрану">▶ Тур</button>
-    <button class="hbtn sm" id="glossBtn" title="Что значат слова на экране">📖 Словарь</button>
-    <a class="navlink" href="/classic">Управление</a>
+    <button class="hbtn" id="tourBtn" title="Пошаговая экскурсия по экрану">Тур</button>
+    <button class="hbtn sm" id="glossBtn" title="Что значат слова на экране">Словарь</button>
+    <a class="navlink" href="/classic" title="Управление ботом"><span class="nl">Управление</span><span class="ni">⚙</span></a>
   </header>
 
-  <!-- hero: data feeds stream into the core -->
-  <section class="hero" id="hero">
-    <canvas id="streams"></canvas>
-    <div class="panel feeds">
-      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Потоки данных<i class="gq" data-g="book">?</i></span><span class="muted" id="feedSrc">—</span></div>
-      <div class="psub">что бот видит каждую секунду: цена BTC, шанс по модели и цены в стаканах</div>
-      <div class="feed" data-c="255,195,90"><div class="fh"><span style="color:var(--gold)">BTC · цена</span><b id="fBtc">—</b></div><canvas id="feedBtc"></canvas></div>
-      <div class="feed" data-c="76,201,255"><div class="fh"><span style="color:var(--cyan)">Модель · «Вверх»</span><b id="fModel">—</b></div><canvas id="feedModel"></canvas></div>
-      <div class="feed" data-c="46,242,196"><div class="fh"><span class="up">Стакан «Вверх»</span><b id="fUp">—</b></div><canvas id="feedUp"></canvas></div>
-      <div class="feed" data-c="255,77,141"><div class="fh"><span class="down">Стакан «Вниз»</span><b id="fDown">—</b></div><canvas id="feedDown"></canvas></div>
-    </div>
-
-    <div class="stage core panel" id="coreBox"><i class="halo"></i>
-      <div class="ptitle"><span>Ядро бота<i class="gq" data-g="core">?</i></span><b id="coreMarket">—</b></div>
-      <div class="psub">шар — «мозг» бота: бирюзовый, если модель верит во «Вверх», розовый — во «Вниз». Шкала под ним показывает, купит бот или будет ждать</div>
+  <section class="now" id="secNow">
+    <div class="card corecard" id="coreCard">
+      <div class="ctitle"><span>Модель<i class="gq" data-g="core">?</i></span><span class="muted" id="coreMarket">—</span></div>
       <div class="core-stage">
         <canvas id="coreGL"></canvas>
         <canvas id="coreCanvas"></canvas>
@@ -458,159 +305,94 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
           <div class="core-verdict" id="coreVerdict"></div>
         </div>
       </div>
-      <div class="core-probs">
-        <span class="up"><small>МОДЕЛЬ «ВВЕРХ»</small><b id="pUp">—</b></span>
-        <span class="core-status" id="coreStatus">—</span>
-        <span class="down" style="text-align:right"><small>МОДЕЛЬ «ВНИЗ»</small><b id="pDown">—</b></span>
-      </div>
+      <div class="probs"><span class="up">▲ Вверх<b id="pUp">—</b></span><span class="down"><b id="pDown">—</b>Вниз ▼</span></div>
       <div class="gauge" id="gauge">
         <div class="gwrap"><div class="gbar"><i class="gz1" id="gz1" style="width:35%"></i><i class="gz2" id="gz2" style="width:30%"></i><i class="gz3" id="gz3" style="width:35%"></i></div><i class="gmark off" id="gMark"></i></div>
-        <div class="glab"><span class="down" id="gL">◀ берёт «Вниз»</span><span id="gM">ждёт</span><span class="up" id="gR">берёт «Вверх» ▶</span></div>
+        <div class="glab"><span id="gL">берёт «Вниз»</span><span id="gM">ждёт</span><span id="gR">берёт «Вверх»</span></div>
         <div class="gnow" id="gNow">—</div>
       </div>
     </div>
 
-    <div class="rightcol">
-      <div class="panel">
-        <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-        <div class="ptitle"><span>Итоги рынков<i class="gq" data-g="win">?</i></span><span class="muted" id="radN">—</span></div>
-      <div class="psub">каждый лепесток — закрытый рынок: зелёный в плюс, красный в минус, длина — сумма</div>
-        <div class="radial-wrap"><canvas id="radial"></canvas>
-          <div class="radial-center"><b id="radWR">—</b><span>В ПЛЮС</span></div></div>
+    <div class="card nowcard" id="nowCard">
+      <div class="ctitle"><span>Что делает бот<i class="gq" data-g="order">?</i></span><b id="lifeMk">—</b></div>
+      <div class="tbar"><i id="mkBar"></i></div>
+      <div class="steps" id="steps"></div>
+      <div class="say" id="say"><span class="ico">…</span><span>подключение…</span></div>
+      <div class="outs">
+        <div class="out u"><small>Если победит «Вверх»</small><b id="fcUp">—</b><span id="hUp">не куплено</span></div>
+        <div class="out d"><small>Если победит «Вниз»</small><b id="fcDown">—</b><span id="hDown">не куплено</span></div>
       </div>
-      <div class="panel">
-        <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-        <div class="ptitle"><span>Рынки рядом</span><span class="muted">BTC · 5м</span></div>
-      <div class="psub">текущий, следующий и два прошлых рынка</div>
-        <div class="near" id="near"></div>
+      <div class="facts">
+        <div><small>BTC сейчас</small><b id="btcPrice">—</b><span id="btcDelta"></span></div>
+        <div><small>Цена на старте</small><b id="btcStart">—</b><span class="muted" id="btcSub"></span></div>
+        <div><small>Заявки бота</small><b id="ordTxt">—</b><span class="muted" id="ordSub"></span></div>
       </div>
+      <div class="lastres" id="lastRes">прошлый рынок: —</div>
     </div>
   </section>
 
-  <section class="panel how" id="secHow"><i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-    <div class="ptitle"><span>Как это работает · за 30 секунд</span><button class="howtog" id="howTog">свернуть ▲</button></div>
+  <section class="card" id="secPrice">
+    <div class="ctitle"><span>Цена BTC в текущем рынке</span>
+      <span class="legend"><span><i style="background:var(--cyan)"></i>цена</span><span><i style="background:var(--gold)"></i>старт</span><span class="up">▲</span><span class="down">▼</span><span>покупки</span></span></div>
+    <canvas id="priceChart" class="chart"></canvas>
+  </section>
+
+  <section class="kpis" id="secResults">
+    <div class="card kpi"><div class="lbl">Баланс<i class="gq" data-g="balance">?</i></div><div class="val" id="kEq">—</div><div class="hint" id="kEqH">—</div><canvas id="spEq"></canvas></div>
+    <div class="card kpi"><div class="lbl">Прибыль всего</div><div class="val" id="kAll">—</div><div class="hint" id="kAllH">—</div></div>
+    <div class="card kpi"><div class="lbl">Сегодня</div><div class="val" id="kDay">—</div><div class="hint" id="kDayH">с 00:00 UTC</div></div>
+    <div class="card kpi"><div class="lbl">Рынки в плюс<i class="gq" data-g="win">?</i></div><div class="val" id="kWin">—</div><div class="hint" id="kWinH">—</div></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <div class="ctitle"><span>Баланс счёта</span><span class="muted" id="eqRange">—</span></div>
+      <canvas id="eqChart" class="chart"></canvas>
+    </div>
+    <div class="card">
+      <div class="ctitle"><span>Счета<i class="gq" data-g="paper">?</i></span><span class="muted">бумажные</span></div>
+      <div class="acc" id="acc"></div>
+    </div>
+  </section>
+
+  <section class="card" id="secMarkets">
+    <div class="ctitle"><span>Рынки</span><span class="muted" id="mkSum">—</span></div>
+    <div class="mk-wrap"><table class="mk"><thead><tr><th>Рынок, UTC</th><th class="buy">Что купил бот</th><th>Победил</th><th>Итог</th></tr></thead><tbody id="mkRows"></tbody></table></div>
+    <button class="more" id="mkMore" hidden>показать ещё</button>
+  </section>
+
+  <section class="card how" id="secHow">
+    <div class="ctitle"><span>Как это работает</span><span><button class="howtog" id="howTour">пройти тур</button> · <button class="howtog" id="howTog">свернуть</button></span></div>
     <div class="hbody">
-      <div class="lead">Каждые <b>5 минут</b> Polymarket открывает новый рынок с одним вопросом: <b>«Цена биткоина в конце будет выше, чем в начале?»</b>
+      <div class="lead">Каждые <b>5 минут</b> Polymarket открывает рынок с одним вопросом: <b>«Цена биткоина в конце будет выше, чем в начале?»</b>
         Можно купить долю «Вверх» или «Вниз». Через 5 минут правильная сторона платит <span class="pay w">$1 за долю</span>, неправильная — <span class="pay l">$0</span>.
-        Цена доли — это то, во сколько рынок оценивает шанс: доля за 70¢ значит «рынок думает, что шанс около 70%». Бот делает это сам, по четырём шагам:</div>
+        Цена доли — это шанс, который видит рынок: доля за 70¢ значит «шанс около 70%». Бот работает в четыре шага:</div>
       <div class="flow" id="flow">
-        <div class="fstep" id="fs0"><span class="n">ШАГ 1</span><h4><span class="em">📈</span>Следит за ценой</h4>
-          <p>Каждую секунду получает цену BTC с биржи и сравнивает её с ценой на старте рынка.</p>
-          <div class="live" id="fl0"><small>СЕЙЧАС</small>—</div></div>
-        <div class="fstep" id="fs1"><span class="n">ШАГ 2</span><h4><span class="em">🧠</span>Считает шанс</h4>
-          <p>Модель оценивает шанс каждой стороны: насколько цена ушла от старта и сколько времени осталось.</p>
-          <div class="live" id="fl1"><small>СЕЙЧАС</small>—</div></div>
-        <div class="fstep" id="fs2"><span class="n">ШАГ 3</span><h4><span class="em">🎯</span>Покупает фаворита</h4>
-          <p id="ruleTxt">Только сторону с шансом от 65% и только не дороже, чем этот шанс + 3¢. Дешёвую сторону не берёт.</p>
-          <div class="live" id="fl2"><small>СЕЙЧАС</small>—</div></div>
-        <div class="fstep" id="fs3"><span class="n">ШАГ 4</span><h4><span class="em">🏁</span>Получает итог</h4>
-          <p>Рынок закрывается, Polymarket объявляет победителя. Каждая доля победившей стороны превращается в $1.</p>
-          <div class="live" id="fl3"><small>ПОСЛЕДНИЙ ИТОГ</small>—</div></div>
+        <div class="fstep" id="fs0"><span class="n">1</span><h4>Следит за ценой</h4>
+          <p>Каждую секунду сравнивает цену BTC с ценой на старте рынка.</p><div class="live" id="fl0"><small>СЕЙЧАС</small>—</div></div>
+        <div class="fstep" id="fs1"><span class="n">2</span><h4>Считает шанс</h4>
+          <p>Модель оценивает шанс каждой стороны: насколько цена ушла от старта и сколько осталось времени.</p><div class="live" id="fl1"><small>СЕЙЧАС</small>—</div></div>
+        <div class="fstep" id="fs2"><span class="n">3</span><h4>Покупает фаворита</h4>
+          <p id="ruleTxt">Только сторону с шансом от 65% и не дороже этого шанса + 3¢.</p><div class="live" id="fl2"><small>СЕЙЧАС</small>—</div></div>
+        <div class="fstep" id="fs3"><span class="n">4</span><h4>Получает итог</h4>
+          <p>Polymarket объявляет победителя. Каждая доля победившей стороны превращается в $1.</p><div class="live" id="fl3"><small>ПОСЛЕДНИЙ ИТОГ</small>—</div></div>
       </div>
       <div class="calc" id="calc">
         <div>
-          <h4>🧮 Посчитайте сами</h4>
+          <h4>Посчитайте сами</h4>
           <div class="ctl">Цена одной доли: <b id="cPv">70¢</b><input type="range" id="cP" min="50" max="95" value="70"></div>
           <div class="ctl">Сколько долей купить: <b id="cNv">10</b><input type="range" id="cN" min="1" max="30" value="10"></div>
         </div>
-        <div class="out">
-          <div class="cbox"><small>ПОТРАТИТЕ</small><b id="cCost">—</b><span>заплатите сразу</span></div>
-          <div class="cbox"><small>ЕСЛИ УГАДАЛИ</small><b class="pos" id="cWin">—</b><span id="cWinH">—</span></div>
-          <div class="cbox"><small>ЕСЛИ НЕТ</small><b class="neg" id="cLoss">—</b><span>доли сгорают</span></div>
+        <div class="out3">
+          <div class="cbox"><small>Потратите</small><b id="cCost">—</b><span>сразу</span></div>
+          <div class="cbox"><small>Если угадали</small><b class="pos" id="cWin">—</b><span id="cWinH">—</span></div>
+          <div class="cbox"><small>Если нет</small><b class="neg" id="cLoss">—</b><span>доли сгорают</span></div>
           <div class="note" id="cNote">—</div>
         </div>
       </div>
     </div>
   </section>
-
-  <section class="panel life" id="secLife"><i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-    <div class="ptitle"><span>Что делает бот сейчас<i class="gq" data-g="order">?</i></span><b id="lifeMk" class="mono">—</b></div>
-    <div class="steps" id="steps"></div>
-    <div class="say" id="say"><span class="ico">🛰</span><span>подключение…</span></div>
-  </section>
-
-  <section class="grid top2" id="secMarket">
-    <div class="panel" id="pricePanel">
-      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Цена BTC · текущее окно</span><span id="feedSrc2" class="muted hint-hover">наведите на график</span></div>
-      <div class="psub">выше жёлтой линии старта — выигрывает «Вверх», ниже — «Вниз» · треугольники — наши покупки</div>
-      <div class="price-row"><div class="price" id="btcPrice">—</div><div class="delta" id="btcDelta"></div></div>
-      <div class="sub" id="btcSub">старт окна: —</div>
-      <canvas id="priceChart" class="chart"></canvas>
-      <div class="legend">
-        <span><i style="background:var(--cyan)"></i>цена</span>
-        <span><i style="background:var(--gold)"></i>старт окна (цель)</span>
-        <span class="up">▲ купил «Вверх»</span><span class="down">▼ купил «Вниз»</span>
-      </div>
-    </div>
-    <div class="panel">
-      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Текущий рынок<i class="gq" data-g="market">?</i></span><b id="mkName" class="mono">—</b></div>
-      <div class="psub">цены в стакане, наши заявки и сколько даст каждый исход</div>
-      <div class="sides">
-        <div class="side u">
-          <h3><span class="up">▲ Вверх</span><em id="uTouch">—</em></h3>
-          <div class="kv">модель <b id="uFair">—</b></div>
-          <div class="kv">куплено <b id="uHeld">—</b></div>
-          <div class="ladder" id="uLadder"></div>
-        </div>
-        <div class="side d">
-          <h3><span class="down">▼ Вниз</span><em id="dTouch">—</em></h3>
-          <div class="kv">модель <b id="dFair">—</b></div>
-          <div class="kv">куплено <b id="dHeld">—</b></div>
-          <div class="ladder" id="dLadder"></div>
-        </div>
-      </div>
-      <div class="pair" id="pairBox"><span class="muted">пара «Вверх+Вниз»<i class="gq" data-g="pair">?</i></span><b id="pairVal">—</b></div>
-      <div class="fc"><div>если победит «Вверх»<b id="fcUp">—</b></div><div>если победит «Вниз»<b id="fcDown">—</b></div></div>
-      <div class="why" id="mkWhy"></div>
-      <div class="tbar"><i id="mkBar" style="width:0%"></i></div>
-    </div>
-  </section>
-
-  <section class="grid candles" id="candles"></section>
-
-  <section class="grid kpis" id="secResults">
-    <div class="panel kpi"><i class="halo"></i><div class="lbl">Баланс<i class="gq" data-g="balance">?</i></div><div class="val" id="kEq">—</div><div class="hint" id="kEqH">—</div><canvas id="spEq"></canvas></div>
-    <div class="panel kpi"><div class="lbl">Сегодня</div><div class="val" id="kDay">—</div><div class="hint" id="kDayH">с 00:00 UTC</div></div>
-    <div class="panel kpi"><div class="lbl">Всего</div><div class="val" id="kAll">—</div><div class="hint" id="kAllH">—</div></div>
-    <div class="panel kpi"><div class="lbl">Рынки в плюс<i class="gq" data-g="win">?</i></div><div class="val" id="kWin">—</div><div class="hint" id="kWinH">—</div></div>
-    <div class="panel kpi"><div class="lbl">Покупок<i class="gq" data-g="fill">?</i></div><div class="val" id="kFills">—</div><div class="hint" id="kFillsH">—</div></div>
-    <div class="panel kpi"><div class="lbl">Пары → $1<i class="gq" data-g="pair">?</i></div><div class="val" id="kMerge">—</div><div class="hint" id="kMergeH">—</div></div>
-  </section>
-
-  <section class="grid" style="margin-top:14px">
-    <div class="panel full">
-      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Баланс счёта</span><span id="eqRange" class="muted">—</span></div>
-      <div class="psub">весь путь счёта с начала · точки — итоги рынков · пунктир — стартовые $450</div>
-      <canvas id="eqChart" class="chart"></canvas>
-    </div>
-  </section>
-
-  <section class="grid" style="margin-top:14px">
-    <div class="panel full">
-      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle" id="secMarkets"><span>Рынки · что куплено и чем закончилось</span><span class="muted" id="mkSum">—</span></div>
-      <div class="psub">по каждому рынку: сколько куплено каждой стороны, кто победил и итог в долларах</div>
-      <div class="mk-wrap"><table class="mk"><thead><tr><th>Рынок (UTC)</th><th>«Вверх»</th><th>«Вниз»</th><th>Потрачено</th><th>Обмен пар</th><th>Победил</th><th>Итог</th></tr></thead><tbody id="mkRows"></tbody></table></div>
-    </div>
-  </section>
-
-  <section class="grid bot" id="secTape">
-    <div class="panel">
-      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Лента сделок · онлайн</span>
-        <div class="tabs"><button data-k="all" class="on">ВСЁ</button><button data-k="buy">ПОКУПКИ</button><button data-k="res">ИТОГИ</button></div></div>
-      <div class="tape" id="tape"></div>
-    </div>
-    <div class="panel">
-      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Счета<i class="gq" data-g="paper">?</i></span><span class="muted">бумажные</span></div>
-      <div class="acc" id="acc"></div>
-    </div>
-  </section>
-  <footer>PolyBot · данные бота в реальном времени · цены BTC: Binance</footer>
+  <footer>PolyBot · данные бота в реальном времени · цена BTC: Binance</footer>
 </div>
 
 <script>
@@ -696,7 +478,7 @@ function onErr(e) {
 
 /* ---------- live BTC (Binance in the browser, bot feed as fallback) ---------- */
 function pushTick(ts, p) {
-  const t = D.ticks; streams.kick(0); if (t.length && ts <= t[t.length - 1][0]) { if (ts === t[t.length - 1][0]) t[t.length - 1][1] = p; return; }
+  const t = D.ticks; if (t.length && ts <= t[t.length - 1][0]) { if (ts === t[t.length - 1][0]) t[t.length - 1][1] = p; return; }
   t.push([ts, p]); const cut = ts - 1800; while (t.length && t[0][0] < cut) t.shift();
 }
 let ws = null, wsLast = 0;
@@ -728,13 +510,12 @@ async function pollPulse() {
     D.pulse = p;
     if (first && p.series) for (const [s, v] of p.series) pushTick(s, v);
     if (!D.wsOk || Date.now() - wsLast > 5000) { if (p.spot) { pushTick(p.now, p.spot); D.live = p.spot; tickPulse(p.spot); } }
-    recordFeeds(p);
-    renderStatus(); renderMarket(); renderNear();
+    renderStatus(); renderMarket();
   } catch (e) { onErr(e); }
 }
 async function pollState() {
   if (D.needPin) return;
-  try { const s = await api("/api/state"); const fresh = detectEvents(s); D.st = s; renderStats(); renderTape(); renderMarket();
+  try { const s = await api("/api/state"); const fresh = detectEvents(s); D.st = s; renderStats(); renderMarket();
         if (fresh) pollApp(); } catch (e) { onErr(e); }
 }
 let appBusy = false;
@@ -751,7 +532,7 @@ async function pollAudit() {
   try { const a = await api("/api/audit/ledger"); const el = $("auditTag"); el.hidden = false;
     const ok = a.ok && !(a.problems || []).length;
     el.className = "audit" + (ok ? "" : " bad");
-    el.textContent = ok ? "учёт сходится ✓" : "учёт: расхождение!";
+    el.textContent = ok ? "✓ учёт сходится" : "⚠ учёт: расхождение";
     el.title = ok ? `Независимый пересчёт по всем сделкам: деньги ${money(a.cash_from_trades)} = в боте ${money(a.cash_snapshot)}, закрыто рынков ${a.closed_markets}`
                   : "Пересчёт по сделкам не совпал с ботом: " + (a.problems || []).slice(0, 3).join("; ");
   } catch (e) { onErr(e); }
@@ -772,36 +553,32 @@ function detectEvents(s) {
   const fills = s.fills || [], res = s.resolutions || [], mer = s.merges || [];
   if (D.lastFillId === null) { D.lastFillId = maxId(fills); D.lastResId = maxId(res); D.lastMergeId = maxId(mer); return false; }
   const nf = fills.filter(f => f.id > D.lastFillId).sort((a, b) => a.id - b.id);
-  nf.forEach(f => streams.burst(f.outcome === "Up" ? 2 : 3, 14));
   nf.forEach((f, i) => setTimeout(() => core.shoot(f.outcome, Number(f.notional), Number(f.price)), i * 160));
-  nf.forEach(f => { D.newIds.add("f" + f.id); D.newMk.add(f.slug); });
+  nf.forEach(f => D.newMk.add(f.slug));
   const nr = res.filter(r => r.id > D.lastResId);
-  nr.forEach(r => { D.newIds.add("r" + r.id); D.newMk.add(r.slug); const v = Number(r.pnl); core.result(v, r.winner); radial.grow = 0; D.lastRes = r; D.lastResAt = Date.now() / 1000; });
+  nr.forEach(r => { D.newMk.add(r.slug); core.result(Number(r.pnl), r.winner); D.lastRes = r; D.lastResAt = Date.now() / 1000; });
   if (nr.length) pollApp().then(() => nr.sort((a, b) => a.id - b.id).forEach(r => fx.show(r)));
-  const nm = mer.filter(m => m.id > D.lastMergeId); nm.forEach(m => { D.newIds.add("m" + m.id); D.newMk.add(m.slug); core.merge(); });
+  const nm = mer.filter(m => m.id > D.lastMergeId); nm.forEach(m => { D.newMk.add(m.slug); core.merge(); });
   D.lastFillId = Math.max(D.lastFillId, maxId(fills)); D.lastResId = Math.max(D.lastResId, maxId(res)); D.lastMergeId = Math.max(D.lastMergeId, maxId(mer));
   if (TG && TG.HapticFeedback && (nr.length || nf.length)) { try { nr.length ? TG.HapticFeedback.notificationOccurred(Number(nr[0].pnl) >= 0 ? "success" : "warning") : TG.HapticFeedback.impactOccurred("light"); } catch (e) {} }
   return nf.length + nr.length + nm.length > 0;
 }
-function toast(v, r) {
-  const el = document.createElement("div"); el.className = "toast " + (v >= 0 ? "win" : "loss");
-  el.innerHTML = `<span style="font-size:22px">${v >= 0 ? "✅" : "🔻"}</span><span>Рынок ${esc(winLabel(r.slug))} закрыт<br><small class="muted">победил ${side(r.winner)}</small></span><span class="big ${v >= 0 ? "pos" : "neg"}">${money(v, true)}</span>`;
-  $("toasts").appendChild(el); setTimeout(() => el.remove(), 6200);
-}
 
-/* ---------- status / header ---------- */
+/* ---------- header ---------- */
 function renderStatus() {
   const p = D.pulse; if (!p) return;
-  const pill = $("statusPill"); let txt = "бот торгует", c = "";
-  if (p.halt_reason) { txt = "стоп: " + p.halt_reason; c = "stop"; }
-  else if (p.paused) { txt = "пауза"; c = "pause"; }
+  const paper = (p.mode || "paper") === "paper";
+  let txt = paper ? "торгует · бумажный счёт" : "РЕАЛЬНЫЙ счёт · торгует", c = "";  // the live warning always stays visible
+  if (p.halt_reason) { txt = "остановлен: " + p.halt_reason; c = "stop"; }
+  else if (p.paused) { txt = "на паузе"; c = "pause"; }
   else if (!p.running) { txt = "не запущен"; c = "stop"; }
-  pill.className = "pill " + c; $("statusText").textContent = txt;
-  $("modeTag").textContent = (p.mode || "paper").toUpperCase();
+  $("statusPill").className = "pill " + c;
+  // on phones only the first part is shown («торгует»); the account kind sits in .long
+  const [lead, rest] = txt.split(" · "); setH($("statusText"), esc(lead) + (rest ? `<span class="long"> · ${esc(rest)}</span>` : ""));
   const st = $("styleTag");
-  if (p.style === "momo") { st.hidden = false; st.textContent = `как mo-money · фаворит ≥${Math.round((p.fav_min || 0.65) * 100)}%`; st.title = "Покупает только сторону, которой модель даёт не меньше этого шанса, и не дороже честной цены + 3¢"; }
-  else if (p.style) { st.hidden = false; st.textContent = "классика · обе стороны"; st.title = ""; }
-  $("feedSrc").textContent = D.wsOk ? "Binance · онлайн" : "через бота";
+  if (p.style === "momo") { st.hidden = false; st.textContent = `правило: только фаворит от ${Math.round((p.fav_min || .65) * 100)}%`;
+    st.title = `Покупает только сторону, которой модель даёт не меньше этого шанса, и не дороже шанса + ${Math.round((p.fav_over == null ? .03 : p.fav_over) * 100)}¢`; }
+  else if (p.style) { st.hidden = false; st.textContent = "правило: обе стороны"; st.title = ""; }
 }
 setInterval(() => { $("clock").textContent = new Date().toISOString().substr(11, 8) + " UTC"; }, 1000);
 
@@ -816,58 +593,36 @@ function heldFor(slug) {
   return out;
 }
 
-/* ---------- market panel ---------- */
-function ladder(el, orders) {
-  const sig = JSON.stringify(orders); if (el._sig === sig) return; el._sig = sig;
-  if (!orders.length) { el.innerHTML = '<div class="empty">заявок нет</div>'; return; }
-  const mx = Math.max(...orders.map(o => o.shares)) || 1;
-  el.innerHTML = orders.slice().sort((a, b) => b.price - a.price).slice(0, 4).map(o =>
-    `<div class="rung"><i style="width:${Math.max(8, o.shares / mx * 100)}%"></i><span>${cents(o.price)}</span><span>${shs(o.shares)}</span></div>`).join("");
-}
+/* ---------- current market: core numbers, outcomes, facts (every 250 ms) ---------- */
+const setH = (el, h) => { if (el._h !== h) { el.innerHTML = h; el._h = h; } };
 function renderMarket() {
   const w = curWindow(), now = Date.now() / 1000;
-  if (!w) { $("mkName").textContent = "нет рынка"; $("coreMarket").textContent = "—"; return; }
-  const pl = w.plan || {}, tu = (pl.touch || {}).Up || [], td = (pl.touch || {}).Down || [];
-  $("mkName").textContent = winLabel(w.slug) + " UTC"; $("coreMarket").textContent = "BTC " + winLabel(w.slug);
-  $("uTouch").textContent = tu[0] != null ? `${cents(tu[0])} / ${cents(tu[1])}` : "—";
-  $("dTouch").textContent = td[0] != null ? `${cents(td[0])} / ${cents(td[1])}` : "—";
-  const started = now >= w.start_ts, f = started ? w.fair_up : null;
-  $("uFair").textContent = f == null ? "—" : (f * 100).toFixed(1) + "%";
-  $("dFair").textContent = f == null ? "—" : ((1 - f) * 100).toFixed(1) + "%";
+  if (!w) { $("coreMarket").textContent = "нет рынка"; return; }
+  $("coreMarket").textContent = winLabel(w.slug) + " UTC";
+  const started = now >= w.start_ts, f = started ? w.fair_up : null, orders = started ? (w.orders || []) : [];
   $("pUp").textContent = f == null ? "—" : (f * 100).toFixed(0) + "%";
   $("pDown").textContent = f == null ? "—" : ((1 - f) * 100).toFixed(0) + "%";
-  core.fair = f; core.orders = started ? (w.orders || []) : [];
+  core.fair = f; core.orders = orders;
   const h = heldFor(w.slug); core.held = h;
-  $("uHeld").textContent = h.Up ? `${shs(h.Up.sh)} @ ${cents(h.Up.avg)}` : "—";
-  $("dHeld").textContent = h.Down ? `${shs(h.Down.sh)} @ ${cents(h.Down.avg)}` : "—";
-  ladder($("uLadder"), (w.orders || []).filter(o => o.outcome === "Up"));
-  ladder($("dLadder"), (w.orders || []).filter(o => o.outcome === "Down"));
-  if (h.Up && h.Down) { const s = h.Up.avg + h.Down.avg, e = 1 - s;
-    $("pairVal").innerHTML = `${cents(s)} → <span class="${e >= 0 ? "pos" : "neg"}">${e >= 0 ? "+" : "−"}${Math.abs(e * 100).toFixed(1)}¢ за пару</span>`;
-  } else $("pairVal").textContent = h.Up || h.Down ? "куплена одна сторона" : "—";
-  // what this market pays in each outcome (the bot's own positions)
   const cost = (h.Up ? h.Up.cost : 0) + (h.Down ? h.Down.cost : 0);
   if (h.Up || h.Down) {
     const pu = (h.Up ? h.Up.sh : 0) - cost, pd = (h.Down ? h.Down.sh : 0) - cost;
-    $("fcUp").innerHTML = `<span class="${cls(pu)}">${money(pu, true)}</span>`; $("fcDown").innerHTML = `<span class="${cls(pd)}">${money(pd, true)}</span>`;
+    setH($("fcUp"), `<span class="${cls(pu)}">${money(pu, true)}</span>`); setH($("fcDown"), `<span class="${cls(pd)}">${money(pd, true)}</span>`);
   } else { $("fcUp").textContent = "—"; $("fcDown").textContent = "—"; }
-  const left = Math.max(0, w.end_ts - now);
-  const why = pl.why ? "почему нет заявок: " + pl.why : ((w.orders || []).length ? `стоит заявок: ${w.orders.length}` : "");
-  $("mkWhy").textContent = started ? why : "рынок ещё не начался";
+  $("hUp").textContent = h.Up ? `куплено ${shs(h.Up.sh)} по ${cents(h.Up.avg)}` : "не куплено";
+  $("hDown").textContent = h.Down ? `куплено ${shs(h.Down.sh)} по ${cents(h.Down.avg)}` : "не куплено";
+  if (orders.length) { const ps = orders.map(o => Number(o.price)), lo = Math.min(...ps), hi = Math.max(...ps);
+    $("ordTxt").textContent = `${orders.length} на ${side(orders[0].outcome)}`; $("ordSub").textContent = lo === hi ? `по ${cents(lo)}` : `по ${cents(lo)}–${cents(hi)}`; }
+  else { $("ordTxt").textContent = "нет"; $("ordSub").textContent = started ? "" : "рынок не начался"; }
   $("mkBar").style.width = started ? Math.min(100, (now - w.start_ts) / (w.end_ts - w.start_ts) * 100) + "%" : "0%";
   core.progress = started ? (now - w.start_ts) / (w.end_ts - w.start_ts) : 0;
-  const m = Math.floor(left / 60), sec = Math.floor(left % 60);
+  const left = Math.max(0, w.end_ts - now), m = Math.floor(left / 60), sec = Math.floor(left % 60);
   $("coreTime").textContent = started ? `${m}:${String(sec).padStart(2, "0")}` : "скоро";
-  const cs = $("coreStatus");
-  if (!started) cs.textContent = "ждёт начала рынка";
-  else if (pl.why) cs.textContent = pl.why;
-  else if ((w.orders || []).length) cs.textContent = `заявок бота на рынке: ${w.orders.length} — ждёт продавцов`;
-  else cs.textContent = "бот оценивает рынок";
   const px = D.live; if (px) $("btcPrice").textContent = usd0(px);
-  if (px && w.start_price && started) { const d = px - w.start_price;
-    $("btcDelta").innerHTML = `<span class="${d >= 0 ? "pos" : "neg"}">${d >= 0 ? "▲" : "▼"} ${usd0(Math.abs(d))}</span>`;
-    $("btcSub").textContent = `старт окна: ${usd0(w.start_price)} · сейчас выигрывает ${d >= 0 ? "«Вверх»" : "«Вниз»"}`;
-  } else { $("btcDelta").textContent = ""; $("btcSub").textContent = started ? "старт окна: считается…" : "окно ещё не началось"; }
+  if (w.start_price && started) { $("btcStart").textContent = usd0(w.start_price);
+    if (px) { const d = px - w.start_price; setH($("btcDelta"), `<span class="${d >= 0 ? "pos" : "neg"}">${d >= 0 ? "▲" : "▼"} ${usd0(Math.abs(d))}</span>`);
+      $("btcSub").textContent = `ведёт ${side(d >= 0 ? "Up" : "Down")}`; } }
+  else { $("btcStart").textContent = "—"; $("btcDelta").textContent = ""; $("btcSub").textContent = started ? "считается…" : "рынок не начался"; }
 }
 
 /* ---------- balance: exact when every position has a fresh price,
@@ -881,87 +636,59 @@ function balance(s) {
     v += val !== null && isFinite(val) ? val : (mk !== null && isFinite(mk) ? mk * sh : (num(q.cost) || 0)); }
   return {eq: v, est: true};
 }
-/* ---------- KPIs ---------- */
+
+/* ---------- results ---------- */
 function renderStats() {
   const s = D.st; if (!s) return; const st = s.stats || {};
   const B = balance(s), eq = B.eq, init = num(s.initial), all = eq - init;
   if (!B.est) { D.lastDay = num(s.day_pnl); D.lastEq = eq; }
   tween($("kEq"), eq, v => (B.est ? "≈" : "") + money(v));
-  $("kEqH").textContent = B.est ? "рынок закрылся, ждём итог…" : `старт ${money(init)} · ${all >= 0 ? "+" : "−"}${Math.abs(all / init * 100).toFixed(2)}%`;
+  $("kEqH").textContent = B.est ? "рынок закрылся, ждём итог…" : `на старте было ${money(init)}`;
   const day = B.est ? (D.lastDay != null && D.lastEq != null ? D.lastDay + (eq - D.lastEq) : null) : num(s.day_pnl);
   tween($("kDay"), day, v => `<span class="${cls(v)}">${(B.est ? "≈" : "") + money(v, true)}</span>`, true);
   tween($("kAll"), all, v => `<span class="${cls(v)}">${(B.est ? "≈" : "") + money(v, true)}</span>`, true);
-  $("kAllH").textContent = `закрыто ${money(s.realized, true)} · в позициях ${B.est ? "≈" + money(all - num(s.realized), true) : money(s.unrealized, true)}`;
+  $("kAllH").textContent = `${all >= 0 ? "+" : "−"}${Math.abs(all / init * 100).toFixed(1)}% к стартовым ${money(init)}`;
   $("kWin").textContent = st.markets ? pct(st.win_rate_pct) : "—";
   $("kWinH").textContent = `${st.wins || 0} в плюс · ${st.losses || 0} в минус`;
-  tween($("kFills"), st.fills != null ? st.fills : null, v => String(Math.round(v)));
-  $("kFillsH").textContent = `на ${money(st.notional)}`;
-  $("kMerge").textContent = st.merges != null ? st.merges : "—"; $("kMergeH").innerHTML = `доход <span class="${cls(st.merge_pnl)}">${money(st.merge_pnl, true)}</span>`;
 }
 
-/* ---------- tape ---------- */
-document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
-  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b)); D.tapeKind = b.dataset.k; D.tapeSig = ""; renderTape(); });
-function renderTape() {
-  const s = D.st; if (!s) return;
-  const sig = [D.tapeKind, maxId(s.fills), maxId(s.resolutions), maxId(s.merges)].join("|");
-  if (sig === D.tapeSig) return; D.tapeSig = sig;
-  const rows = [];
-  if (D.tapeKind !== "res") for (const f of s.fills || []) rows.push({k: "f" + f.id, ts: f.ts, c: f.outcome === "Up" ? "u" : "d",
-    ic: f.outcome === "Up" ? "▲" : "▼", txt: `купил ${side(f.outcome)} ${shs(f.shares)} по ${cents(f.price)} <span class="muted">· ${winLabel(f.slug)}</span>`, amt: `<span class="muted">${money(f.notional)}</span>`});
-  if (D.tapeKind !== "buy") {
-    for (const r of s.resolutions || []) { const v = Number(r.pnl); rows.push({k: "r" + r.id, ts: r.ts, c: v >= 0 ? "w" : "l", ic: v >= 0 ? "✅" : "🔻",
-      txt: `итог ${winLabel(r.slug)} · победил ${side(r.winner)} · выплата ${money(r.payout)}`, amt: `<span class="${cls(v)}">${money(v, true)}</span>`}); }
-    for (const m of s.merges || []) rows.push({k: "m" + m.id, ts: m.ts, c: "m", ic: "⇄", txt: `обмен ${Number(m.pairs).toFixed(2)} пар на $1 · ${winLabel(m.slug)}`, amt: `<span class="${cls(Number(m.pnl))}">${money(m.pnl, true)}</span>`});
-  }
-  rows.sort((a, b) => b.ts - a.ts);
-  const box = $("tape"), keep = box.scrollTop;
-  box.innerHTML = rows.slice(0, 60).map(r => `<div class="row ${r.c}${D.newIds.has(r.k) ? " new" : ""}"><span class="t">${hhmmss(r.ts)}</span><span class="ic ${r.c === "u" ? "up" : r.c === "d" ? "down" : ""}">${r.ic}</span><span>${r.txt}</span><span class="amt">${r.amt}</span></div>`).join("")
-    || '<div class="empty">сделок пока нет — бот ждёт выгодную цену</div>';
-  box.scrollTop = keep; D.newIds = new Set();
-}
-
-/* ---------- markets table (all fills per market, from the database) ---------- */
+/* ---------- markets table: what the bot bought in each market and how it ended ---------- */
+D.mkShow = 12;
+$("mkMore").onclick = () => { D.mkShow += 20; D.mkSig = ""; renderMarkets(); };
 function renderMarkets() {
   const a = D.app; if (!a) return;
-  const rows = a.markets || [], sig = JSON.stringify(rows.map(m => [m.slug, m.fills, m.pnl, m.merged]));
+  const all = a.markets || [], rows = all.slice(0, D.mkShow), sig = D.mkShow + JSON.stringify(rows.map(m => [m.slug, m.fills, m.pnl, m.merged]));
   if (sig === D.mkSig) return; D.mkSig = sig;
   const now = Date.now() / 1000;
-  const sideCell = (m, o) => { const x = (m.sides || {})[o]; if (!x) return '<span class="muted">—</span>';
-    return `${shs(x.shares)} <span class="muted">· ср ${cents(x.avg)}</span>`; };
-  let closed = 0, sum = 0, wins = 0;
+  const buy = (m, o) => { const x = (m.sides || {})[o]; return x ? `<span class="${o === "Up" ? "up" : "down"}">${o === "Up" ? "▲" : "▼"} ${shs(x.shares)} по ${cents(x.avg)}</span>` : ""; };
   $("mkRows").innerHTML = rows.map(m => {
-    const done = m.pnl !== null && m.pnl !== undefined, v = done ? Number(m.pnl) : null;
-    if (done) { closed++; sum += v; if (v > 0) wins++; }
-    const live = !done && slugTs(m.slug) + 300 > now;
+    const done = m.pnl !== null && m.pnl !== undefined, v = done ? Number(m.pnl) : null, live = !done && slugTs(m.slug) + 300 > now;
+    const both = m.sides && m.sides.Up && m.sides.Down;
+    const what = [buy(m, "Up"), buy(m, "Down")].filter(Boolean).join("<br>") + (Number(m.merged || 0) > 0 ? `<br><span class="muted">обмен ${Number(m.merged).toFixed(2)} пар на $1</span>` : "");
     let res;
     if (done) res = `<b class="${cls(v)}">${money(v, true)}</b>`;
     else { const c = Number(m.cost || 0), u = (m.sides.Up ? Number(m.sides.Up.shares) : 0) - c, d = (m.sides.Down ? Number(m.sides.Down.shares) : 0) - c;
-      res = `<span class="muted">▲ <span class="${cls(u)}">${money(u, true)}</span> / ▼ <span class="${cls(d)}">${money(d, true)}</span></span>`; }
-    const win = done ? `<span class="badge ${m.winner === "Up" ? "u" : "d"}">${m.winner === "Up" ? "▲ ВВЕРХ" : "▼ ВНИЗ"}</span>`
+      res = `<span class="muted" title="если победит «Вверх» / «Вниз»"><span class="${cls(u)}">${money(u, true)}</span> / <span class="${cls(d)}">${money(d, true)}</span></span>`; }
+    const win = done ? `<span class="badge ${m.winner === "Up" ? "u" : "d"}">${m.winner === "Up" ? "▲ Вверх" : "▼ Вниз"}</span>`
                      : `<span class="badge live">${live ? "идёт" : "ждёт итога"}</span>`;
-    const mg = Number(m.merged || 0) > 0 ? `${Number(m.merged).toFixed(2)} <span class="${cls(Number(m.merge_pnl))}">${money(m.merge_pnl, true)}</span>` : '<span class="muted">—</span>';
-    return `<tr class="${live ? "live" : ""}${D.newMk.has(m.slug) ? " new" : ""}"><td>${esc(winLabel(m.slug))} <span class="muted">· ${m.fills} пок.</span></td><td class="up">${sideCell(m, "Up")}</td><td class="down">${sideCell(m, "Down")}</td><td>${money(m.cost)}</td><td>${mg}</td><td>${win}</td><td>${res}</td></tr>`;
-  }).join("") || '<tr><td colspan="7" class="muted">покупок ещё не было</td></tr>';
-  $("mkSum").innerHTML = closed ? `закрыто ${closed} · в плюс ${wins} · сумма <span class="${cls(sum)}">${money(sum, true)}</span>` : "—";
+    return `<tr class="${live ? "live" : ""}${D.newMk.has(m.slug) ? " new" : ""}"><td>${esc(winLabel(m.slug))}${both ? '<br><span class="muted" style="font-size:11px">обе стороны</span>' : ""}<span class="wm"><br>${win}</span></td><td class="buy">${what}</td><td>${win}</td><td>${res}</td></tr>`;
+  }).join("") || '<tr><td colspan="4" class="muted">покупок ещё не было</td></tr>';
+  $("mkMore").hidden = all.length <= D.mkShow;
+  let closed = 0, sum = 0, wins = 0;
+  for (const m of all) if (m.pnl != null) { closed++; sum += Number(m.pnl); if (Number(m.pnl) > 0) wins++; }
+  $("mkSum").innerHTML = closed ? `последние ${closed}: в плюс ${wins} · итого <span class="${cls(sum)}">${money(sum, true)}</span>` : "—";
   D.newMk = new Set();
 }
 
-/* ---------- accounts ---------- */
+/* ---------- the two paper accounts ---------- */
 function renderAccounts() {
   const c = D.cmp; if (!c) return;
-  const list = [["💼 Обычный", c.main], ["🛡 Осторожный", c.cautious]].filter(x => x[1]);
-  const mx = Math.max(...list.map(([, a]) => Math.abs(Number(a.total_pnl) || 0)), 1);
+  const list = [["Обычный", c.main], ["Осторожный", c.cautious]].filter(x => x[1]);
   const accEq = a => a.equity != null ? {v: Number(a.equity), est: false} :
     {v: Number(a.cash || 0) + Number(a.reserved || 0) + Number(a.positions_value != null ? a.positions_value : (a.positions_cost || 0)), est: true};
-  $("acc").innerHTML = list.map(([n, a]) => { const E = accEq(a), t = a.total_pnl != null ? Number(a.total_pnl) : E.v - Number(a.initial || 0), ret = (t / Number(a.initial || 1) * 100).toFixed(2);
-    return `<div class="acard"><h4>${n}</h4>
-      <div class="kv">баланс <b>${E.est ? "≈" : ""}${money(E.v)}</b></div>
-      <div class="kv">прибыль <b class="${cls(t)}">${E.est ? "≈" : ""}${money(t, true)} (${t >= 0 ? "+" : ""}${ret}%)</b></div>
-      <div class="kv">сегодня <b class="${cls(Number(a.day_pnl))}">${a.day_pnl == null ? "ждёт итога" : money(a.day_pnl, true)}</b></div>
-      <div class="kv">рынков <b>${a.markets} · ${a.win_rate_pct}% в плюс</b></div>
-      <div class="kv">макс. просадка <b>${a.drawdown ? money(a.drawdown.max_usd) : "—"}</b></div>
-      <div class="bar"><i style="width:${Math.abs(t) / mx * 100}%;background:${t >= 0 ? "var(--green)" : "var(--red)"}"></i></div></div>`; }).join("");
+  setH($("acc"), list.map(([n, a]) => { const E = accEq(a), t = a.total_pnl != null ? Number(a.total_pnl) : E.v - Number(a.initial || 0), ret = (t / Number(a.initial || 1) * 100).toFixed(1);
+    return `<div class="arow"><h4>${n}<b>${E.est ? "≈" : ""}${money(E.v)}</b></h4>
+      <p><span>прибыль <b class="${cls(t)}">${money(t, true)} (${t >= 0 ? "+" : ""}${ret}%)</b></span><span>${a.markets} рынков · ${a.win_rate_pct}% в плюс</span></p></div>`; }).join(""));
 }
 
 /* ---------- tooltip + hover for charts ---------- */
@@ -977,21 +704,6 @@ function hover(canvas, state) {
   canvas.addEventListener("touchend", () => setTimeout(() => { state.on = false; hideTip(); }, 1600));
 }
 
-/* ---------- background: perspective grid + drifting dust ---------- */
-const bg = { dust: Array.from({length: 70}, () => ({x: Math.random(), y: Math.random(), z: Math.random(), v: .02 + Math.random() * .05})) };
-function drawBg(t) {
-  const [g, w, h] = fit($("bg"), 1.25);
-  const grd = g.createRadialGradient(w * .5, h * .35, 0, w * .5, h * .35, Math.max(w, h) * .8);
-  grd.addColorStop(0, "#0b1d33"); grd.addColorStop(.55, "#060f1e"); grd.addColorStop(1, "#03070e");
-  g.fillStyle = grd; g.fillRect(0, 0, w, h);
-  const hz = h * .62; g.strokeStyle = "rgba(76,201,255,.07)"; g.lineWidth = 1;
-  for (let i = -20; i <= 20; i++) { g.beginPath(); g.moveTo(w / 2 + i * 30, hz); g.lineTo(w / 2 + i * w * .16, h); g.stroke(); }
-  const off = (t / 60) % 1;
-  for (let i = 0; i < 14; i++) { const k = (i + off) / 14, y = hz + (h - hz) * k * k; g.globalAlpha = .9 * k; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
-  g.globalAlpha = 1;
-  for (const d of bg.dust) { d.y -= d.v / 600; if (d.y < 0) { d.y = 1; d.x = Math.random(); }
-    g.fillStyle = `rgba(120,220,255,${.15 + d.z * .35})`; g.fillRect(d.x * w, d.y * h, 1 + d.z * 1.4, 1 + d.z * 1.4); }
-}
 
 /* ---------- core: WebGL plasma star (Up vs Down territories) + 2D overlay ---------- */
 const plasma = (() => {
@@ -1074,104 +786,68 @@ void main(){
   };
 })();
 
+
+/* ---------- core overlay: probability ring, time arc, the bot's orders, buys flying in ---------- */
 const core = (() => {
-  // constellation: points in a shell around the star, linked to near neighbours
-  const NET = [], LINKS = [];
-  for (let i = 0; i < 170; i++) { const y = 1 - (i / 169) * 2, rr = Math.sqrt(1 - y * y), a = i * 2.399963, k = 1.25 + Math.random() * .75;
-    NET.push([Math.cos(a) * rr * k, y * k * .9, Math.sin(a) * rr * k, Math.random()]); }
-  for (let i = 0; i < NET.length; i++) for (let j = i + 1; j < NET.length; j++) { const d = Math.hypot(NET[i][0] - NET[j][0], NET[i][1] - NET[j][1], NET[i][2] - NET[j][2]);
-    if (d < .42) LINKS.push([i, j]); }
-  const st = { fair: null, fairS: null, progress: 0, energy: .2, orders: [], held: {}, comets: [], sparks: [], shocks: [], flash: null, floats: [], rings: [] };
+  const st = { fair: null, fairS: null, progress: 0, energy: .2, orders: [], held: {}, comets: [], sparks: [], shocks: [], flash: null, floats: [] };
   st.shoot = (outcome, usd, price) => { if (reduce) return; st.comets.push({o: outcome, t: 0, usd: usd || 1, price: price || 0}); st.energy = Math.min(1, st.energy + .5); };
   st.result = (v, winner) => { st.flash = {t: 0, c: v >= 0 ? [.18, .9, .6] : [1, .3, .38]}; st.floats.push({v, t: 0});
     for (let i = 0; i < 3; i++) st.shocks.push({t: -i * .2, side: winner === "Up" ? 1 : -1, k: 1.2});
-    st.energy = 1; burst(0, 0, v >= 0 ? "46,229,157" : "255,84,104", 90, 3.2); };
-  st.merge = () => { st.shocks.push({t: 0, side: 0, k: 1}); burst(0, 0, "255,195,90", 40, 2); };
+    st.energy = 1; burst(0, 0, v >= 0 ? "46,229,157" : "255,84,104", 70, 3); };
+  st.merge = () => { st.shocks.push({t: 0, side: 0, k: 1}); burst(0, 0, "255,195,90", 30, 2); };
   function burst(x, y, col, n, sp) { if (reduce) return; for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, v = (.4 + Math.random()) * sp * 60;
     st.sparks.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .6 + Math.random() * .8, t: 0, col}); } }
   st.draw = (t, dt) => {
-    // ease model probability so the plasma border glides, not jumps
     if (st.fair == null) st.fairS = null; else st.fairS = st.fairS == null ? st.fair : st.fairS + (st.fair - st.fairS) * Math.min(1, dt * 2.5);
     st.energy += (.16 - st.energy) * Math.min(1, dt * 1.2);
     st.shocks = st.shocks.filter(s => (s.t += dt) < 1.6); const live = st.shocks.filter(s => s.t >= 0);
     if (st.flash && (st.flash.t += dt) > 1.6) st.flash = null;
     if (plasma) plasma.draw(t, {fairS: st.fairS, energy: st.energy, shocks: live, flash: st.flash});
     const c = $("coreCanvas"); const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-    const cx = w / 2, cy = h / 2, R = Math.min(w, h) * .22;
-    g.save(); g.translate(cx, cy);
-    if (!plasma) { // 2D fallback orb
-      const og = g.createRadialGradient(0, 0, 0, 0, 0, R * 1.6); const f = st.fairS == null ? .5 : st.fairS;
+    const R = Math.min(w, h) * .25; g.save(); g.translate(w / 2, h / 2);
+    if (!plasma) { const og = g.createRadialGradient(0, 0, 0, 0, 0, R * 1.5), f = st.fairS == null ? .5 : st.fairS;
       og.addColorStop(0, "rgba(4,12,24,.9)"); og.addColorStop(.6, `rgba(${Math.round(255 * (1 - f))},${Math.round(120 + 120 * f)},${Math.round(150 + 50 * f)},.5)`); og.addColorStop(1, "rgba(0,0,0,0)");
-      g.fillStyle = og; g.beginPath(); g.arc(0, 0, R * 1.6, 0, Math.PI * 2); g.fill(); }
-    // orbital disc with drifting triangle marks (behind the star = dimmer)
-    { const rx = R * 2.45, ry = R * .62, oy = R * .18;
-      g.strokeStyle = "rgba(110,190,255,.10)"; g.setLineDash([2, 6]); g.beginPath(); g.ellipse(0, oy, rx, ry, 0, 0, Math.PI * 2); g.stroke();
-      g.beginPath(); g.ellipse(0, oy, rx * .78, ry * .78, 0, 0, Math.PI * 2); g.stroke(); g.setLineDash([]);
-      for (let i = 0; i < 30; i++) { const a = i / 30 * Math.PI * 2 + t * .05, ring = i % 2 ? 1 : .78, x = Math.cos(a) * rx * ring, y = oy + Math.sin(a) * ry * ring;
-        const front = Math.sin(a) > 0; if (!front && Math.hypot(x, y) < R * 1.05) continue;
-        g.strokeStyle = `rgba(140,200,255,${front ? .45 : .16})`; g.lineWidth = 1; const z = 3.2;
-        g.beginPath(); g.moveTo(x, y - z); g.lineTo(x - z, y + z * .8); g.lineTo(x + z, y + z * .8); g.closePath(); g.stroke(); } }
-    // constellation network
-    { const ry2 = t * .07, ca = Math.cos(ry2), sa = Math.sin(ry2), tilt = .28, ct = Math.cos(tilt), stl = Math.sin(tilt), S = R * (1 + st.energy * .05);
-      const P = NET.map(p => { let x = p[0] * ca - p[2] * sa, z = p[0] * sa + p[2] * ca, y = p[1] * ct - z * stl; z = p[1] * stl + z * ct;
-        const k = 2.8 / (3.2 - z); return [x * S * k, y * S * k, z, p[3]]; });
-      const hidden = q => q[2] < 0 && Math.hypot(q[0], q[1]) < R * 1.02;
-      g.lineWidth = .6;
-      for (const [i, j] of LINKS) { const a = P[i], b = P[j]; if (hidden(a) || hidden(b)) continue; const al = .05 + .16 * ((a[2] + b[2]) / 4 + .5);
-        g.strokeStyle = `rgba(90,210,230,${al})`; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
-      for (const q of P) { if (hidden(q)) continue; const al = .25 + .6 * (q[2] / 2 + .5), tw = .6 + .4 * Math.sin(t * 2.5 + q[3] * 30);
-        g.fillStyle = q[3] > .94 ? `rgba(255,120,170,${al * tw})` : `rgba(140,255,230,${al * tw})`; g.beginPath(); g.arc(q[0], q[1], .7 + (q[2] + 2) * .45, 0, Math.PI * 2); g.fill(); } }
-    // outer tick ring + countdown
-    const r1 = R * 1.62;
-    for (let i = 0; i < 120; i++) { const a = i / 120 * Math.PI * 2 - Math.PI / 2, done = i / 120 < st.progress, r2 = r1 + (i % 5 ? 4 : 9);
-      g.strokeStyle = done ? `rgba(76,201,255,${i % 5 ? .5 : .9})` : `rgba(110,190,255,${i % 5 ? .1 : .25})`; g.lineWidth = i % 5 ? 1 : 1.6;
-      g.beginPath(); g.moveTo(Math.cos(a) * r1, Math.sin(a) * r1); g.lineTo(Math.cos(a) * r2, Math.sin(a) * r2); g.stroke(); }
-    const pa = -Math.PI / 2 + Math.PI * 2 * st.progress; g.fillStyle = "#fff"; g.shadowColor = "#4cc9ff"; g.shadowBlur = 14;
-    g.beginPath(); g.arc(Math.cos(pa) * (r1 + 4), Math.sin(pa) * (r1 + 4), 3.2, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
-    // probability ring: Up (teal, clockwise from top) vs Down (pink)
-    const pr = R * 1.42;
-    if (st.fairS != null) { const a0 = -Math.PI / 2, au = Math.PI * 2 * st.fairS; g.lineWidth = 6; g.lineCap = "round";
-      g.strokeStyle = "rgba(46,242,196,.9)"; g.shadowColor = "#2ef2c4"; g.shadowBlur = 10; g.beginPath(); g.arc(0, 0, pr, a0 + .03, a0 + au - .03); g.stroke();
-      g.strokeStyle = "rgba(255,77,141,.9)"; g.shadowColor = "#ff4d8d"; g.beginPath(); g.arc(0, 0, pr, a0 + au + .03, a0 + Math.PI * 2 - .03); g.stroke(); g.shadowBlur = 0;
-      // 65% favourite threshold marks
-      for (const th of [.65, .35]) { const a = a0 + Math.PI * 2 * th; g.strokeStyle = "rgba(255,195,90,.8)"; g.lineWidth = 1.5; g.lineCap = "butt";
+      g.fillStyle = og; g.beginPath(); g.arc(0, 0, R * 1.5, 0, Math.PI * 2); g.fill(); }
+    const a0 = -Math.PI / 2;
+    // probability ring: Up share teal (clockwise from the top), Down share pink, 65% marks in gold
+    const pr = R * 1.36;
+    if (st.fairS != null) { const au = Math.PI * 2 * st.fairS; g.lineWidth = 5; g.lineCap = "round";
+      g.strokeStyle = "rgba(46,242,196,.9)"; g.beginPath(); g.arc(0, 0, pr, a0 + .03, a0 + au - .03); g.stroke();
+      g.strokeStyle = "rgba(255,77,141,.9)"; g.beginPath(); g.arc(0, 0, pr, a0 + au + .03, a0 + Math.PI * 2 - .03); g.stroke();
+      const fm = D.pulse && D.pulse.fav_min || .65;
+      for (const th of [fm, 1 - fm]) { const a = a0 + Math.PI * 2 * th; g.strokeStyle = "rgba(255,195,90,.85)"; g.lineWidth = 1.5; g.lineCap = "butt";
         g.beginPath(); g.moveTo(Math.cos(a) * (pr - 7), Math.sin(a) * (pr - 7)); g.lineTo(Math.cos(a) * (pr + 7), Math.sin(a) * (pr + 7)); g.stroke(); }
     } else { g.lineWidth = 2; g.strokeStyle = "rgba(255,255,255,.08)"; g.beginPath(); g.arc(0, 0, pr, 0, Math.PI * 2); g.stroke(); }
-    // our resting bids orbit the star: Up on the left, Down on the right, higher price = higher
-    const ors = st.orders || [];
-    ors.forEach((o, i) => { const up = o.outcome === "Up", y = (0.5 - Number(o.price)) * 2.4 * R, base = up ? Math.PI : 0;
-      const a = base + Math.sin(t * .9 + i * 1.3) * .08, rr = R * 1.18 + (i % 3) * 5, x = Math.cos(a) * rr * (up ? 1 : 1);
-      const yy = Math.max(-R * 1.1, Math.min(R * 1.1, y)) + Math.sin(a) * 6, col = up ? "46,242,196" : "255,77,141";
-      g.fillStyle = `rgba(${col},.95)`; g.shadowColor = `rgb(${col})`; g.shadowBlur = 10; g.beginPath(); g.arc(x, yy, 3 + Math.min(4, Number(o.shares) / 5), 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
-      g.font = "600 9px JetBrains Mono, monospace"; g.textAlign = up ? "right" : "left"; g.fillStyle = `rgba(${col},.85)`; g.fillText(cents(o.price), x + (up ? -9 : 9), yy + 3); });
-    // comets: a buy flies from its side into the star, leaves a shock + sparks
+    // time: thin arc that fills over the 5 minutes, white dot = now
+    const r1 = R * 1.6; g.lineWidth = 2; g.lineCap = "round";
+    g.strokeStyle = "rgba(255,255,255,.07)"; g.beginPath(); g.arc(0, 0, r1, 0, Math.PI * 2); g.stroke();
+    if (st.progress > 0) { g.strokeStyle = "rgba(76,201,255,.7)"; g.beginPath(); g.arc(0, 0, r1, a0, a0 + Math.PI * 2 * st.progress); g.stroke();
+      const pa = a0 + Math.PI * 2 * st.progress; g.fillStyle = "#fff"; g.beginPath(); g.arc(Math.cos(pa) * r1, Math.sin(pa) * r1, 3.5, 0, Math.PI * 2); g.fill(); }
+    // the bot's resting orders: Up on the left, Down on the right, higher price = higher
+    (st.orders || []).forEach((o, i) => { const up = o.outcome === "Up", col = up ? "46,242,196" : "255,77,141";
+      const x = (up ? -1 : 1) * (R * 1.12 + (i % 3) * 6), y = Math.max(-R * 1.05, Math.min(R * 1.05, (0.5 - Number(o.price)) * 2.4 * R)) + Math.sin(t * 1.4 + i) * 2;
+      g.fillStyle = `rgba(${col},.95)`; g.beginPath(); g.arc(x, y, 3 + Math.min(3, Number(o.shares) / 6), 0, Math.PI * 2); g.fill();
+      g.font = "600 10px JetBrains Mono, monospace"; g.textAlign = up ? "right" : "left"; g.fillStyle = `rgba(${col},.9)`; g.fillText(cents(o.price), x + (up ? -8 : 8), y + 3); });
+    // a buy flies in from its side
     st.comets = st.comets.filter(cm => {
       cm.t += dt * .85; const up = cm.o === "Up", col = up ? "46,242,196" : "255,77,141";
-      const sx = up ? -w / 2 - 20 : w / 2 + 20, sy = -h / 2 + 30, ex = 0, ey = 0, mx = (up ? -1 : 1) * R * 1.8, my = -R * 1.6;
-      const P = q => { const e = 1 - Math.pow(1 - q, 2.4); return [(1 - e) * (1 - e) * sx + 2 * (1 - e) * e * mx + e * e * ex, (1 - e) * (1 - e) * sy + 2 * (1 - e) * e * my + e * e * ey]; };
+      const sx = up ? -w / 2 : w / 2, sy = -h / 2 + 20, mx = (up ? -1 : 1) * R * 1.7, my = -R * 1.5;
+      const P = q => { const e = 1 - Math.pow(1 - q, 2.4); return [(1 - e) * (1 - e) * sx + 2 * (1 - e) * e * mx, (1 - e) * (1 - e) * sy + 2 * (1 - e) * e * my]; };
       const q = Math.min(1, cm.t);
-      for (let k = 18; k >= 0; k--) { const qq = Math.max(0, q - k * .018); const [x, y] = P(qq); const a = (1 - k / 18);
-        g.fillStyle = `rgba(${col},${a * .9})`; g.beginPath(); g.arc(x, y, (1 - k / 18) * (3 + Math.min(4, cm.usd)), 0, Math.PI * 2); g.fill(); }
-      const [hx, hy] = P(q); g.fillStyle = "#fff"; g.shadowColor = `rgb(${col})`; g.shadowBlur = 18; g.beginPath(); g.arc(hx, hy, 3.5, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
-      if (q < .55) { g.font = "700 11px JetBrains Mono, monospace"; g.textAlign = "center"; g.fillStyle = `rgb(${col})`; g.fillText(`${up ? "▲" : "▼"} ${money(cm.usd)} · ${cents(cm.price)}`, hx, hy - 12); }
-      if (cm.t >= 1 && !cm.hit) { cm.hit = true; st.shocks.push({t: 0, side: up ? 1 : -1, k: .8}); burst(hx, hy, col, 26, 1.6); }
+      for (let k = 14; k >= 0; k--) { const [x, y] = P(Math.max(0, q - k * .02)); g.fillStyle = `rgba(${col},${(1 - k / 14) * .8})`; g.beginPath(); g.arc(x, y, (1 - k / 14) * 4, 0, Math.PI * 2); g.fill(); }
+      const [hx, hy] = P(q);
+      if (q < .6) { g.font = "700 11px JetBrains Mono, monospace"; g.textAlign = "center"; g.fillStyle = `rgb(${col})`; g.fillText(`${up ? "▲" : "▼"} ${money(cm.usd)} · ${cents(cm.price)}`, hx, hy - 12); }
+      if (cm.t >= 1 && !cm.hit) { cm.hit = true; st.shocks.push({t: 0, side: up ? 1 : -1, k: .8}); burst(hx, hy, col, 18, 1.4); }
       return cm.t < 1.05; });
-    // sparks
     st.sparks = st.sparks.filter(s => (s.t += dt) < s.life);
-    for (const s of st.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.vx *= .96; s.vy *= .96; const a = 1 - s.t / s.life;
-      g.fillStyle = `rgba(${s.col},${a})`; g.fillRect(s.x - 1, s.y - 1, 2.2, 2.2); }
-    // floating result
+    for (const s of st.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.vx *= .96; s.vy *= .96; g.fillStyle = `rgba(${s.col},${1 - s.t / s.life})`; g.fillRect(s.x - 1, s.y - 1, 2.2, 2.2); }
     st.floats = st.floats.filter(f => (f.t += dt) < 3);
-    for (const f of st.floats) { g.globalAlpha = Math.min(1, 3 - f.t); g.font = "700 28px JetBrains Mono, monospace"; g.textAlign = "center";
-      g.fillStyle = f.v >= 0 ? "#2ee59d" : "#ff5468"; g.shadowColor = g.fillStyle; g.shadowBlur = 18;
-      g.fillText(money(f.v, true), 0, -R * .75 - f.t * 24); g.shadowBlur = 0; g.globalAlpha = 1; }
-    g.font = "600 11px JetBrains Mono, monospace"; g.textAlign = "left"; g.fillStyle = "rgba(46,242,196,.85)"; g.fillText("▲ ВВЕРХ", -w / 2 + 12, -h / 2 + 18);
-    g.textAlign = "right"; g.fillStyle = "rgba(255,77,141,.85)"; g.fillText("ВНИЗ ▼", w / 2 - 12, -h / 2 + 18);
+    for (const f of st.floats) { g.globalAlpha = Math.min(1, 3 - f.t); g.font = "700 26px JetBrains Mono, monospace"; g.textAlign = "center";
+      g.fillStyle = f.v >= 0 ? "#2ee59d" : "#ff5468"; g.fillText(money(f.v, true), 0, -R * .8 - f.t * 22); g.globalAlpha = 1; }
     g.restore();
   };
   return st;
 })();
-
 /* ---------- BTC chart: the whole current window, buys as markers, hover for details ---------- */
 const priceHover = {on: false}; hover($("priceChart"), priceHover);
 function fillsForChart() {
@@ -1281,164 +957,6 @@ function drawEquity() {
   sg.strokeStyle = `rgba(${col},.9)`; sg.lineWidth = 1.5; sg.stroke();
 }
 
-/* ---------- radial: results of recent markets ---------- */
-const radial = { grow: 1 };
-function drawRadial(t, dt) {
-  const c = $("radial"); const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-  const s = D.st; const res = (s && s.resolutions || []).slice().sort((a, b) => a.id - b.id).slice(-72);
-  const st = s && s.stats || {}; $("radWR").textContent = st.markets ? pct(st.win_rate_pct) : "—";
-  $("radN").textContent = res.length ? `последние ${res.length}` : "ещё нет итогов";
-  radial.grow = Math.min(1, radial.grow + dt * .8);
-  const cx = w / 2, cy = h / 2, r0 = Math.min(w, h) * .25, r1 = Math.min(w, h) * .47;
-  g.save(); g.translate(cx, cy); g.rotate(t * .03);
-  g.strokeStyle = "rgba(120,190,255,.12)"; g.lineWidth = 1; for (const r of [r0, (r0 + r1) / 2, r1]) { g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.stroke(); }
-  const mx = Math.max(1, ...res.map(r => Math.abs(Number(r.pnl)))), n = Math.max(res.length, 36), bw = Math.PI * 2 / n * .62;
-  res.forEach((r, i) => { const v = Number(r.pnl), a = i / n * Math.PI * 2 - Math.PI / 2, last = i === res.length - 1;
-    const len = (r1 - r0 - 4) * Math.sqrt(Math.abs(v) / mx) * (last ? radial.grow : 1) + 3;
-    g.fillStyle = v >= 0 ? "rgba(46,229,157,.85)" : "rgba(255,84,104,.85)"; if (last) { g.shadowColor = g.fillStyle; g.shadowBlur = 14; }
-    g.beginPath(); g.arc(0, 0, r0 + 2 + len, a - bw / 2, a + bw / 2); g.arc(0, 0, r0 + 2, a + bw / 2, a - bw / 2, true); g.closePath(); g.fill(); g.shadowBlur = 0; });
-  g.restore();
-  const ig = g.createRadialGradient(cx, cy, 0, cx, cy, r0); ig.addColorStop(0, "rgba(46,242,196,.12)"); ig.addColorStop(1, "rgba(46,242,196,0)"); g.fillStyle = ig; g.beginPath(); g.arc(cx, cy, r0, 0, Math.PI * 2); g.fill();
-}
-
-/* ---------- feeds: BTC, model, both books — recorded every second ---------- */
-const H = { model: [], up: [], down: [], last: {} };
-function recordFeeds(p) {
-  const now = p.now || Date.now() / 1000, w = curWindow(); if (!w) return;
-  const started = now >= w.start_ts, pl = w.plan || {}, tc = pl.touch || {};
-  const push = (arr, v) => { arr.push([now, ...v]); while (arr.length && arr[0][0] < now - 600) arr.shift(); };
-  if (started && w.fair_up != null) { if (H.last.m != null && Math.abs(H.last.m - w.fair_up) > .004) streams.kick(1, Math.min(.5, Math.abs(H.last.m - w.fair_up) * 8));
-    H.last.m = w.fair_up; push(H.model, [w.fair_up, w.start_ts]); }
-  for (const [k, o, i] of [["up", "Up", 2], ["down", "Down", 3]]) { const t = tc[o]; if (!t || t[0] == null) continue;
-    const key = t.join(","); if (H.last[k] && H.last[k] !== key) streams.kick(i, .25); H.last[k] = key; push(H[k], [t[0], t[1] == null ? t[0] : t[1], w.start_ts]); }
-}
-const feedY = [null, null, null, null];
-function feedChart(id, i, pts, lo, hi, opt) {
-  const c = $(id); const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-  const now = Date.now() / 1000, t0 = now - 300;
-  pts = pts.filter(p => p[0] >= t0 - 2);
-  if (pts.length < 2) { g.fillStyle = "#4d6079"; g.font = "500 10px JetBrains Mono, monospace"; g.fillText("копит данные…", 4, h / 2 + 3); feedY[i] = h / 2; return; }
-  if (hi - lo < 1e-9) { hi += .5; lo -= .5; }
-  const X = ts => (ts - t0) / 300 * (w - 6), Y = v => h - 3 - (v - lo) / (hi - lo) * (h - 6);
-  g.strokeStyle = "rgba(120,170,220,.07)"; g.lineWidth = 1;
-  for (let k = 1; k < 4; k++) { g.beginPath(); g.moveTo(0, h * k / 4); g.lineTo(w, h * k / 4); g.stroke(); }
-  for (let m = Math.ceil(t0 / 300) * 300; m < now; m += 300) { g.strokeStyle = "rgba(139,123,255,.35)"; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(X(m), 0); g.lineTo(X(m), h); g.stroke(); g.setLineDash([]); }
-  const path = () => { g.beginPath(); pts.forEach((p, k) => { const x = X(p[0]), y = Y(p[1]); k ? g.lineTo(x, y) : g.moveTo(x, y); }); };
-  if (opt.base != null) { const yb = Y(opt.base);
-    for (const [above, col] of [[true, "46,229,157"], [false, "255,84,104"]]) { g.save(); g.beginPath(); above ? g.rect(0, 0, w, yb) : g.rect(0, yb, w, h - yb); g.clip();
-      path(); g.lineTo(X(pts[pts.length - 1][0]), yb); g.lineTo(X(pts[0][0]), yb); g.closePath();
-      const ag = g.createLinearGradient(0, above ? 0 : h, 0, yb); ag.addColorStop(0, `rgba(${col},.38)`); ag.addColorStop(1, `rgba(${col},.03)`); g.fillStyle = ag; g.fill(); g.restore(); }
-    g.strokeStyle = "rgba(255,255,255,.18)"; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(0, yb); g.lineTo(w, yb); g.stroke(); g.setLineDash([]); }
-  for (const b of opt.bands || []) { g.strokeStyle = "rgba(255,195,90,.45)"; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, Y(b)); g.lineTo(w, Y(b)); g.stroke(); g.setLineDash([]); }
-  if (opt.ask) { g.beginPath(); pts.forEach((p, k) => { const x = X(p[0]), y = Y(p[2]); k ? g.lineTo(x, y) : g.moveTo(x, y); }); g.strokeStyle = `rgba(${opt.col},.3)`; g.lineWidth = 1; g.stroke(); }
-  path(); g.strokeStyle = `rgb(${opt.col})`; g.lineWidth = 1.6; g.shadowColor = `rgb(${opt.col})`; g.shadowBlur = 6; g.stroke(); g.shadowBlur = 0;
-  // sparkles on recent points
-  for (let k = Math.max(0, pts.length - 24); k < pts.length; k += 3) { const p = pts[k], a = (k - pts.length + 24) / 24;
-    g.fillStyle = `rgba(${opt.col},${a * .8})`; g.fillRect(X(p[0]) - 1, Y(p[1]) - 1, 2, 2); }
-  const lp = pts[pts.length - 1], lx = X(lp[0]), ly = Y(lp[1]); feedY[i] = ly;
-  g.fillStyle = "#fff"; g.beginPath(); g.arc(lx, ly, 2.6, 0, Math.PI * 2); g.fill();
-  g.strokeStyle = `rgba(${opt.col},.6)`; g.beginPath(); g.arc(lx, ly, 5 + Math.sin(Date.now() / 200) * 1.5, 0, Math.PI * 2); g.stroke();
-}
-function drawFeeds() {
-  const now = Date.now() / 1000, w = curWindow();
-  const bt = D.ticks.filter(p => p[0] >= now - 302); let lo = Infinity, hi = -Infinity; for (const p of bt) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
-  const sp = w && w.start_price && now >= w.start_ts ? w.start_price : null; if (sp) { lo = Math.min(lo, sp); hi = Math.max(hi, sp); }
-  const pad = Math.max((hi - lo) * .12, 3);
-  feedChart("feedBtc", 0, bt, lo - pad, hi + pad, {col: "255,195,90", base: sp});
-  $("fBtc").textContent = D.live ? usd0(D.live) : "—";
-  const cur = w ? w.start_ts : 0;
-  feedChart("feedModel", 1, H.model, 0, 1, {col: "76,201,255", base: .5, bands: [.65, .35]});
-  const f = w && now >= w.start_ts ? w.fair_up : null;
-  $("fModel").innerHTML = f == null ? "—" : `<span class="${f >= .5 ? "up" : "down"}">${(f * 100).toFixed(1)}%</span>`;
-  for (const [k, id, i, col, el] of [["up", "feedUp", 2, "46,242,196", "fUp"], ["down", "feedDown", 3, "255,77,141", "fDown"]]) {
-    const pts = H[k].filter(p => p[0] >= now - 302); let a = Math.min(...pts.map(p => p[1]), 1), b = Math.max(...pts.map(p => p[2]), 0);
-    if (!pts.length) { a = 0; b = 1; } const pd = Math.max((b - a) * .15, .02);
-    feedChart(id, i, H[k], Math.max(0, a - pd), Math.min(1, b + pd), {col, ask: true});
-    const l = pts[pts.length - 1]; $(el).textContent = l ? `${cents(l[1])} / ${cents(l[2])}` : "—";
-  }
-}
-
-/* ---------- streams: particles flow from each feed into the core ---------- */
-const streams = (() => {
-  const st = { act: [.3, .3, .3, .3], parts: [], spawn: [0, 0, 0, 0] };
-  const cols = ["255,195,90", "76,201,255", "46,242,196", "255,77,141"];
-  st.kick = (i, k) => { st.act[i] = Math.min(1, st.act[i] + (k || .04)); };
-  st.burst = (i, n) => { if (reduce) return; st.act[i] = 1; for (let k = 0; k < n; k++) st.parts.push({f: i, u: -k * .025, sp: .55 + Math.random() * .3, j: (Math.random() - .5) * 8, big: true}); };
-  st.draw = (t, dt) => {
-    const c = $("streams"); if (!c.offsetWidth) return; const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-    const hr = $("hero").getBoundingClientRect(), cr = $("coreCanvas").getBoundingClientRect();
-    const cx = cr.left + cr.width / 2 - hr.left, cy = cr.top + cr.height / 2 - hr.top, R = Math.min(cr.width, cr.height) * .22;
-    const fc = document.querySelectorAll(".feed canvas"); const P = [];
-    fc.forEach((el, i) => { const r = el.getBoundingClientRect(); const sx = r.right - hr.left - 4, sy = r.top - hr.top + (feedY[i] == null ? r.height / 2 : feedY[i]);
-      const ang = Math.PI + (i - 1.5) * .32, ex = cx + Math.cos(ang) * R * 1.05, ey = cy + Math.sin(ang) * R * 1.05;
-      const dx = ex - sx; P[i] = [sx, sy, sx + dx * .5, sy, ex - dx * .35, ey, ex, ey]; });
-    const at = (p, u) => { const v = 1 - u; return [v*v*v*p[0] + 3*v*v*u*p[2] + 3*v*u*u*p[4] + u*u*u*p[6], v*v*v*p[1] + 3*v*v*u*p[3] + 3*v*u*u*p[5] + u*u*u*p[7]]; };
-    P.forEach((p, i) => { st.act[i] = Math.max(.12, st.act[i] * Math.exp(-dt * .7));
-      g.strokeStyle = `rgba(${cols[i]},${.10 + st.act[i] * .18})`; g.lineWidth = 1; g.setLineDash([1, 5]); g.lineDashOffset = -t * 40;
-      g.beginPath(); g.moveTo(p[0], p[1]); g.bezierCurveTo(p[2], p[3], p[4], p[5], p[6], p[7]); g.stroke(); g.setLineDash([]);
-      if (!reduce) { st.spawn[i] += dt * (1.5 + st.act[i] * 12); while (st.spawn[i] >= 1) { st.spawn[i]--; st.parts.push({f: i, u: 0, sp: .35 + Math.random() * .35, j: (Math.random() - .5) * 4}); } } });
-    st.parts = st.parts.filter(q => { q.u += dt * q.sp * (.5 + st.act[q.f] * .6); if (q.u < 0) return true; if (q.u >= 1) { if (q.big) core.energy = Math.min(1, core.energy + .03); return false; }
-      const p = P[q.f]; if (!p) return false; const [x, y] = at(p, q.u), [x2, y2] = at(p, Math.max(0, q.u - .04)); const a = Math.sin(q.u * Math.PI);
-      g.strokeStyle = `rgba(${cols[q.f]},${a * .5})`; g.lineWidth = q.big ? 2.2 : 1.2; g.beginPath(); g.moveTo(x2, y2 + q.j * a); g.lineTo(x, y + q.j * a); g.stroke();
-      g.fillStyle = q.big ? "#fff" : `rgba(${cols[q.f]},${.4 + a * .6})`; g.beginPath(); g.arc(x, y + q.j * a, q.big ? 2.4 : 1.4, 0, Math.PI * 2); g.fill(); return true; });
-    if (st.parts.length > 600) st.parts.splice(0, st.parts.length - 600);
-  };
-  return st;
-})();
-
-/* ---------- markets next to now ---------- */
-function renderNear() {
-  const p = D.pulse; if (!p) return; const now = Date.now() / 1000;
-  const cur = (p.windows || []).find(w => w.start_ts <= now && now < w.end_ts), base = cur ? cur.start_ts : Math.floor(now / 300) * 300;
-  const mk = D.app && D.app.markets || [], bySlug = Object.fromEntries(mk.map(m => [m.slug, m]));
-  const mm = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-  const cards = [];
-  if (cur) { const f = cur.fair_up, fav = f == null ? null : f >= .5 ? "Up" : "Down", fp = f == null ? null : Math.max(f, 1 - f);
-    const h = heldFor(cur.slug), my = [h.Up ? `▲${shs(h.Up.sh)}` : "", h.Down ? `▼${shs(h.Down.sh)}` : ""].filter(Boolean).join(" ");
-    cards.push({t: winLabel(cur.slug), s: fav ? `<span class="${fav === "Up" ? "up" : "down"}">${fav === "Up" ? "↑ ВВЕРХ" : "↓ ВНИЗ"} ${(fp * 100).toFixed(0)}%</span>` : "—",
-                m: `идёт · ${mm(cur.end_ts - now)}${my ? " · " + my : ""}`}); }
-  cards.push({t: winLabel("x-" + (base + 300)), s: '<span class="muted">ждёт старта</span>', m: `через ${mm(base + 300 - now)}`});
-  for (const k of [1, 2]) { const slug = "btc-updown-5m-" + (base - k * 300), m = bySlug[slug];
-    if (m && m.pnl != null) cards.push({t: winLabel(slug), s: `<span class="${m.winner === "Up" ? "up" : "down"}">${m.winner === "Up" ? "↑ ВВЕРХ" : "↓ ВНИЗ"}</span>`, m: `наш итог <span class="${cls(Number(m.pnl))}">${money(m.pnl, true)}</span>`});
-    else if (m) cards.push({t: winLabel(slug), s: '<span class="muted">ждёт итога</span>', m: `потрачено ${money(m.cost)}`});
-    else cards.push({t: winLabel(slug), s: '<span class="muted">без сделок</span>', m: "бот не покупал"}); }
-  const html = cards.slice(0, 4).map(c => `<div class="ncard"><span class="tf">5м</span><div class="coin">₿</div><div class="nt">${c.t}</div><div class="ns">${c.s}</div><div class="nm">${c.m}</div></div>`).join("");
-  if ($("near")._h !== html) { $("near").innerHTML = html; $("near")._h = html; }
-}
-
-/* ---------- past markets as 10-second candles ---------- */
-function renderCandleCards() {
-  const now = Date.now() / 1000, base = Math.floor(now / 300) * 300, slugs = [1, 2, 3, 4].map(k => base - k * 300);
-  const sig = slugs.join(","); const box = $("candles");
-  if (box._sig !== sig) { box._sig = sig;
-    box.innerHTML = slugs.map((t, i) => `<div class="panel cand"><i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>${winLabel("x-" + t)}</span><span id="cw${i}">—</span></div><canvas id="cc${i}"></canvas><div class="cf"><span id="cm${i}">—</span><span id="cp${i}">—</span></div></div>`).join(""); }
-  const bySlug = Object.fromEntries((D.app && D.app.markets || []).map(m => [m.slug, m])), fills = fillsForChart();
-  slugs.forEach((t0, i) => {
-    const c = $("cc" + i); if (!c) return; const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-    const pts = D.ticks.filter(p => p[0] >= t0 - 1 && p[0] <= t0 + 301), m = bySlug["btc-updown-5m-" + t0];
-    if (pts.length < 5) { g.fillStyle = "#4d6079"; g.font = "500 11px Inter"; g.fillText("нет истории цены (откройте позже)", 8, h / 2); }
-    else {
-      const N = 30, cs = []; for (let k = 0; k < N; k++) { const a = t0 + k * 10, seg = pts.filter(p => p[0] >= a && p[0] < a + 10);
-        if (seg.length) cs.push([a, seg[0][1], Math.max(...seg.map(p => p[1])), Math.min(...seg.map(p => p[1])), seg[seg.length - 1][1]]); }
-      const start = pts[0][1], end = pts[pts.length - 1][1];
-      let lo = Math.min(start, ...cs.map(x => x[3])), hi = Math.max(start, ...cs.map(x => x[2])); const pad = Math.max((hi - lo) * .1, 2); lo -= pad; hi += pad;
-      const X = ts => 4 + (ts - t0) / 300 * (w - 8), Y = v => h - 4 - (v - lo) / (hi - lo) * (h - 8), cw = (w - 8) / N * .62;
-      g.strokeStyle = "rgba(255,195,90,.6)"; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, Y(start)); g.lineTo(w, Y(start)); g.stroke(); g.setLineDash([]);
-      for (const [a, o, hh, l, cl] of cs) { const x = X(a + 5), up = cl >= o, col = up ? "#2ee59d" : "#ff5468";
-        g.strokeStyle = col; g.lineWidth = 1; g.beginPath(); g.moveTo(x, Y(hh)); g.lineTo(x, Y(l)); g.stroke();
-        g.fillStyle = col; const y1 = Y(Math.max(o, cl)), y2 = Y(Math.min(o, cl)); g.fillRect(x - cw / 2, y1, cw, Math.max(1, y2 - y1)); }
-      g.beginPath(); cs.forEach((x, k) => { const xx = X(x[0] + 5), yy = Y(x[4]); k ? g.lineTo(xx, yy) : g.moveTo(xx, yy); });
-      g.strokeStyle = "rgba(127,231,255,.75)"; g.lineWidth = 1.4; g.stroke();
-      for (const f of fills) { if (f.slug !== "btc-updown-5m-" + t0) continue; const pv = priceAt(pts, f.ts); if (pv == null) continue;
-        const x = X(f.ts), y = Y(pv), up = f.outcome === "Up"; g.fillStyle = up ? "#2ef2c4" : "#ff4d8d"; g.beginPath();
-        if (up) { g.moveTo(x, y - 9); g.lineTo(x - 4, y - 2); g.lineTo(x + 4, y - 2); } else { g.moveTo(x, y + 9); g.lineTo(x - 4, y + 2); g.lineTo(x + 4, y + 2); } g.fill(); }
-      const d = end - start; $("cp" + i).innerHTML = `<span class="${d >= 0 ? "pos" : "neg"}">${d >= 0 ? "▲" : "▼"} ${usd0(Math.abs(d))}</span>`;
-    }
-    $("cw" + i).innerHTML = m && m.winner ? `<span class="badge ${m.winner === "Up" ? "u" : "d"}">${m.winner === "Up" ? "▲ ВВЕРХ" : "▼ ВНИЗ"}</span>` : (m ? '<span class="badge live">ждёт итога</span>' : '<span class="muted">без сделок</span>');
-    $("cm" + i).innerHTML = m && m.pnl != null ? `наш итог <b class="${cls(Number(m.pnl))}">${money(m.pnl, true)}</b>` : (m ? `потрачено ${money(m.cost)}` : "бот не покупал");
-  });
-}
 
 /* ---------- what the bot is doing now: six steps + one plain sentence ---------- */
 const STEPS = ["ждёт старта", "ищет фаворита", "ставит заявки", "купил", "ждёт итога", "итог"];
@@ -1453,21 +971,23 @@ function renderLife() {
   if (now - D.lastResAt < 12 && D.lastRes) { const r = D.lastRes, v = Number(r.pnl);
     k = 5; ico = v >= 0 ? "🏆" : "🔻"; txt = `Рынок ${winLabel(r.slug)} закрыт: победил <b class="${r.winner === "Up" ? "up" : "down"}">${side(r.winner)}</b>, итог <b class="${cls(v)}">${money(v, true)}</b>.`; }
   else if (!started) { k = 0; ico = "⏳"; txt = `Следующий рынок начнётся через <b>${Math.ceil(w.start_ts - now)} с</b>.`; }
-  else if (h.Up || h.Down) { const cost = (h.Up ? h.Up.cost : 0) + (h.Down ? h.Down.cost : 0), pu = (h.Up ? h.Up.sh : 0) - cost, pd = (h.Down ? h.Down.sh : 0) - cost;
+  else if (h.Up || h.Down) {
     const got = [h.Up ? `${shs(h.Up.sh)} «Вверх» по ${cents(h.Up.avg)}` : "", h.Down ? `${shs(h.Down.sh)} «Вниз» по ${cents(h.Down.avg)}` : ""].filter(Boolean).join(" и ");
-    k = 3; ico = "🎯"; txt = `Куплено ${got}. Если победит «Вверх»: <b class="${cls(pu)}">${money(pu, true)}</b>, если «Вниз»: <b class="${cls(pd)}">${money(pd, true)}</b>.` + (orders.length ? ` Ещё заявок: ${orders.length}.` : ""); }
+    k = 3; ico = "🎯"; txt = `Куплено ${got}. Ждёт конца рынка — что получится при каждом исходе, видно ниже.` + (orders.length ? ` Ещё заявок: ${orders.length}.` : ""); }
   else if (orders.length) { const ps = orders.map(o => o.price); k = 2; ico = "📡";
-    txt = `Фаворит <b class="${fav === "Up" ? "up" : "down"}">${side(fav)}</b> ${(fp * 100).toFixed(0)}%. Выставлено заявок: <b>${orders.length}</b> по ${cents(Math.min(...ps))}–${cents(Math.max(...ps))}, ждёт продавцов.`; }
-  else if (pending) { k = 4; ico = "⌛"; txt = `Рынок ${winLabel(pending.slug)} закончился, ждём официальный итог. По текущему пока заявок нет${pl.why ? ": " + esc(pl.why) : ""}.`; }
+    txt = `Фаворит <b class="${fav === "Up" ? "up" : "down"}">${side(fav)}</b> ${(fp * 100).toFixed(0)}%. Бот выставил ${orders.length} ${orders.length === 1 ? "заявку" : "заявки"} по ${cents(Math.min(...ps))}${Math.min(...ps) !== Math.max(...ps) ? "–" + cents(Math.max(...ps)) : ""} и ждёт продавца.`; }
+  else if (pending) { k = 4; ico = "⌛"; txt = `Рынок ${winLabel(pending.slug)} закончился, ждём официальный итог.`; }
   else { k = 1; ico = "🔭"; txt = fp == null ? "Модель считает шансы…" :
-    fp * 100 < minF ? `Модель даёт ${side(fav)} ${(fp * 100).toFixed(0)}% — меньше ${minF.toFixed(0)}%, явного фаворита нет. Бот ждёт.` : `Фаворит ${side(fav)} ${(fp * 100).toFixed(0)}%${pl.why ? ", но " + esc(pl.why) : ""}.`; }
+    fp * 100 < minF ? `Явного фаворита нет: ${side(fav)} только ${(fp * 100).toFixed(0)}%, нужно ${minF.toFixed(0)}%. Бот ждёт.` : `Фаворит ${side(fav)} ${(fp * 100).toFixed(0)}%${pl.why ? ", но " + esc(pl.why) : ""}.`; }
   D.lifeK = k;
   const st = $("steps"), sig = k + "|" + STEPS.length;
   if (st._k !== sig) { st._k = sig; st.innerHTML = STEPS.map((n, i) => `<div class="step ${i < k ? "done" : i === k ? "on" : ""}"><i></i>${n}</div>`).join(""); }
-  const html = `<span class="ico">${ico}</span><span>${txt}</span>`; if ($("say")._h !== html) { $("say").innerHTML = html; $("say")._h = html; }
+  setH($("say"), `<span class="ico">${ico}</span><span>${txt}</span>`);
   $("lifeMk").textContent = winLabel(w.slug) + " UTC";
+  const last = (D.app && D.app.markets || []).find(m => m.pnl != null);
+  if (last) { const v = Number(last.pnl);
+    setH($("lastRes"), `<span>Прошлый рынок ${winLabel(last.slug)}: победил <span class="${last.winner === "Up" ? "up" : "down"}">${side(last.winner)}</span></span><b class="${cls(v)}">${money(v, true)}</b>`); }
 }
-
 /* ---------- cinematic result: god rays + shockwave (WebGL) + gold shards ---------- */
 const fx = (() => {
   const wrap = $("fxWrap"), gc = $("fxGL"), c2 = $("fx2"); let gl = null, prog = null, U = {};
@@ -1534,17 +1054,13 @@ void main(){vec2 p=(gl_FragCoord.xy-.5*uR)/min(uR.x,uR.y);float r=length(p),a=at
   return {show, draw: () => st.draw()};
 })();
 
+
 /* ---------- phone / Telegram bottom navigation ---------- */
 document.querySelectorAll("#nav button").forEach(b => b.onclick = () => { const el = $(b.dataset.to); if (el) window.scrollTo({top: el.getBoundingClientRect().top + window.scrollY - 10, behavior: reduce ? "auto" : "smooth"}); });
 if ("IntersectionObserver" in window) {
   const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.to === e.target.id)); }), {rootMargin: "-45% 0px -50% 0px"});
-  ["hero", "secMarket", "secResults", "secMarkets", "secTape"].forEach(id => $(id) && io.observe($(id)));
+  ["secNow", "secPrice", "secResults", "secMarkets", "secHow"].forEach(id => $(id) && io.observe($(id)));
 }
-/* ---------- spotlight under the pointer + staggered entrance ---------- */
-document.addEventListener("pointermove", e => { const p = e.target.closest && e.target.closest(".panel"); if (!p) return; const r = p.getBoundingClientRect();
-  p.style.setProperty("--mx", (e.clientX - r.left) + "px"); p.style.setProperty("--my", (e.clientY - r.top) + "px"); }, {passive: true});
-document.querySelectorAll(".wrap > header, .wrap > section").forEach((el, i) => { el.classList.add("rise"); el.style.setProperty("--d", (i * .07) + "s"); });
-
 /* ---------- beginner layer: decision gauge, live guide, calculator, glossary, tour ---------- */
 const rule = () => { const p = D.pulse || {}; return {min: p.fav_min || .65, over: p.fav_over == null ? .03 : p.fav_over}; };
 function decision() {
@@ -1565,7 +1081,7 @@ function renderGauge() {
     const sd = d.fav === "Up" ? "up" : "down", pc = (d.fp * 100).toFixed(0);
     if (d.buy) { const why = (d.w.plan || {}).why, nm = d.fav === "Up" ? "«ВВЕРХ»" : "«ВНИЗ»";
       v.textContent = (why ? "ФАВОРИТ " : "ПОКУПАЕТ ") + nm; v.className = "core-verdict " + (d.fav === "Up" ? "u" : "d");
-      html = `Шанс <b class="${sd}">${side(d.fav)} ${pc}%</b> — это фаворит, бот покупает только его` +
+      html = `<b class="${sd}">${side(d.fav)} ${pc}%</b> — фаворит, бот покупает только его` +
         (why ? `<small>сейчас не докупает: ${esc(why)}</small>` : `<small>платит не больше ${cents(d.cap)} за долю (шанс + ${Math.round(R.over * 100)}¢)</small>`); }
     else { v.textContent = "ЖДЁТ"; v.className = "core-verdict";
       html = `Шанс ${side(d.fav)} всего <b>${pc}%</b> — меньше ${Math.round(R.min * 100)}%, явного фаворита нет<small>бот ничего не покупает, пока белая метка не уйдёт в цветную зону</small>`; }
@@ -1614,8 +1130,9 @@ function calc() {
   if ($("cNote")._h !== note) { $("cNote").innerHTML = note; $("cNote")._h = note; }
 }
 ["cP", "cN"].forEach(id => $(id).addEventListener("input", calc));
-(() => { const box = $("secHow"), b = $("howTog"); const apply = m => { box.classList.toggle("min", m); b.textContent = m ? "развернуть ▼" : "свернуть ▲"; };
-  try { apply(localStorage.getItem("polybot-how-min") === "1"); } catch (e) {}
+(() => { const box = $("secHow"), b = $("howTog"); const apply = m => { box.classList.toggle("min", m); b.textContent = m ? "показать" : "свернуть"; };
+  // collapsed by default once the visitor has seen the tour; their own choice wins
+  try { const v = localStorage.getItem("polybot-how-min"); apply(v ? v === "1" : !!localStorage.getItem("polybot-tour-v1")); } catch (e) {}
   b.onclick = () => { const m = !box.classList.contains("min"); apply(m); try { localStorage.setItem("polybot-how-min", m ? "1" : "0"); } catch (e) {} if (!m) renderHow(); }; })();
 
 const GLOSS = {
@@ -1631,7 +1148,7 @@ const GLOSS = {
   balance: ["Баланс", "Свободные деньги + деньги в заявках + стоимость купленных долей. Значок «≈» значит, что доли оценены по последней известной цене, пока биржа не дала свежую."],
   win: ["Рынки в плюс", "Доля закрытых рынков, где итог бота больше нуля. Сравнивайте с ценой покупки: при покупке по 70¢ нужно быть в плюсе чаще, чем в 70% рынков."],
   paper: ["Бумажный счёт", "Учебный счёт: реальные рынки и цены, но деньги не настоящие. «Осторожный» — второй такой счёт с более строгими правилами, для сравнения."],
-  core: ["Ядро", "Шар показывает «мнение» модели: цвет — какая сторона сильнее, кольцо — шанс, белая точка — сколько прошло времени рынка, огоньки на орбите — заявки бота. Надпись под таймером — решение бота."],
+  core: ["Модель", "Шар показывает «мнение» модели: цвет — какая сторона сильнее, цветное кольцо — шансы сторон (жёлтые метки — порог фаворита), тонкая дуга — сколько прошло из 5 минут, точки по бокам — заявки бота с ценой. Надпись под таймером — решение бота."],
 };
 $("glossList").innerHTML = Object.entries(GLOSS).map(([k, [t, x]]) => `<div class="gi" id="g_${k}"><b>${t}</b><p>${x}</p></div>`).join("");
 function openGloss(k) { $("gloss").classList.add("on"); document.querySelectorAll("#gloss .gi").forEach(e => e.classList.toggle("hl", e.id === "g_" + k));
@@ -1643,14 +1160,15 @@ document.querySelectorAll(".gq").forEach(q => { const g = GLOSS[q.dataset.g]; if
 
 const tour = (() => {
   const S = [
-    ["coreBox", "Ядро бота", "Это «мозг» бота. <b>Цвет шара</b> — во что верит модель: бирюзовый «Вверх», розовый «Вниз». В центре — сколько осталось до конца рынка, под таймером — решение: <b>покупает</b> или <b>ждёт</b>."],
+    ["coreCard", "Модель", "Шар показывает, во что верит модель: <b>бирюзовый</b> — «Вверх», <b>розовый</b> — «Вниз». Цветное кольцо — шансы сторон, тонкая дуга — сколько прошло из 5 минут. Под таймером — решение бота."],
     ["gauge", "Шкала решения", "Белая метка — шанс по модели. Пока она в <b>серой середине</b>, явного фаворита нет и бот ничего не покупает. Ушла в <b>цветную зону</b> — бот покупает эту сторону."],
-    ["secHow", "Как это работает", "Четыре шага бота с живыми цифрами, а ниже — <b>калькулятор</b>: подвигайте ползунки и посмотрите, сколько можно выиграть или потерять."],
-    ["secLife", "Что делает бот сейчас", "На каком этапе текущего рынка бот и <b>одно простое предложение</b> о том, что происходит."],
-    ["secMarket", "Текущий рынок", "Слева — цена BTC: выше <b>жёлтой линии</b> старта побеждает «Вверх», ниже — «Вниз». Справа — заявки бота и <b>сколько он получит при каждом исходе</b>."],
-    ["secResults", "Итоги", "Баланс, прибыль за сегодня и за всё время, процент рынков в плюс. Значок <b>«?»</b> у названия объясняет термин, а <b>📖 Словарь</b> в шапке — все сразу."],
-    ["secMarkets", "Все рынки", "Каждая строка — один 5-минутный рынок: что куплено, кто победил и итог. Когда рынок закрывается, результат <b>показывается на весь экран</b>."],
+    ["nowCard", "Что делает бот", "Этап текущего рынка и <b>одно простое предложение</b> о том, что происходит. Ниже — <b>сколько бот получит</b>, если победит «Вверх» и если «Вниз», и его заявки."],
+    ["secPrice", "Цена BTC", "Выше <b>жёлтой линии</b> старта побеждает «Вверх», ниже — «Вниз». Треугольники — покупки бота, наведите на них для подробностей."],
+    ["secResults", "Итоги", "Баланс, прибыль за всё время и за сегодня, процент рынков в плюс. Значок <b>«?»</b> у названия объясняет термин."],
+    ["secMarkets", "Рынки", "Каждая строка — один 5-минутный рынок: что купил бот, кто победил и итог. Когда рынок закрывается, результат <b>показывается на весь экран</b>."],
+    ["secHow", "Как это работает", "Короткое объяснение с живыми цифрами и <b>калькулятор</b>: сколько можно выиграть или потерять. Кнопка «Тур» в шапке повторит экскурсию."],
   ];
+
   let i = 0, on = false; const box = $("tour"), hole = $("tHole"), card = $("tCard");
   function place() {
     if (!on) return; const el = $(S[i][0]); if (!el) return;
@@ -1683,17 +1201,17 @@ const tour = (() => {
   addEventListener("resize", place); addEventListener("scroll", place, {passive: true});
   return {start, end, auto() { let seen = "1"; try { seen = localStorage.getItem("polybot-tour-v1"); } catch (e) {} if (!seen) setTimeout(() => { if (D.pulse && !$("fxWrap").classList.contains("on")) start(); }, 2500); }};
 })();
-$("tourBtn").onclick = () => tour.start(); window.tourAuto = () => tour.auto();
+$("tourBtn").onclick = () => tour.start(); $("howTour").onclick = () => tour.start(); window.tourAuto = () => tour.auto();
 document.addEventListener("keydown", e => { if (e.key === "Escape") { $("gloss").classList.remove("on"); tour.end(); } });
+
 
 /* ---------- main loop ---------- */
 let lastT = performance.now(), eqAt = 0;
 function frame(now) {
   const dt = Math.min(.1, (now - lastT) / 1000); lastT = now; const t = now / 1000;
   if (!document.hidden) {
-    try { drawBg(t); core.draw(t, dt); streams.draw(t, dt); drawPrice(); drawRadial(t, dt);
-      if (!frame.k || now - frame.k > 250) { frame.k = now; drawFeeds(); }
-      if (!frame.c || now - frame.c > 1000) { frame.c = now; renderCandleCards(); renderNear(); renderLife(); renderHow(); }
+    try { core.draw(t, dt); drawPrice();
+      if (!frame.c || now - frame.c > 1000) { frame.c = now; renderLife(); renderHow(); }
       fx.draw();
       if (equity.dirty || eqHover.on || now - eqAt > 1000) { drawEquity(); equity.dirty = false; eqAt = now; } } catch (e) { console.error(e); }
   }
