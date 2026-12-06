@@ -71,6 +71,10 @@ header{display:flex;align-items:center;gap:14px;padding:6px 2px 14px}
 .core-lbl{font:500 10px var(--mono);letter-spacing:.2em;color:var(--muted);margin-top:2px}
 .core-probs{display:flex;justify-content:space-between;font:600 13px var(--mono);margin-top:6px;padding:0 4px}
 .core-probs span small{display:block;font:500 10px var(--mono);color:var(--muted);letter-spacing:.1em}
+.core-verdict{margin-top:8px;font:700 10.5px var(--mono);letter-spacing:.14em;padding:3px 9px;border-radius:7px;display:inline-block;background:rgba(4,9,18,.6);border:1px solid rgba(255,255,255,.14);color:var(--muted)}
+.core-verdict:empty{display:none}
+.core-verdict.u{color:var(--teal);border-color:rgba(46,242,196,.5);box-shadow:0 0 16px rgba(46,242,196,.35)}
+.core-verdict.d{color:var(--pink);border-color:rgba(255,77,141,.5);box-shadow:0 0 16px rgba(255,77,141,.35)}
 .core-status{font:500 12px var(--sans);color:var(--muted);text-align:center;margin-top:8px;min-height:18px}
 /* market panel */
 .sides{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -290,6 +294,91 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
 .shake{animation:shake .5s cubic-bezier(.36,.07,.19,.97) both}
 @keyframes shake{20%,80%{transform:translate3d(-2px,0,0)}40%,60%{transform:translate3d(4px,0,0)}}
 @media (prefers-reduced-motion:reduce){.halo{animation:none}.rise{opacity:1;transform:none}}
+/* ---------- beginner layer: guide, decision gauge, glossary, tour ---------- */
+.hbtn{font:600 12px var(--sans);color:var(--text);background:rgba(46,242,196,.08);border:1px solid rgba(46,242,196,.3);padding:6px 11px;border-radius:9px;cursor:pointer;white-space:nowrap}
+.hbtn:hover{background:rgba(46,242,196,.16)}
+.gq{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-left:6px;border-radius:50%;font:700 9.5px var(--sans);letter-spacing:0;
+  color:var(--cyan);border:1px solid rgba(76,201,255,.45);background:rgba(76,201,255,.08);cursor:help;vertical-align:1px;flex:none;text-transform:none}
+.gq:hover{background:rgba(76,201,255,.25);color:#fff}
+.gauge{margin:10px 4px 0}
+.gauge .gbar{position:relative;height:12px;border-radius:7px;overflow:hidden;display:flex;border:1px solid rgba(255,255,255,.08)}
+.gauge .gbar i{display:block;height:100%}
+.gauge .gz1{background:linear-gradient(90deg,rgba(255,77,141,.85),rgba(255,77,141,.45))}
+.gauge .gz2{background:repeating-linear-gradient(135deg,rgba(255,255,255,.05) 0 6px,rgba(255,255,255,.02) 6px 12px)}
+.gauge .gz3{background:linear-gradient(90deg,rgba(46,242,196,.45),rgba(46,242,196,.85))}
+.gauge .gwrap{position:relative}
+.gauge .gmark{position:absolute;top:-5px;width:4px;height:22px;margin-left:-2px;border-radius:2px;background:#fff;box-shadow:0 0 0 2px rgba(4,9,18,.9),0 0 14px #fff;
+  transition:left .6s cubic-bezier(.2,.8,.2,1);left:50%}
+.gauge .gmark.off{opacity:.25}
+.gauge .glab{display:flex;justify-content:space-between;font:600 9.5px var(--mono);letter-spacing:.06em;margin-top:6px;color:var(--dim)}
+.gauge .glab span:nth-child(2){color:var(--muted)}
+.gauge .gnow{margin-top:7px;text-align:center;font:600 13px/1.4 var(--sans)}
+.gauge .gnow small{display:block;font:500 11px var(--sans);color:var(--muted)}
+.how{margin-top:14px}
+.how .lead{font:500 14.5px/1.55 var(--sans);color:var(--text);max-width:980px}
+.how .lead b{color:#fff}
+.how .lead .pay{display:inline-block;font:700 12px var(--mono);padding:1px 7px;border-radius:6px;margin:0 2px}
+.how .lead .pay.w{color:var(--green);background:rgba(46,229,157,.1);border:1px solid rgba(46,229,157,.3)}
+.how .lead .pay.l{color:var(--red);background:rgba(255,84,104,.1);border:1px solid rgba(255,84,104,.3)}
+.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:26px;margin-top:16px;position:relative}
+.fstep{position:relative;border:1px solid var(--line);border-radius:14px;padding:14px 14px 12px;background:linear-gradient(180deg,rgba(10,26,46,.75),rgba(6,14,28,.55));min-width:0}
+.fstep.on{border-color:rgba(46,242,196,.55);box-shadow:0 0 0 1px rgba(46,242,196,.2),0 0 30px rgba(46,242,196,.12)}
+.fstep .n{position:absolute;top:-11px;left:12px;font:700 10px var(--mono);letter-spacing:.12em;color:var(--bg);background:var(--teal);padding:3px 8px;border-radius:6px}
+.fstep.on .n{animation:beat 1.4s ease-in-out infinite}
+.fstep h4{font:700 14px var(--sans);margin-top:4px;display:flex;align-items:center;gap:8px}
+.fstep h4 .em{font-size:20px}
+.fstep p{font:500 12px/1.5 var(--sans);color:var(--muted);margin-top:6px}
+.fstep .live{margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(0,0,0,.25);border:1px dashed rgba(76,201,255,.22);font:500 12px/1.45 var(--mono);min-height:40px}
+.fstep .live small{display:block;font:600 9px var(--mono);letter-spacing:.16em;color:var(--dim);margin-bottom:2px}
+.fstep:not(:last-child):after{content:"";position:absolute;top:50%;right:-22px;width:18px;height:2px;
+  background:repeating-linear-gradient(90deg,var(--teal) 0 4px,transparent 4px 8px);background-size:16px 2px;animation:flowx .8s linear infinite}
+.fstep:not(:last-child):before{content:"";position:absolute;top:calc(50% - 4px);right:-24px;border:5px solid transparent;border-left-color:var(--teal)}
+@keyframes flowx{to{background-position:16px 0}}
+.calc{display:grid;grid-template-columns:minmax(260px,1fr) 1.3fr;gap:18px;margin-top:16px;padding:14px;border-radius:14px;border:1px solid rgba(255,195,90,.22);background:rgba(255,195,90,.035)}
+.calc h4{font:700 13px var(--sans);color:var(--gold)}
+.calc .ctl{margin-top:10px;font:500 12px var(--sans);color:var(--muted)}
+.calc .ctl b{color:var(--text);font:700 13px var(--mono)}
+.calc input[type=range]{width:100%;margin-top:6px;accent-color:var(--gold)}
+.calc .out{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;align-content:start}
+.calc .cbox{border-radius:12px;padding:10px;background:rgba(0,0,0,.25);border:1px solid var(--line)}
+.calc .cbox small{display:block;font:600 9.5px var(--mono);letter-spacing:.12em;color:var(--dim)}
+.calc .cbox b{display:block;font:700 19px var(--mono);margin-top:4px}
+.calc .cbox span{display:block;font:500 11px/1.4 var(--sans);color:var(--muted);margin-top:3px}
+.calc .note{grid-column:1/-1;font:500 12.5px/1.5 var(--sans);color:var(--muted)}
+.calc .note b{color:var(--text)}
+.howtog{background:none;border:0;color:var(--cyan);font:600 11px var(--mono);letter-spacing:.08em;cursor:pointer}
+.how.min .hbody{display:none}
+#gloss{position:fixed;top:0;right:0;bottom:0;width:min(420px,100vw);z-index:75;background:rgba(6,14,26,.94);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border-left:1px solid rgba(76,201,255,.25);transform:translateX(105%);transition:transform .35s cubic-bezier(.2,.8,.2,1);overflow:auto;padding:18px 18px 90px}
+#gloss.on{transform:none}
+#gloss h3{font:700 16px var(--sans);display:flex;justify-content:space-between;align-items:center}
+#gloss h3 button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:8px;padding:4px 9px;cursor:pointer;font:600 12px var(--sans)}
+#gloss .gi{margin-top:12px;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(10,22,40,.6)}
+#gloss .gi b{display:block;font:700 13px var(--sans);color:var(--teal)}
+#gloss .gi p{font:500 12.5px/1.5 var(--sans);color:var(--muted);margin-top:4px}
+#gloss .gi.hl{border-color:rgba(46,242,196,.6);box-shadow:0 0 24px rgba(46,242,196,.15)}
+#tour{position:fixed;inset:0;z-index:70;display:none}
+#tour.on{display:block}
+#tour .hole{position:absolute;border-radius:16px;box-shadow:0 0 0 9999px rgba(2,6,14,.78),0 0 0 2px var(--teal),0 0 40px rgba(46,242,196,.5);
+  transition:all .45s cubic-bezier(.2,.8,.2,1);pointer-events:none}
+#tour .tcard{position:absolute;width:min(380px,calc(100vw - 32px));padding:16px;border-radius:16px;background:rgba(8,20,36,.97);border:1px solid rgba(46,242,196,.45);
+  box-shadow:0 20px 60px rgba(0,0,0,.6);transition:top .45s cubic-bezier(.2,.8,.2,1),left .45s cubic-bezier(.2,.8,.2,1)}
+#tour .tcard .tn{font:700 10px var(--mono);letter-spacing:.16em;color:var(--teal)}
+#tour .tcard h4{font:700 16px var(--sans);margin-top:6px}
+#tour .tcard p{font:500 13px/1.55 var(--sans);color:var(--muted);margin-top:6px}
+#tour .tcard p b{color:var(--text)}
+#tour .tbtns{display:flex;gap:8px;margin-top:14px;justify-content:flex-end}
+#tour .tbtns button{font:600 12px var(--sans);padding:7px 12px;border-radius:9px;cursor:pointer;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted)}
+#tour .tbtns button.go{background:var(--teal);border-color:var(--teal);color:#04121a}
+#tour .tdots{display:flex;gap:5px;margin-right:auto;align-items:center}
+#tour .tdots i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.15)} #tour .tdots i.on{background:var(--teal)}
+@media (max-width:1100px){.flow{grid-template-columns:1fr 1fr}.fstep:nth-child(2):after,.fstep:nth-child(2):before{display:none}}
+@media (max-width:760px){.flow{grid-template-columns:1fr;gap:22px}
+  .fstep:not(:last-child):after{top:auto;bottom:-20px;right:auto;left:30px;width:2px;height:18px;background:repeating-linear-gradient(180deg,var(--teal) 0 4px,transparent 4px 8px)}
+  .fstep:not(:last-child):before{top:auto;bottom:-24px;right:auto;left:26px;border:5px solid transparent;border-top-color:var(--teal)}
+  .fstep:nth-child(2):after,.fstep:nth-child(2):before{display:block}
+  .calc{grid-template-columns:1fr}.calc .out{grid-template-columns:1fr 1fr 1fr}.calc .cbox b{font-size:15px}
+  header .hbtn.sm{display:none}}
 .tg .navlink{display:none}
 .tg .wrap{padding-top:8px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -299,6 +388,8 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
 <canvas id="bg"></canvas>
 <div id="toasts"></div>
 <div class="tip" id="tip"></div>
+<aside id="gloss" aria-label="Словарь"><h3>📖 Словарь <button id="glossX">закрыть ✕</button></h3><div id="glossList"></div></aside>
+<div id="tour"><div class="hole" id="tHole"></div><div class="tcard" id="tCard"></div></div>
 <div id="fxWrap"><canvas id="fxGL"></canvas><canvas id="fx2"></canvas><div class="fxcard" id="fxCard"></div></div>
 <nav id="nav">
   <button data-to="hero" class="on"><span>◉</span>Обзор</button>
@@ -337,6 +428,8 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
     <span class="audit" id="auditTag" hidden title="Независимый пересчёт денег по всем сделкам в базе">учёт …</span>
     <div class="pill" id="statusPill"><span class="dot"></span><span id="statusText">подключение…</span></div>
     <span class="clock" id="clock">--:--:-- UTC</span>
+    <button class="hbtn" id="tourBtn" title="Пошаговая экскурсия по экрану">▶ Тур</button>
+    <button class="hbtn sm" id="glossBtn" title="Что значат слова на экране">📖 Словарь</button>
     <a class="navlink" href="/classic">Управление</a>
   </header>
 
@@ -345,7 +438,7 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
     <canvas id="streams"></canvas>
     <div class="panel feeds">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Потоки данных</span><span class="muted" id="feedSrc">—</span></div>
+      <div class="ptitle"><span>Потоки данных<i class="gq" data-g="book">?</i></span><span class="muted" id="feedSrc">—</span></div>
       <div class="psub">что бот видит каждую секунду: цена BTC, шанс по модели и цены в стаканах</div>
       <div class="feed" data-c="255,195,90"><div class="fh"><span style="color:var(--gold)">BTC · цена</span><b id="fBtc">—</b></div><canvas id="feedBtc"></canvas></div>
       <div class="feed" data-c="76,201,255"><div class="fh"><span style="color:var(--cyan)">Модель · «Вверх»</span><b id="fModel">—</b></div><canvas id="feedModel"></canvas></div>
@@ -354,14 +447,15 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
     </div>
 
     <div class="stage core panel" id="coreBox"><i class="halo"></i>
-      <div class="ptitle"><span>Ядро бота</span><b id="coreMarket">—</b></div>
-      <div class="psub">цвет шара — чей шанс выше: бирюза «Вверх», розовый «Вниз» · жёлтые метки — порог фаворита 65%</div>
+      <div class="ptitle"><span>Ядро бота<i class="gq" data-g="core">?</i></span><b id="coreMarket">—</b></div>
+      <div class="psub">шар — «мозг» бота: бирюзовый, если модель верит во «Вверх», розовый — во «Вниз». Шкала под ним показывает, купит бот или будет ждать</div>
       <div class="core-stage">
         <canvas id="coreGL"></canvas>
         <canvas id="coreCanvas"></canvas>
         <div class="core-over">
           <div class="core-time" id="coreTime">—:—</div>
           <div class="core-lbl">ДО КОНЦА РЫНКА</div>
+          <div class="core-verdict" id="coreVerdict"></div>
         </div>
       </div>
       <div class="core-probs">
@@ -369,12 +463,17 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
         <span class="core-status" id="coreStatus">—</span>
         <span class="down" style="text-align:right"><small>МОДЕЛЬ «ВНИЗ»</small><b id="pDown">—</b></span>
       </div>
+      <div class="gauge" id="gauge">
+        <div class="gwrap"><div class="gbar"><i class="gz1" id="gz1" style="width:35%"></i><i class="gz2" id="gz2" style="width:30%"></i><i class="gz3" id="gz3" style="width:35%"></i></div><i class="gmark off" id="gMark"></i></div>
+        <div class="glab"><span class="down" id="gL">◀ берёт «Вниз»</span><span id="gM">ждёт</span><span class="up" id="gR">берёт «Вверх» ▶</span></div>
+        <div class="gnow" id="gNow">—</div>
+      </div>
     </div>
 
     <div class="rightcol">
       <div class="panel">
         <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-        <div class="ptitle"><span>Итоги рынков</span><span class="muted" id="radN">—</span></div>
+        <div class="ptitle"><span>Итоги рынков<i class="gq" data-g="win">?</i></span><span class="muted" id="radN">—</span></div>
       <div class="psub">каждый лепесток — закрытый рынок: зелёный в плюс, красный в минус, длина — сумма</div>
         <div class="radial-wrap"><canvas id="radial"></canvas>
           <div class="radial-center"><b id="radWR">—</b><span>В ПЛЮС</span></div></div>
@@ -388,8 +487,44 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
     </div>
   </section>
 
+  <section class="panel how" id="secHow"><i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
+    <div class="ptitle"><span>Как это работает · за 30 секунд</span><button class="howtog" id="howTog">свернуть ▲</button></div>
+    <div class="hbody">
+      <div class="lead">Каждые <b>5 минут</b> Polymarket открывает новый рынок с одним вопросом: <b>«Цена биткоина в конце будет выше, чем в начале?»</b>
+        Можно купить долю «Вверх» или «Вниз». Через 5 минут правильная сторона платит <span class="pay w">$1 за долю</span>, неправильная — <span class="pay l">$0</span>.
+        Цена доли — это то, во сколько рынок оценивает шанс: доля за 70¢ значит «рынок думает, что шанс около 70%». Бот делает это сам, по четырём шагам:</div>
+      <div class="flow" id="flow">
+        <div class="fstep" id="fs0"><span class="n">ШАГ 1</span><h4><span class="em">📈</span>Следит за ценой</h4>
+          <p>Каждую секунду получает цену BTC с биржи и сравнивает её с ценой на старте рынка.</p>
+          <div class="live" id="fl0"><small>СЕЙЧАС</small>—</div></div>
+        <div class="fstep" id="fs1"><span class="n">ШАГ 2</span><h4><span class="em">🧠</span>Считает шанс</h4>
+          <p>Модель оценивает шанс каждой стороны: насколько цена ушла от старта и сколько времени осталось.</p>
+          <div class="live" id="fl1"><small>СЕЙЧАС</small>—</div></div>
+        <div class="fstep" id="fs2"><span class="n">ШАГ 3</span><h4><span class="em">🎯</span>Покупает фаворита</h4>
+          <p id="ruleTxt">Только сторону с шансом от 65% и только не дороже, чем этот шанс + 3¢. Дешёвую сторону не берёт.</p>
+          <div class="live" id="fl2"><small>СЕЙЧАС</small>—</div></div>
+        <div class="fstep" id="fs3"><span class="n">ШАГ 4</span><h4><span class="em">🏁</span>Получает итог</h4>
+          <p>Рынок закрывается, Polymarket объявляет победителя. Каждая доля победившей стороны превращается в $1.</p>
+          <div class="live" id="fl3"><small>ПОСЛЕДНИЙ ИТОГ</small>—</div></div>
+      </div>
+      <div class="calc" id="calc">
+        <div>
+          <h4>🧮 Посчитайте сами</h4>
+          <div class="ctl">Цена одной доли: <b id="cPv">70¢</b><input type="range" id="cP" min="50" max="95" value="70"></div>
+          <div class="ctl">Сколько долей купить: <b id="cNv">10</b><input type="range" id="cN" min="1" max="30" value="10"></div>
+        </div>
+        <div class="out">
+          <div class="cbox"><small>ПОТРАТИТЕ</small><b id="cCost">—</b><span>заплатите сразу</span></div>
+          <div class="cbox"><small>ЕСЛИ УГАДАЛИ</small><b class="pos" id="cWin">—</b><span id="cWinH">—</span></div>
+          <div class="cbox"><small>ЕСЛИ НЕТ</small><b class="neg" id="cLoss">—</b><span>доли сгорают</span></div>
+          <div class="note" id="cNote">—</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="panel life" id="secLife"><i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-    <div class="ptitle"><span>Что делает бот сейчас</span><b id="lifeMk" class="mono">—</b></div>
+    <div class="ptitle"><span>Что делает бот сейчас<i class="gq" data-g="order">?</i></span><b id="lifeMk" class="mono">—</b></div>
     <div class="steps" id="steps"></div>
     <div class="say" id="say"><span class="ico">🛰</span><span>подключение…</span></div>
   </section>
@@ -410,7 +545,7 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
     </div>
     <div class="panel">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Текущий рынок</span><b id="mkName" class="mono">—</b></div>
+      <div class="ptitle"><span>Текущий рынок<i class="gq" data-g="market">?</i></span><b id="mkName" class="mono">—</b></div>
       <div class="psub">цены в стакане, наши заявки и сколько даст каждый исход</div>
       <div class="sides">
         <div class="side u">
@@ -426,7 +561,7 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
           <div class="ladder" id="dLadder"></div>
         </div>
       </div>
-      <div class="pair" id="pairBox"><span class="muted">пара «Вверх+Вниз»</span><b id="pairVal">—</b></div>
+      <div class="pair" id="pairBox"><span class="muted">пара «Вверх+Вниз»<i class="gq" data-g="pair">?</i></span><b id="pairVal">—</b></div>
       <div class="fc"><div>если победит «Вверх»<b id="fcUp">—</b></div><div>если победит «Вниз»<b id="fcDown">—</b></div></div>
       <div class="why" id="mkWhy"></div>
       <div class="tbar"><i id="mkBar" style="width:0%"></i></div>
@@ -436,12 +571,12 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
   <section class="grid candles" id="candles"></section>
 
   <section class="grid kpis" id="secResults">
-    <div class="panel kpi"><i class="halo"></i><div class="lbl">Баланс</div><div class="val" id="kEq">—</div><div class="hint" id="kEqH">—</div><canvas id="spEq"></canvas></div>
+    <div class="panel kpi"><i class="halo"></i><div class="lbl">Баланс<i class="gq" data-g="balance">?</i></div><div class="val" id="kEq">—</div><div class="hint" id="kEqH">—</div><canvas id="spEq"></canvas></div>
     <div class="panel kpi"><div class="lbl">Сегодня</div><div class="val" id="kDay">—</div><div class="hint" id="kDayH">с 00:00 UTC</div></div>
     <div class="panel kpi"><div class="lbl">Всего</div><div class="val" id="kAll">—</div><div class="hint" id="kAllH">—</div></div>
-    <div class="panel kpi"><div class="lbl">Рынки в плюс</div><div class="val" id="kWin">—</div><div class="hint" id="kWinH">—</div></div>
-    <div class="panel kpi"><div class="lbl">Покупок</div><div class="val" id="kFills">—</div><div class="hint" id="kFillsH">—</div></div>
-    <div class="panel kpi"><div class="lbl">Пары → $1</div><div class="val" id="kMerge">—</div><div class="hint" id="kMergeH">—</div></div>
+    <div class="panel kpi"><div class="lbl">Рынки в плюс<i class="gq" data-g="win">?</i></div><div class="val" id="kWin">—</div><div class="hint" id="kWinH">—</div></div>
+    <div class="panel kpi"><div class="lbl">Покупок<i class="gq" data-g="fill">?</i></div><div class="val" id="kFills">—</div><div class="hint" id="kFillsH">—</div></div>
+    <div class="panel kpi"><div class="lbl">Пары → $1<i class="gq" data-g="pair">?</i></div><div class="val" id="kMerge">—</div><div class="hint" id="kMergeH">—</div></div>
   </section>
 
   <section class="grid" style="margin-top:14px">
@@ -471,7 +606,7 @@ body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opac
     </div>
     <div class="panel">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Счета</span><span class="muted">бумажные</span></div>
+      <div class="ptitle"><span>Счета<i class="gq" data-g="paper">?</i></span><span class="muted">бумажные</span></div>
       <div class="acc" id="acc"></div>
     </div>
   </section>
@@ -627,6 +762,7 @@ function boot() {
   pollPulse(); pollState(); pollApp(); pollCmp(); pollAudit();
   timers.push(setInterval(pollPulse, 1000), setInterval(pollState, 2000), setInterval(pollApp, 5000),
               setInterval(pollCmp, 10000), setInterval(pollAudit, 60000));
+  if (window.tourAuto) window.tourAuto();
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !D.needPin) { pollPulse(); pollState(); pollApp(); } });
 
@@ -1325,6 +1461,7 @@ function renderLife() {
   else if (pending) { k = 4; ico = "⌛"; txt = `Рынок ${winLabel(pending.slug)} закончился, ждём официальный итог. По текущему пока заявок нет${pl.why ? ": " + esc(pl.why) : ""}.`; }
   else { k = 1; ico = "🔭"; txt = fp == null ? "Модель считает шансы…" :
     fp * 100 < minF ? `Модель даёт ${side(fav)} ${(fp * 100).toFixed(0)}% — меньше ${minF.toFixed(0)}%, явного фаворита нет. Бот ждёт.` : `Фаворит ${side(fav)} ${(fp * 100).toFixed(0)}%${pl.why ? ", но " + esc(pl.why) : ""}.`; }
+  D.lifeK = k;
   const st = $("steps"), sig = k + "|" + STEPS.length;
   if (st._k !== sig) { st._k = sig; st.innerHTML = STEPS.map((n, i) => `<div class="step ${i < k ? "done" : i === k ? "on" : ""}"><i></i>${n}</div>`).join(""); }
   const html = `<span class="ico">${ico}</span><span>${txt}</span>`; if ($("say")._h !== html) { $("say").innerHTML = html; $("say")._h = html; }
@@ -1408,6 +1545,147 @@ document.addEventListener("pointermove", e => { const p = e.target.closest && e.
   p.style.setProperty("--mx", (e.clientX - r.left) + "px"); p.style.setProperty("--my", (e.clientY - r.top) + "px"); }, {passive: true});
 document.querySelectorAll(".wrap > header, .wrap > section").forEach((el, i) => { el.classList.add("rise"); el.style.setProperty("--d", (i * .07) + "s"); });
 
+/* ---------- beginner layer: decision gauge, live guide, calculator, glossary, tour ---------- */
+const rule = () => { const p = D.pulse || {}; return {min: p.fav_min || .65, over: p.fav_over == null ? .03 : p.fav_over}; };
+function decision() {
+  const w = curWindow(), now = Date.now() / 1000; if (!w) return null;
+  const started = now >= w.start_ts, f = started ? w.fair_up : null, R = rule();
+  if (f == null) return {w, started, f: null, fav: null, fp: null, buy: false, R};
+  const fav = f >= .5 ? "Up" : "Down", fp = Math.max(f, 1 - f);
+  return {w, started, f, fav, fp, buy: fp >= R.min, cap: Math.min(.99, fp + R.over), R};
+}
+function renderGauge() {
+  const d = decision(); if (!d) return; const R = d.R, lo = (1 - R.min) * 100, hi = R.min * 100;
+  $("gz1").style.width = lo + "%"; $("gz2").style.width = (hi - lo) + "%"; $("gz3").style.width = (100 - hi) + "%";
+  const mk = $("gMark"), v = $("coreVerdict"), now = $("gNow"); let html;
+  if (d.f == null) { mk.classList.add("off"); mk.style.left = "50%"; v.textContent = d.started ? "СЧИТАЕТ" : "ЖДЁТ СТАРТА"; v.className = "core-verdict";
+    html = d.started ? "Модель считает шансы…" : "Рынок ещё не начался — бот ждёт старта"; }
+  else {
+    mk.classList.remove("off"); mk.style.left = (d.f * 100) + "%";
+    const sd = d.fav === "Up" ? "up" : "down", pc = (d.fp * 100).toFixed(0);
+    if (d.buy) { const why = (d.w.plan || {}).why, nm = d.fav === "Up" ? "«ВВЕРХ»" : "«ВНИЗ»";
+      v.textContent = (why ? "ФАВОРИТ " : "ПОКУПАЕТ ") + nm; v.className = "core-verdict " + (d.fav === "Up" ? "u" : "d");
+      html = `Шанс <b class="${sd}">${side(d.fav)} ${pc}%</b> — это фаворит, бот покупает только его` +
+        (why ? `<small>сейчас не докупает: ${esc(why)}</small>` : `<small>платит не больше ${cents(d.cap)} за долю (шанс + ${Math.round(R.over * 100)}¢)</small>`); }
+    else { v.textContent = "ЖДЁТ"; v.className = "core-verdict";
+      html = `Шанс ${side(d.fav)} всего <b>${pc}%</b> — меньше ${Math.round(R.min * 100)}%, явного фаворита нет<small>бот ничего не покупает, пока белая метка не уйдёт в цветную зону</small>`; }
+  }
+  if (now._h !== html) { now.innerHTML = html; now._h = html; }
+}
+// share-level edge over closed markets: every share bought either became $1 (won, or merged as half of a $1 pair) or $0
+function edgeStats() { let c = 0, n = 0, back = 0, k = 0;
+  for (const m of (D.app && D.app.markets || [])) { if (m.pnl == null) continue; k++;
+    for (const x of Object.values(m.sides || {})) { c += Number(x.cost) || 0; n += Number(x.shares) || 0; }
+    back += (Number(m.payout) || 0) + (Number(m.merged) || 0); }
+  return n ? {avg: c / n, hit: back / n, k} : null; }
+function renderHow() {
+  if ($("secHow").classList.contains("min")) return;
+  const d = decision(), R = rule();
+  const rt = `Только сторону, у которой шанс <b>от ${Math.round(R.min * 100)}%</b>, и не дороже этого шанса + ${Math.round(R.over * 100)}¢. Дешёвую сторону-«аутсайдера» не берёт.`;
+  if ($("ruleTxt")._h !== rt) { $("ruleTxt").innerHTML = rt; $("ruleTxt")._h = rt; }
+  const set = (i, lbl, html) => { const el = $("fl" + i), h = `<small>${lbl}</small>${html}`; if (el._h !== h) { el.innerHTML = h; el._h = h; } };
+  const w = d && d.w, px = D.live;
+  if (w && px && w.start_price && d.started) { const df = px - w.start_price;
+    set(0, "СЕЙЧАС", `BTC <b>${usd0(px)}</b>, на старте было ${usd0(w.start_price)}<br><span class="${df >= 0 ? "pos" : "neg"}">${df >= 0 ? "▲ выше" : "▼ ниже"} на ${usd0(Math.abs(df))}</span> → пока выигрывает ${side(df >= 0 ? "Up" : "Down")}`); }
+  else set(0, "СЕЙЧАС", px ? `BTC <b>${usd0(px)}</b> · рынок ещё не начался` : "жду цену…");
+  if (d && d.f != null) set(1, "СЕЙЧАС", `«Вверх» <b class="up">${(d.f * 100).toFixed(0)}%</b> · «Вниз» <b class="down">${((1 - d.f) * 100).toFixed(0)}%</b><br>${d.buy ? `фаворит — <b class="${d.fav === "Up" ? "up" : "down"}">${side(d.fav)}</b>` : "явного фаворита нет"}`);
+  else set(1, "СЕЙЧАС", "модель ждёт старта рынка");
+  if (d && w) { const h = heldFor(w.slug), orders = w.orders || [], pl = w.plan || {}; let t;
+    if (h.Up || h.Down) t = "уже куплено: " + [h.Up ? `${shs(h.Up.sh)} «Вверх» по ${cents(h.Up.avg)}` : "", h.Down ? `${shs(h.Down.sh)} «Вниз» по ${cents(h.Down.avg)}` : ""].filter(Boolean).join(", ");
+    else if (orders.length) t = `стоит заявок: <b>${orders.length}</b> на ${side(orders[0].outcome)} — ждёт, когда кто-то продаст по этой цене`;
+    else if (d.f == null) t = "ждёт начала рынка";
+    else if (!d.buy) t = `не покупает: у ${side(d.fav)} только ${(d.fp * 100).toFixed(0)}% (нужно ${Math.round(R.min * 100)}%)`;
+    else t = `готов купить ${side(d.fav)} до <b>${cents(d.cap)}</b>${pl.why ? "<br>" + esc(pl.why) : ""}`;
+    set(2, "СЕЙЧАС", t); }
+  const last = (D.app && D.app.markets || []).find(m => m.pnl != null);
+  if (last) { const v = Number(last.pnl); set(3, "ПОСЛЕДНИЙ ИТОГ", `${winLabel(last.slug)}: победил <b class="${last.winner === "Up" ? "up" : "down"}">${side(last.winner)}</b><br>выплата ${money(last.payout)} → итог <b class="${cls(v)}">${money(v, true)}</b>`); }
+  const act = {0: 0, 1: 1, 2: 2, 3: 2, 4: 3, 5: 3}[D.lifeK];
+  for (let i = 0; i < 4; i++) $("fs" + i).classList.toggle("on", i === act);
+  calc();
+}
+function calc() {
+  const p = Number($("cP").value) / 100, n = Number($("cN").value), cost = p * n, win = n - cost;
+  $("cPv").textContent = Math.round(p * 100) + "¢"; $("cNv").textContent = n;
+  $("cCost").textContent = money(cost); $("cWin").textContent = money(win, true); $("cLoss").textContent = money(-cost, true);
+  $("cWinH").textContent = `вернётся ${money(n)}, по ${Math.round((1 - p) * 100)}¢ с доли`;
+  const E = edgeStats();
+  let note = `Чтобы не уйти в минус на длинной дистанции, при цене ${Math.round(p * 100)}¢ нужно угадывать <b>чаще, чем в ${Math.round(p * 100)}% рынков</b>. Чем дороже доля, тем меньше прибыль за угаданный рынок и тем больнее промах.`;
+  if (E) { const ok = E.hit > E.avg; note += ` <br>Как у бота (последние ${E.k} закрытых рынков): средняя цена доли <b>${cents(E.avg)}</b>, а превратились в $1 <b class="${ok ? "pos" : "neg"}">${Math.round(E.hit * 100)}%</b> купленных долей — ${ok ? `это на ${((E.hit - E.avg) * 100).toFixed(1)}¢ на долю больше цены, поэтому бот в плюсе` : `это на ${((E.avg - E.hit) * 100).toFixed(1)}¢ на долю меньше цены, поэтому бот в минусе`}.`; }
+  if ($("cNote")._h !== note) { $("cNote").innerHTML = note; $("cNote")._h = note; }
+}
+["cP", "cN"].forEach(id => $(id).addEventListener("input", calc));
+(() => { const box = $("secHow"), b = $("howTog"); const apply = m => { box.classList.toggle("min", m); b.textContent = m ? "развернуть ▼" : "свернуть ▲"; };
+  try { apply(localStorage.getItem("polybot-how-min") === "1"); } catch (e) {}
+  b.onclick = () => { const m = !box.classList.contains("min"); apply(m); try { localStorage.setItem("polybot-how-min", m ? "1" : "0"); } catch (e) {} if (!m) renderHow(); }; })();
+
+const GLOSS = {
+  market: ["Рынок (5 минут)", "Вопрос «будет ли BTC в конце выше, чем в начале?». Длится ровно 5 минут, потом сразу открывается следующий. Время рынков на экране — по UTC."],
+  share: ["Доля и её цена", "Доля «Вверх» или «Вниз» стоит от 1¢ до 99¢. Если сторона победила — доля превращается в $1, если нет — в $0. Цена доли ≈ шанс, который видит рынок."],
+  model: ["Модель", "Формула бота: по цене BTC, цене на старте и оставшемуся времени считает шанс каждой стороны. Пример: BTC на $40 ниже старта и осталась минута — шанс «Вниз» высокий."],
+  fav: ["Фаворит", "Сторона, у которой по модели шанс не ниже порога (обычно 65%). Бот покупает только фаворита и не дороже шанса + 3¢."],
+  order: ["Заявка", "Предложение купить по своей цене. Бот не покупает «по рынку»: он выставляет заявки и ждёт, пока кто-то продаст по этой цене. Поэтому иногда покупка не случается."],
+  book: ["Стакан", "Список заявок на покупку и продажу. «Стакан «Вверх»» — лучшие цены, по которым сейчас покупают и продают долю «Вверх»."],
+  fill: ["Покупка (исполнение)", "Момент, когда заявку бота кто-то исполнил и бот реально получил доли. Одна заявка может исполниться частями."],
+  pair: ["Пара → $1", "Если у бота есть и «Вверх», и «Вниз», одна пара всегда стоит ровно $1: одна из сторон точно победит. Пару можно сразу обменять на $1 — это фиксирует результат."],
+  payout: ["Выплата", "Сколько денег вернул рынок после итога: число долей победившей стороны × $1."],
+  balance: ["Баланс", "Свободные деньги + деньги в заявках + стоимость купленных долей. Значок «≈» значит, что доли оценены по последней известной цене, пока биржа не дала свежую."],
+  win: ["Рынки в плюс", "Доля закрытых рынков, где итог бота больше нуля. Сравнивайте с ценой покупки: при покупке по 70¢ нужно быть в плюсе чаще, чем в 70% рынков."],
+  paper: ["Бумажный счёт", "Учебный счёт: реальные рынки и цены, но деньги не настоящие. «Осторожный» — второй такой счёт с более строгими правилами, для сравнения."],
+  core: ["Ядро", "Шар показывает «мнение» модели: цвет — какая сторона сильнее, кольцо — шанс, белая точка — сколько прошло времени рынка, огоньки на орбите — заявки бота. Надпись под таймером — решение бота."],
+};
+$("glossList").innerHTML = Object.entries(GLOSS).map(([k, [t, x]]) => `<div class="gi" id="g_${k}"><b>${t}</b><p>${x}</p></div>`).join("");
+function openGloss(k) { $("gloss").classList.add("on"); document.querySelectorAll("#gloss .gi").forEach(e => e.classList.toggle("hl", e.id === "g_" + k));
+  const el = k && $("g_" + k); if (el) el.scrollIntoView({block: "center", behavior: reduce ? "auto" : "smooth"}); }
+$("glossBtn").onclick = () => openGloss(); $("glossX").onclick = () => $("gloss").classList.remove("on");
+document.querySelectorAll(".gq").forEach(q => { const g = GLOSS[q.dataset.g]; if (!g) return;
+  q.addEventListener("mouseenter", e => showTip(e.clientX, e.clientY, `<b>${g[0]}</b><br>${g[1]}`)); q.addEventListener("mouseleave", hideTip);
+  q.addEventListener("click", e => { e.stopPropagation(); hideTip(); openGloss(q.dataset.g); }); });
+
+const tour = (() => {
+  const S = [
+    ["coreBox", "Ядро бота", "Это «мозг» бота. <b>Цвет шара</b> — во что верит модель: бирюзовый «Вверх», розовый «Вниз». В центре — сколько осталось до конца рынка, под таймером — решение: <b>покупает</b> или <b>ждёт</b>."],
+    ["gauge", "Шкала решения", "Белая метка — шанс по модели. Пока она в <b>серой середине</b>, явного фаворита нет и бот ничего не покупает. Ушла в <b>цветную зону</b> — бот покупает эту сторону."],
+    ["secHow", "Как это работает", "Четыре шага бота с живыми цифрами, а ниже — <b>калькулятор</b>: подвигайте ползунки и посмотрите, сколько можно выиграть или потерять."],
+    ["secLife", "Что делает бот сейчас", "На каком этапе текущего рынка бот и <b>одно простое предложение</b> о том, что происходит."],
+    ["secMarket", "Текущий рынок", "Слева — цена BTC: выше <b>жёлтой линии</b> старта побеждает «Вверх», ниже — «Вниз». Справа — заявки бота и <b>сколько он получит при каждом исходе</b>."],
+    ["secResults", "Итоги", "Баланс, прибыль за сегодня и за всё время, процент рынков в плюс. Значок <b>«?»</b> у названия объясняет термин, а <b>📖 Словарь</b> в шапке — все сразу."],
+    ["secMarkets", "Все рынки", "Каждая строка — один 5-минутный рынок: что куплено, кто победил и итог. Когда рынок закрывается, результат <b>показывается на весь экран</b>."],
+  ];
+  let i = 0, on = false; const box = $("tour"), hole = $("tHole"), card = $("tCard");
+  function place() {
+    if (!on) return; const el = $(S[i][0]); if (!el) return;
+    const r = el.getBoundingClientRect(), vh = innerHeight, vw = innerWidth, pad = 8;
+    const top = Math.max(6, r.top - pad), bot = Math.min(vh - 6, r.bottom + pad);
+    Object.assign(hole.style, {left: (r.left - pad) + "px", top: top + "px", width: (r.width + pad * 2) + "px", height: Math.max(40, bot - top) + "px"});
+    const ch = card.offsetHeight || 200, cw = card.offsetWidth || 360;
+    let y = bot + 12, x = r.left + r.width / 2 - cw / 2;
+    if (y + ch > vh - 10) { y = top - ch - 12;
+      if (y < 10) { // no room above or below: beside the element if it fits, else pinned to the bottom
+        y = Math.max(10, Math.min(vh - ch - 10, r.top + 20));
+        if (r.right + cw + 28 < vw) x = r.right + 20; else if (r.left - cw - 28 > 0) x = r.left - cw - 20; else y = Math.max(10, vh - ch - 90); } }
+    card.style.top = y + "px"; card.style.left = Math.max(16, Math.min(vw - cw - 16, x)) + "px";
+  }
+  function show(k) {
+    i = Math.max(0, Math.min(S.length - 1, k)); const [id, t, x] = S[i], el = $(id);
+    card.innerHTML = `<div class="tn">ЭКСКУРСИЯ · ${i + 1} ИЗ ${S.length}</div><h4>${t}</h4><p>${x}</p>
+      <div class="tbtns"><span class="tdots">${S.map((_, j) => `<i class="${j === i ? "on" : ""}"></i>`).join("")}</span>
+      <button data-a="end">Пропустить</button>${i ? '<button data-a="prev">Назад</button>' : ""}<button class="go" data-a="next">${i === S.length - 1 ? "Готово ✓" : "Дальше →"}</button></div>`;
+    card.querySelectorAll("button").forEach(b => b.onclick = () => b.dataset.a === "end" ? end() : b.dataset.a === "prev" ? show(i - 1) : (i === S.length - 1 ? end() : show(i + 1)));
+    place();
+    if (el) { const r = el.getBoundingClientRect(), ch = card.offsetHeight || 220;
+      // leave room for the card under the element when both fit on screen
+      const off = r.height + ch + 40 < innerHeight ? 14 : r.height > innerHeight * .6 ? 70 : (innerHeight - r.height) / 3;
+      window.scrollTo({top: Math.max(0, r.top + scrollY - off), behavior: "auto"}); }
+    place(); setTimeout(place, 60);
+  }
+  function start() { if ($("secHow").classList.contains("min")) $("howTog").click(); on = true; box.classList.add("on"); show(0); }
+  function end() { if (!on) return; on = false; box.classList.remove("on"); try { localStorage.setItem("polybot-tour-v1", "1"); } catch (e) {} }
+  addEventListener("resize", place); addEventListener("scroll", place, {passive: true});
+  return {start, end, auto() { let seen = "1"; try { seen = localStorage.getItem("polybot-tour-v1"); } catch (e) {} if (!seen) setTimeout(() => { if (D.pulse && !$("fxWrap").classList.contains("on")) start(); }, 2500); }};
+})();
+$("tourBtn").onclick = () => tour.start(); window.tourAuto = () => tour.auto();
+document.addEventListener("keydown", e => { if (e.key === "Escape") { $("gloss").classList.remove("on"); tour.end(); } });
+
 /* ---------- main loop ---------- */
 let lastT = performance.now(), eqAt = 0;
 function frame(now) {
@@ -1415,7 +1693,7 @@ function frame(now) {
   if (!document.hidden) {
     try { drawBg(t); core.draw(t, dt); streams.draw(t, dt); drawPrice(); drawRadial(t, dt);
       if (!frame.k || now - frame.k > 250) { frame.k = now; drawFeeds(); }
-      if (!frame.c || now - frame.c > 1000) { frame.c = now; renderCandleCards(); renderNear(); renderLife(); }
+      if (!frame.c || now - frame.c > 1000) { frame.c = now; renderCandleCards(); renderNear(); renderLife(); renderHow(); }
       fx.draw();
       if (equity.dirty || eqHover.on || now - eqAt > 1000) { drawEquity(); equity.dirty = false; eqAt = now; } } catch (e) { console.error(e); }
   }
@@ -1425,7 +1703,7 @@ window.__polybot = D; window.__polybotFx = core; window.__polybotShow = r => fx.
 openWs();
 fetch("/api/health", {cache: "no-store"}).then(r => r.json()).then(h => { if (h.pin_required && !pin && !TG) showGate(); else boot(); }).catch(() => boot());
 requestAnimationFrame(frame);
-setInterval(() => { if (D.pulse) renderMarket(); }, 250);
+setInterval(() => { if (D.pulse) { renderMarket(); renderGauge(); } }, 250);
 })();
 </script>
 </body>

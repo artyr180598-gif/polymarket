@@ -130,3 +130,18 @@ def test_app_has_result_scene_life_steps_and_nav():
     page = (Path(__file__).parent.parent / "bot" / "static" / "app.html").read_text(encoding="utf-8")
     for needle in ('id="fxWrap"', "function renderLife()", 'id="nav"', 'id="steps"', "ПОБЕДА", "РЫНОК В МИНУС"):
         assert needle in page
+
+
+def test_app_explains_itself_to_a_beginner():
+    """Guide with live steps, decision gauge, calculator, glossary and tour are on the page."""
+    from pathlib import Path
+    page = (Path(__file__).parent.parent / "bot" / "static" / "app.html").read_text(encoding="utf-8")
+    for needle in ('id="secHow"', 'id="gauge"', 'id="coreVerdict"', 'id="calc"', 'id="gloss"', 'id="tour"',
+                   "function renderGauge()", "function renderHow()", "function edgeStats()", "const GLOSS", "polybot-tour-v1"):
+        assert needle in page, needle
+    # every "?" mark points at a glossary entry that exists
+    import re
+    gloss = set(re.findall(r"^\s+(\w+): \[\"", page.split("const GLOSS = {", 1)[1].split("};", 1)[0], re.M))
+    for key in re.findall(r'class="gq" data-g="(\w+)"', page):
+        assert key in gloss, key
+
