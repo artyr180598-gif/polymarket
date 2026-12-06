@@ -6058,6 +6058,7 @@ class TradingEngine:
             "mode": self.mode,
             "style": "momo" if self._momo() else "classic",
             "fav_min": float(self._fav_floor()) if self._momo() else None,
+            "fav_over": float(getattr(self.cfg, "maker_fav_over", 0.03)) if self._momo() else None,
         }
 
     def snapshot(self) -> dict[str, Any]:

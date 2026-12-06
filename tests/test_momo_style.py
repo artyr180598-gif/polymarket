@@ -116,7 +116,7 @@ def test_pulse_and_app_show_the_style(tmp_path):
     engine, _ = _run(tmp_path, p_up=0.72)
     try:
         p = engine.pulse()
-        assert p["style"] == "momo" and p["fav_min"] == 0.65
+        assert p["style"] == "momo" and p["fav_min"] == 0.65 and p["fav_over"] == 0.03
     finally:
         engine.ledger.close()
     from pathlib import Path
