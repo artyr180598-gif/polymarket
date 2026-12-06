@@ -112,3 +112,14 @@ def test_app_never_reads_missing_balance_as_zero():
     page = (Path(__file__).parent.parent / "bot" / "static" / "app.html").read_text(encoding="utf-8")
     assert "function balance(s)" in page and "рынок закрылся, ждём итог" in page
     assert "Number(s.equity)" not in page          # the old code turned null into $0
+
+
+def test_app_page_has_unique_element_ids():
+    """Two elements with one id made the outcome boxes write into a chart."""
+    import re
+    from collections import Counter
+    from pathlib import Path
+    page = (Path(__file__).parent.parent / "bot" / "static" / "app.html").read_text(encoding="utf-8")
+    html = page.split("<script>\n(() => {")[0]
+    dup = [k for k, n in Counter(re.findall(r'\bid="([^"]+)"', html)).items() if n > 1]
+    assert dup == []
