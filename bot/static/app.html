@@ -228,6 +228,68 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
   .hint-hover{display:none}
   .cand .ptitle{font-size:10px;letter-spacing:.06em}
 }
+
+/* ===== next-gen layer ===== */
+@property --a{syntax:"<angle>";initial-value:0deg;inherits:false}
+@keyframes spin{to{--a:360deg}}
+.halo{position:absolute;inset:0;border-radius:14px;padding:1px;pointer-events:none;z-index:1;
+  background:conic-gradient(from var(--a),transparent 0 55%,rgba(46,242,196,.0) 60%,rgba(46,242,196,.95) 76%,rgba(76,201,255,.95) 86%,transparent 100%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;animation:spin 7s linear infinite}
+.panel{--mx:-400px;--my:-400px}
+.panel:after{content:"";position:absolute;inset:0;border-radius:14px;pointer-events:none;background:radial-gradient(280px circle at var(--mx) var(--my),rgba(110,200,255,.11),transparent 60%);opacity:0;transition:opacity .35s}
+.panel:hover:after{opacity:1}
+body:after{content:"";position:fixed;inset:0;pointer-events:none;z-index:40;opacity:.35;
+  background:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 3px)}
+.psub{font:500 11.5px/1.35 var(--sans);color:var(--dim);margin:-6px 0 10px}
+.rise{opacity:0;transform:translateY(16px) scale(.99);animation:rise .8s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:var(--d,0s)}
+@keyframes rise{to{opacity:1;transform:none}}
+/* life of the market */
+.life{margin-top:14px}
+.steps{display:grid;grid-template-columns:repeat(6,1fr);gap:0;position:relative;margin:6px 0 10px}
+.step{position:relative;text-align:center;font:600 10.5px var(--mono);color:var(--dim);letter-spacing:.04em;padding-top:26px}
+.step:before{content:"";position:absolute;top:10px;left:-50%;right:50%;height:2px;background:rgba(255,255,255,.07)}
+.step:first-child:before{display:none}
+.step i{position:absolute;top:3px;left:50%;width:16px;height:16px;margin-left:-8px;border-radius:50%;border:2px solid rgba(255,255,255,.15);background:#071222;z-index:1}
+.step.done{color:var(--muted)} .step.done i{border-color:var(--teal2);background:var(--teal2)} .step.done:before{background:linear-gradient(90deg,var(--teal2),var(--teal2))}
+.step.on{color:var(--text)} .step.on i{border-color:var(--teal);background:#0b2a2a;box-shadow:0 0 0 4px rgba(46,242,196,.15),0 0 18px rgba(46,242,196,.8);animation:beat 1.4s ease-in-out infinite}
+.step.on:before{background:linear-gradient(90deg,var(--teal2),var(--teal))}
+@keyframes beat{50%{box-shadow:0 0 0 8px rgba(46,242,196,.05),0 0 26px rgba(46,242,196,1)}}
+.say{display:flex;gap:12px;align-items:center;font:500 14px/1.45 var(--sans);padding:10px 12px;border-radius:12px;background:linear-gradient(90deg,rgba(46,242,196,.08),rgba(76,201,255,.03));border:1px solid rgba(46,242,196,.18)}
+.say .ico{font-size:22px;flex:none}
+.say b{font-weight:700}
+/* bottom nav (phone / Telegram) */
+#nav{display:none}
+@media (max-width:760px){
+  #nav{display:flex;position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:45;justify-content:space-around;
+    padding:7px 4px;border-radius:18px;background:rgba(8,18,34,.78);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);border:1px solid rgba(76,201,255,.22);box-shadow:0 10px 40px rgba(0,0,0,.55)}
+  #nav button{flex:1;background:none;border:0;color:var(--muted);font:600 10px var(--sans);display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0;border-radius:12px}
+  #nav button span{font-size:17px;line-height:1}
+  #nav button.on{color:var(--teal);background:rgba(46,242,196,.08)}
+  .wrap{padding-bottom:96px}
+  .steps{grid-template-columns:repeat(6,1fr)} .step{font-size:8.5px;letter-spacing:0}
+  .say{font-size:13px}
+}
+/* cinematic result */
+#fxWrap{position:fixed;inset:0;z-index:80;display:none;align-items:center;justify-content:center;cursor:pointer}
+#fxWrap.on{display:flex}
+#fxGL,#fx2{position:absolute;inset:0;width:100%;height:100%}
+.fxcard{position:relative;text-align:center;padding:26px 30px;min-width:min(420px,88vw);border-radius:22px;background:rgba(5,14,26,.55);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border:1px solid rgba(255,255,255,.12);animation:pop .7s cubic-bezier(.2,1.5,.35,1) both}
+.fxcard.win{border-color:rgba(255,214,120,.55);box-shadow:0 0 80px rgba(255,200,80,.35),inset 0 0 40px rgba(255,200,80,.08)}
+.fxcard.loss{border-color:rgba(255,84,104,.5);box-shadow:0 0 60px rgba(255,84,104,.3)}
+.fxcard .k{font:700 12px var(--mono);letter-spacing:.35em}
+.fxcard.win .k{color:#ffd778;text-shadow:0 0 14px rgba(255,200,80,.8)} .fxcard.loss .k{color:#ff7a8a}
+.fxcard .amt{font:800 64px/1.05 var(--mono);margin:10px 0 4px;letter-spacing:-.02em}
+.fxcard.win .amt{background:linear-gradient(180deg,#fff6d0,#ffc947 55%,#ff9d2a);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 22px rgba(255,190,60,.7))}
+.fxcard.loss .amt{color:#ff5468;text-shadow:2px 0 rgba(76,201,255,.6),-2px 0 rgba(255,0,80,.6);animation:glitch .35s steps(2) 4}
+.fxcard .m{font:600 14px var(--sans);margin-top:4px}
+.fxcard .d{font:500 12.5px/1.5 var(--mono);color:var(--muted);margin-top:10px}
+.fxcard .tap{font:500 10px var(--mono);color:var(--dim);margin-top:14px;letter-spacing:.2em}
+@keyframes pop{from{opacity:0;transform:scale(.6) translateY(30px)}to{opacity:1;transform:none}}
+@keyframes glitch{0%{transform:translate(2px,-1px)}50%{transform:translate(-3px,1px)}100%{transform:none}}
+.shake{animation:shake .5s cubic-bezier(.36,.07,.19,.97) both}
+@keyframes shake{20%,80%{transform:translate3d(-2px,0,0)}40%,60%{transform:translate3d(4px,0,0)}}
+@media (prefers-reduced-motion:reduce){.halo{animation:none}.rise{opacity:1;transform:none}}
 .tg .navlink{display:none}
 .tg .wrap{padding-top:8px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -237,6 +299,14 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
 <canvas id="bg"></canvas>
 <div id="toasts"></div>
 <div class="tip" id="tip"></div>
+<div id="fxWrap"><canvas id="fxGL"></canvas><canvas id="fx2"></canvas><div class="fxcard" id="fxCard"></div></div>
+<nav id="nav">
+  <button data-to="hero" class="on"><span>◉</span>Обзор</button>
+  <button data-to="secMarket"><span>⌁</span>Рынок</button>
+  <button data-to="secResults"><span>▲</span>Итоги</button>
+  <button data-to="secMarkets"><span>☰</span>Рынки</button>
+  <button data-to="secTape"><span>⇄</span>Сделки</button>
+</nav>
 
 <div id="gate"><div class="box">
   <svg class="logo" viewBox="0 0 40 40" style="width:46px;height:46px"><use href="#lg"/></svg>
@@ -276,14 +346,16 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
     <div class="panel feeds">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
       <div class="ptitle"><span>Потоки данных</span><span class="muted" id="feedSrc">—</span></div>
+      <div class="psub">что бот видит каждую секунду: цена BTC, шанс по модели и цены в стаканах</div>
       <div class="feed" data-c="255,195,90"><div class="fh"><span style="color:var(--gold)">BTC · цена</span><b id="fBtc">—</b></div><canvas id="feedBtc"></canvas></div>
       <div class="feed" data-c="76,201,255"><div class="fh"><span style="color:var(--cyan)">Модель · «Вверх»</span><b id="fModel">—</b></div><canvas id="feedModel"></canvas></div>
       <div class="feed" data-c="46,242,196"><div class="fh"><span class="up">Стакан «Вверх»</span><b id="fUp">—</b></div><canvas id="feedUp"></canvas></div>
       <div class="feed" data-c="255,77,141"><div class="fh"><span class="down">Стакан «Вниз»</span><b id="fDown">—</b></div><canvas id="feedDown"></canvas></div>
     </div>
 
-    <div class="stage core" id="coreBox">
+    <div class="stage core panel" id="coreBox"><i class="halo"></i>
       <div class="ptitle"><span>Ядро бота</span><b id="coreMarket">—</b></div>
+      <div class="psub">цвет шара — чей шанс выше: бирюза «Вверх», розовый «Вниз» · жёлтые метки — порог фаворита 65%</div>
       <div class="core-stage">
         <canvas id="coreGL"></canvas>
         <canvas id="coreCanvas"></canvas>
@@ -303,21 +375,30 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
       <div class="panel">
         <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
         <div class="ptitle"><span>Итоги рынков</span><span class="muted" id="radN">—</span></div>
+      <div class="psub">каждый лепесток — закрытый рынок: зелёный в плюс, красный в минус, длина — сумма</div>
         <div class="radial-wrap"><canvas id="radial"></canvas>
           <div class="radial-center"><b id="radWR">—</b><span>В ПЛЮС</span></div></div>
       </div>
       <div class="panel">
         <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
         <div class="ptitle"><span>Рынки рядом</span><span class="muted">BTC · 5м</span></div>
+      <div class="psub">текущий, следующий и два прошлых рынка</div>
         <div class="near" id="near"></div>
       </div>
     </div>
   </section>
 
-  <section class="grid top2">
+  <section class="panel life" id="secLife"><i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
+    <div class="ptitle"><span>Что делает бот сейчас</span><b id="lifeMk" class="mono">—</b></div>
+    <div class="steps" id="steps"></div>
+    <div class="say" id="say"><span class="ico">🛰</span><span>подключение…</span></div>
+  </section>
+
+  <section class="grid top2" id="secMarket">
     <div class="panel" id="pricePanel">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
       <div class="ptitle"><span>Цена BTC · текущее окно</span><span id="feedSrc2" class="muted hint-hover">наведите на график</span></div>
+      <div class="psub">выше жёлтой линии старта — выигрывает «Вверх», ниже — «Вниз» · треугольники — наши покупки</div>
       <div class="price-row"><div class="price" id="btcPrice">—</div><div class="delta" id="btcDelta"></div></div>
       <div class="sub" id="btcSub">старт окна: —</div>
       <canvas id="priceChart" class="chart"></canvas>
@@ -330,6 +411,7 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
     <div class="panel">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
       <div class="ptitle"><span>Текущий рынок</span><b id="mkName" class="mono">—</b></div>
+      <div class="psub">цены в стакане, наши заявки и сколько даст каждый исход</div>
       <div class="sides">
         <div class="side u">
           <h3><span class="up">▲ Вверх</span><em id="uTouch">—</em></h3>
@@ -353,8 +435,8 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
 
   <section class="grid candles" id="candles"></section>
 
-  <section class="grid kpis">
-    <div class="panel kpi"><div class="lbl">Баланс</div><div class="val" id="kEq">—</div><div class="hint" id="kEqH">—</div><canvas id="spEq"></canvas></div>
+  <section class="grid kpis" id="secResults">
+    <div class="panel kpi"><i class="halo"></i><div class="lbl">Баланс</div><div class="val" id="kEq">—</div><div class="hint" id="kEqH">—</div><canvas id="spEq"></canvas></div>
     <div class="panel kpi"><div class="lbl">Сегодня</div><div class="val" id="kDay">—</div><div class="hint" id="kDayH">с 00:00 UTC</div></div>
     <div class="panel kpi"><div class="lbl">Всего</div><div class="val" id="kAll">—</div><div class="hint" id="kAllH">—</div></div>
     <div class="panel kpi"><div class="lbl">Рынки в плюс</div><div class="val" id="kWin">—</div><div class="hint" id="kWinH">—</div></div>
@@ -366,6 +448,7 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
     <div class="panel full">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
       <div class="ptitle"><span>Баланс счёта</span><span id="eqRange" class="muted">—</span></div>
+      <div class="psub">весь путь счёта с начала · точки — итоги рынков · пунктир — стартовые $450</div>
       <canvas id="eqChart" class="chart"></canvas>
     </div>
   </section>
@@ -373,12 +456,13 @@ table.mk tr.new td{animation:flash 2.4s ease-out}
   <section class="grid" style="margin-top:14px">
     <div class="panel full">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
-      <div class="ptitle"><span>Рынки · что куплено и чем закончилось</span><span class="muted" id="mkSum">—</span></div>
+      <div class="ptitle" id="secMarkets"><span>Рынки · что куплено и чем закончилось</span><span class="muted" id="mkSum">—</span></div>
+      <div class="psub">по каждому рынку: сколько куплено каждой стороны, кто победил и итог в долларах</div>
       <div class="mk-wrap"><table class="mk"><thead><tr><th>Рынок (UTC)</th><th>«Вверх»</th><th>«Вниз»</th><th>Потрачено</th><th>Обмен пар</th><th>Победил</th><th>Итог</th></tr></thead><tbody id="mkRows"></tbody></table></div>
     </div>
   </section>
 
-  <section class="grid bot">
+  <section class="grid bot" id="secTape">
     <div class="panel">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
       <div class="ptitle"><span>Лента сделок · онлайн</span>
@@ -556,7 +640,8 @@ function detectEvents(s) {
   nf.forEach((f, i) => setTimeout(() => core.shoot(f.outcome, Number(f.notional), Number(f.price)), i * 160));
   nf.forEach(f => { D.newIds.add("f" + f.id); D.newMk.add(f.slug); });
   const nr = res.filter(r => r.id > D.lastResId);
-  nr.forEach(r => { D.newIds.add("r" + r.id); D.newMk.add(r.slug); const v = Number(r.pnl); toast(v, r); core.result(v, r.winner); radial.grow = 0; });
+  nr.forEach(r => { D.newIds.add("r" + r.id); D.newMk.add(r.slug); const v = Number(r.pnl); core.result(v, r.winner); radial.grow = 0; D.lastRes = r; D.lastResAt = Date.now() / 1000; });
+  if (nr.length) pollApp().then(() => nr.sort((a, b) => a.id - b.id).forEach(r => fx.show(r)));
   const nm = mer.filter(m => m.id > D.lastMergeId); nm.forEach(m => { D.newIds.add("m" + m.id); D.newMk.add(m.slug); core.merge(); });
   D.lastFillId = Math.max(D.lastFillId, maxId(fills)); D.lastResId = Math.max(D.lastResId, maxId(res)); D.lastMergeId = Math.max(D.lastMergeId, maxId(mer));
   if (TG && TG.HapticFeedback && (nr.length || nf.length)) { try { nr.length ? TG.HapticFeedback.notificationOccurred(Number(nr[0].pnl) >= 0 ? "success" : "warning") : TG.HapticFeedback.impactOccurred("light"); } catch (e) {} }
@@ -1219,6 +1304,110 @@ function renderCandleCards() {
   });
 }
 
+/* ---------- what the bot is doing now: six steps + one plain sentence ---------- */
+const STEPS = ["ждёт старта", "ищет фаворита", "ставит заявки", "купил", "ждёт итога", "итог"];
+D.lastResAt = 0;
+function renderLife() {
+  const w = curWindow(), now = Date.now() / 1000; if (!w || !D.pulse) return;
+  const started = now >= w.start_ts, pl = w.plan || {}, h = heldFor(w.slug), orders = w.orders || [], f = started ? w.fair_up : null;
+  const fav = f == null ? null : (f >= .5 ? "Up" : "Down"), fp = f == null ? null : Math.max(f, 1 - f);
+  const minF = (D.pulse.fav_min || .65) * 100;
+  const pending = (D.app && D.app.markets || []).find(m => m.pnl == null && slugTs(m.slug) + 300 <= now);
+  let k, ico, txt;
+  if (now - D.lastResAt < 12 && D.lastRes) { const r = D.lastRes, v = Number(r.pnl);
+    k = 5; ico = v >= 0 ? "🏆" : "🔻"; txt = `Рынок ${winLabel(r.slug)} закрыт: победил <b class="${r.winner === "Up" ? "up" : "down"}">${side(r.winner)}</b>, итог <b class="${cls(v)}">${money(v, true)}</b>.`; }
+  else if (!started) { k = 0; ico = "⏳"; txt = `Следующий рынок начнётся через <b>${Math.ceil(w.start_ts - now)} с</b>.`; }
+  else if (h.Up || h.Down) { const cost = (h.Up ? h.Up.cost : 0) + (h.Down ? h.Down.cost : 0), pu = (h.Up ? h.Up.sh : 0) - cost, pd = (h.Down ? h.Down.sh : 0) - cost;
+    const got = [h.Up ? `${shs(h.Up.sh)} «Вверх» по ${cents(h.Up.avg)}` : "", h.Down ? `${shs(h.Down.sh)} «Вниз» по ${cents(h.Down.avg)}` : ""].filter(Boolean).join(" и ");
+    k = 3; ico = "🎯"; txt = `Куплено ${got}. Если победит «Вверх»: <b class="${cls(pu)}">${money(pu, true)}</b>, если «Вниз»: <b class="${cls(pd)}">${money(pd, true)}</b>.` + (orders.length ? ` Ещё заявок: ${orders.length}.` : ""); }
+  else if (orders.length) { const ps = orders.map(o => o.price); k = 2; ico = "📡";
+    txt = `Фаворит <b class="${fav === "Up" ? "up" : "down"}">${side(fav)}</b> ${(fp * 100).toFixed(0)}%. Выставлено заявок: <b>${orders.length}</b> по ${cents(Math.min(...ps))}–${cents(Math.max(...ps))}, ждёт продавцов.`; }
+  else if (pending) { k = 4; ico = "⌛"; txt = `Рынок ${winLabel(pending.slug)} закончился, ждём официальный итог. По текущему пока заявок нет${pl.why ? ": " + esc(pl.why) : ""}.`; }
+  else { k = 1; ico = "🔭"; txt = fp == null ? "Модель считает шансы…" :
+    fp * 100 < minF ? `Модель даёт ${side(fav)} ${(fp * 100).toFixed(0)}% — меньше ${minF.toFixed(0)}%, явного фаворита нет. Бот ждёт.` : `Фаворит ${side(fav)} ${(fp * 100).toFixed(0)}%${pl.why ? ", но " + esc(pl.why) : ""}.`; }
+  const st = $("steps"), sig = k + "|" + STEPS.length;
+  if (st._k !== sig) { st._k = sig; st.innerHTML = STEPS.map((n, i) => `<div class="step ${i < k ? "done" : i === k ? "on" : ""}"><i></i>${n}</div>`).join(""); }
+  const html = `<span class="ico">${ico}</span><span>${txt}</span>`; if ($("say")._h !== html) { $("say").innerHTML = html; $("say")._h = html; }
+  $("lifeMk").textContent = winLabel(w.slug) + " UTC";
+}
+
+/* ---------- cinematic result: god rays + shockwave (WebGL) + gold shards ---------- */
+const fx = (() => {
+  const wrap = $("fxWrap"), gc = $("fxGL"), c2 = $("fx2"); let gl = null, prog = null, U = {};
+  try { gl = gc.getContext("webgl", {premultipliedAlpha: true, alpha: true}); } catch (e) {}
+  if (gl) {
+    const vs = "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}";
+    const fs = `precision highp float;uniform vec2 uR;uniform float uT,uW;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+void main(){vec2 p=(gl_FragCoord.xy-.5*uR)/min(uR.x,uR.y);float r=length(p),a=atan(p.y,p.x);
+ vec3 c1=uW>.5?vec3(1.,.78,.3):vec3(1.,.25,.35),c2=uW>.5?vec3(.2,1.,.75):vec3(.6,.05,.15);
+ float life=clamp(1.-uT/3.6,0.,1.),inA=smoothstep(0.,.25,uT);
+ float rays=pow(n(vec2(a*7.,uT*.6))*.6+n(vec2(a*19.,-uT*.9))*.4,3.)*exp(-r*1.6)*(uW>.5?2.4:.9);
+ float sw=uT*1.1;float ring=exp(-pow((r-sw)*9.,2.))*exp(-uT*.8);
+ float ring2=exp(-pow((r-sw*.62)*14.,2.))*exp(-uT*.9);
+ vec3 col=c1*rays+c1*ring*1.8+c2*ring2*1.2;
+ col+=vec3(ring*.6*(1.-step(.5,uW)),0.,ring*.8)*.0;
+ float core=exp(-r*r*18.)*(1.5-uT*.3);col+=mix(c1,vec3(1.),.5)*max(core,0.)*(uW>.5?1.:.4);
+ float vig=smoothstep(1.3,.2,r);float bg=.55*life*inA;
+ col*=life*inA;col=1.-exp(-col);
+ gl_FragColor=vec4(col+vec3(0.,0.,.02)*bg,max(max(col.r,col.g),col.b)*.9+bg*.6*(1.-vig*.3));}`;
+    const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); return gl.getShaderParameter(x, gl.COMPILE_STATUS) ? x : null; };
+    const v = sh(gl.VERTEX_SHADER, vs), f = sh(gl.FRAGMENT_SHADER, fs);
+    if (v && f) { prog = gl.createProgram(); gl.attachShader(prog, v); gl.attachShader(prog, f); gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) prog = null; }
+    if (prog) { gl.useProgram(prog); const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+      const l = gl.getAttribLocation(prog, "a"); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0);
+      U = {r: gl.getUniformLocation(prog, "uR"), t: gl.getUniformLocation(prog, "uT"), w: gl.getUniformLocation(prog, "uW")}; }
+  }
+  const st = {on: false, t0: 0, win: true, shards: [], queue: []};
+  function shards(win) { st.shards = []; const n = reduce ? 0 : win ? 220 : 60;
+    for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, v = (win ? 260 : 90) * (.35 + Math.random());
+      st.shards.push({x: 0, y: 0, vx: Math.cos(a) * v, vy: Math.sin(a) * v - (win ? 160 : 0), r: Math.random() * 6.3, vr: (Math.random() - .5) * 12,
+        s: 3 + Math.random() * 6, c: win ? ["#ffd778", "#ffb02e", "#fff3c4", "#2ef2c4", "#7fe7ff"][i % 5] : ["#ff5468", "#7a1020", "#ff8a95"][i % 3], life: 2 + Math.random() * 1.6}); } }
+  function show(r) {
+    if (st.on) { st.queue.push(r); return; }
+    const v = Number(r.pnl), win = v >= 0, m = (D.app && D.app.markets || []).find(x => x.slug === r.slug);
+    const got = m ? Object.entries(m.sides).map(([o, x]) => `${shs(x.shares)} ${o === "Up" ? "«Вверх»" : "«Вниз»"} по ${cents(x.avg)}`).join(" + ") : "";
+    const bal = balance(D.st).eq;
+    const why = !win && m && Object.keys(m.sides).length === 2 ? "<br>фаворит сменился — были куплены обе стороны" : !win ? "<br>наш фаворит не удержался до конца" : "";
+    const card = $("fxCard"); card.className = "fxcard " + (win ? "win" : "loss");
+    card.innerHTML = `<div class="k">${win ? "ПОБЕДА" : "РЫНОК В МИНУС"}</div><div class="amt" id="fxAmt">${money(0, true)}</div>
+      <div class="m">Рынок ${winLabel(r.slug)} · победил <span class="${r.winner === "Up" ? "up" : "down"}">${r.winner === "Up" ? "▲ «Вверх»" : "▼ «Вниз»"}</span></div>
+      <div class="d">${got ? "куплено: " + got + "<br>" : ""}выплата ${money(r.payout)}${bal ? " · баланс " + money(bal) : ""}${why}</div><div class="tap">НАЖМИТЕ, ЧТОБЫ ЗАКРЫТЬ</div>`;
+    st.on = true; st.win = win; st.t0 = performance.now(); wrap.classList.add("on"); shards(win);
+    const el = $("fxAmt"); el._v = 0; tween(el, v, x => money(x, true));
+    if (!win && !reduce) { document.querySelector(".wrap").classList.remove("shake"); void document.body.offsetWidth; document.querySelector(".wrap").classList.add("shake"); }
+    clearTimeout(st.tm); st.tm = setTimeout(hide, win ? 4600 : 3400);
+  }
+  function hide() { st.on = false; wrap.classList.remove("on"); const n = st.queue.shift(); if (n) setTimeout(() => show(n), 250); }
+  wrap.addEventListener("click", () => { clearTimeout(st.tm); hide(); });
+  st.draw = () => {
+    if (!st.on) return; const t = (performance.now() - st.t0) / 1000;
+    if (prog) { const r = gc.getBoundingClientRect(), k = Math.min(DPR, 1.25), w = Math.round(r.width * k), h = Math.round(r.height * k);
+      if (gc.width !== w || gc.height !== h) { gc.width = w; gc.height = h; }
+      gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform2f(U.r, w, h); gl.uniform1f(U.t, t); gl.uniform1f(U.w, st.win ? 1 : 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    const [g, w, h] = fit(c2); g.clearRect(0, 0, w, h); if (!prog) { g.fillStyle = `rgba(0,0,0,${Math.max(0, .55 - t * .1)})`; g.fillRect(0, 0, w, h); }
+    g.save(); g.translate(w / 2, h / 2); const dt = 1 / 60;
+    for (const s of st.shards) { if (t > s.life) continue; s.vy += 260 * dt; s.vx *= .985; s.vy *= .985; s.x += s.vx * dt; s.y += s.vy * dt; s.r += s.vr * dt;
+      g.save(); g.translate(s.x, s.y); g.rotate(s.r); g.globalAlpha = Math.min(1, (s.life - t) * 1.5); g.fillStyle = s.c; g.shadowColor = s.c; g.shadowBlur = 8;
+      g.fillRect(-s.s / 2, -s.s / 4, s.s, s.s / 2); g.restore(); }
+    g.restore();
+  };
+  return {show, draw: () => st.draw()};
+})();
+
+/* ---------- phone / Telegram bottom navigation ---------- */
+document.querySelectorAll("#nav button").forEach(b => b.onclick = () => { const el = $(b.dataset.to); if (el) window.scrollTo({top: el.getBoundingClientRect().top + window.scrollY - 10, behavior: reduce ? "auto" : "smooth"}); });
+if ("IntersectionObserver" in window) {
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.to === e.target.id)); }), {rootMargin: "-45% 0px -50% 0px"});
+  ["hero", "secMarket", "secResults", "secMarkets", "secTape"].forEach(id => $(id) && io.observe($(id)));
+}
+/* ---------- spotlight under the pointer + staggered entrance ---------- */
+document.addEventListener("pointermove", e => { const p = e.target.closest && e.target.closest(".panel"); if (!p) return; const r = p.getBoundingClientRect();
+  p.style.setProperty("--mx", (e.clientX - r.left) + "px"); p.style.setProperty("--my", (e.clientY - r.top) + "px"); }, {passive: true});
+document.querySelectorAll(".wrap > header, .wrap > section").forEach((el, i) => { el.classList.add("rise"); el.style.setProperty("--d", (i * .07) + "s"); });
+
 /* ---------- main loop ---------- */
 let lastT = performance.now(), eqAt = 0;
 function frame(now) {
@@ -1226,12 +1415,13 @@ function frame(now) {
   if (!document.hidden) {
     try { drawBg(t); core.draw(t, dt); streams.draw(t, dt); drawPrice(); drawRadial(t, dt);
       if (!frame.k || now - frame.k > 250) { frame.k = now; drawFeeds(); }
-      if (!frame.c || now - frame.c > 1000) { frame.c = now; renderCandleCards(); renderNear(); }
+      if (!frame.c || now - frame.c > 1000) { frame.c = now; renderCandleCards(); renderNear(); renderLife(); }
+      fx.draw();
       if (equity.dirty || eqHover.on || now - eqAt > 1000) { drawEquity(); equity.dirty = false; eqAt = now; } } catch (e) { console.error(e); }
   }
   requestAnimationFrame(frame);
 }
-window.__polybot = D; window.__polybotFx = core;
+window.__polybot = D; window.__polybotFx = core; window.__polybotShow = r => fx.show(r);
 openWs();
 fetch("/api/health", {cache: "no-store"}).then(r => r.json()).then(h => { if (h.pin_required && !pin && !TG) showGate(); else boot(); }).catch(() => boot());
 requestAnimationFrame(frame);
