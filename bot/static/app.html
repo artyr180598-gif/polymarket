@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="PolyBot">
 <title>PolyBot Live</title>
+<script src="https://telegram.org/js/telegram-web-app.js?57"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -156,6 +157,8 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
   #priceChart{height:210px}
   .acc{grid-template-columns:1fr}
 }
+.tg .navlink{display:none}
+.tg .wrap{padding-top:8px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -292,6 +295,13 @@ const $ = id => document.getElementById(id);
 const PIN_KEY = "polybot-pin";
 let pin = "";
 try { pin = sessionStorage.getItem(PIN_KEY) || localStorage.getItem(PIN_KEY) || ""; } catch (e) {}
+/* Telegram Mini App: signed-in by Telegram, no PIN */
+const TG = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) ? window.Telegram.WebApp : null;
+if (TG) {
+  try { TG.ready(); TG.expand(); TG.setHeaderColor("#050b16"); TG.setBackgroundColor("#040912");
+        if (TG.disableVerticalSwipes) TG.disableVerticalSwipes(); } catch (e) {}
+  document.documentElement.classList.add("tg");
+}
 const D = { pulse: null, st: null, cmp: null, ticks: [], lastFillId: null, lastResId: null, lastMergeId: null,
             needPin: false, coreFx: [], tapeKind: "all", wsOk: false, live: null };
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -321,7 +331,7 @@ function fit(c) {
 
 /* ---------- API ---------- */
 async function api(path) {
-  const h = {}; if (pin) h["X-Bot-Pin"] = pin;
+  const h = {}; if (pin) h["X-Bot-Pin"] = pin; if (TG) h["X-Tg-Init"] = TG.initData;
   const r = await fetch(path, {headers: h, cache: "no-store"});
   if (r.status === 401) throw new Error("pin");
   if (!r.ok) throw new Error("http " + r.status);
@@ -341,6 +351,7 @@ $("pinBtn").onclick = login;
 $("pinInput").addEventListener("keydown", e => { if (e.key === "Enter") login(); });
 function onErr(e) {
   if (String(e.message) === "pin") {
+    if (TG && !pin) { showGate("Приложение открыто не с аккаунта владельца бота. Введите PIN панели.", true); return; }
     pin = ""; try { sessionStorage.removeItem(PIN_KEY); localStorage.removeItem(PIN_KEY); } catch (x) {}
     showGate(D.st ? "Неверный PIN" : "Введите PIN панели", !!D.st);
   }
@@ -724,7 +735,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 openWs();
-fetch("/api/health", {cache: "no-store"}).then(r => r.json()).then(h => { if (h.pin_required && !pin) showGate(); else boot(); }).catch(() => boot());
+fetch("/api/health", {cache: "no-store"}).then(r => r.json()).then(h => { if (h.pin_required && !pin && !TG) showGate(); else boot(); }).catch(() => boot());
 requestAnimationFrame(frame);
 setInterval(() => { if (D.pulse) renderMarket(); }, 250);
 })();

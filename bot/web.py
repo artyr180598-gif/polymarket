@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from .engine import TradingEngine
+from .tg_webapp import owner_ok
 
 
 class RiskUpdate(BaseModel):
@@ -34,6 +35,7 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
     def verify_read(
         x_bot_pin: Optional[str] = Header(default=None),
         authorization: Optional[str] = Header(default=None),
+        x_tg_init: Optional[str] = Header(default=None),
     ) -> None:
         """GET endpoints: the dashboard PIN, or the read-only AUDIT_TOKEN.
 
@@ -44,6 +46,8 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
             return
         if hmac.compare_digest((x_bot_pin or "").strip(), required):
             return
+        if x_tg_init and owner_ok(x_tg_init, engine.cfg.telegram_bot_token, engine.cfg.telegram_chat_id):
+            return   # the owner opened the Telegram Mini App (read-only)
         token = str(getattr(engine.cfg, "audit_token", "") or "")
         bearer = (authorization or "").strip()
         if token and bearer.lower().startswith("bearer ") and hmac.compare_digest(bearer[7:].strip(), token):

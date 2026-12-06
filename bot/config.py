@@ -309,6 +309,9 @@ class BotConfig:
     dashboard_pin: str = ""
     # Read-only token for monitoring (GET endpoints only, never actions).
     audit_token: str = ""
+    # https address of the live app (Telegram Mini App button). Empty: taken
+    # from Railway's RAILWAY_PUBLIC_DOMAIN; still empty: no button.
+    public_url: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     db_path: str = "data/polybot.db"
@@ -562,6 +565,9 @@ class BotConfig:
             dashboard_port=_int("PORT", _int("DASHBOARD_PORT", 8080, 1, 65535), 1, 65535),
             dashboard_pin=os.getenv("DASHBOARD_PIN", "").strip(),
             audit_token=os.getenv("AUDIT_TOKEN", "").strip(),
+            public_url=os.getenv("PUBLIC_URL", "").strip() or (
+                "https://" + os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+                if os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip() else ""),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=str(os.getenv("TELEGRAM_CHAT_ID", "")).strip(),
             db_path=_strategy_db_path(strategy),
