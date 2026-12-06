@@ -205,6 +205,11 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
     async def state() -> JSONResponse:
         return JSONResponse(engine.snapshot())
 
+    @app.get("/api/pulse", dependencies=[Depends(verify_read)])
+    async def pulse(series: int = 0) -> JSONResponse:
+        """Live view for the app, polled every second (memory only)."""
+        return JSONResponse(engine.pulse(series_s=max(0, min(int(series), 1800))))
+
     @app.get("/api/fills", dependencies=[Depends(verify_read)])
     async def fills(since: Optional[float] = None, limit: Optional[int] = None) -> JSONResponse:
         rows = engine.ledger.fills(engine.mode, since=since, limit=limit)
@@ -241,9 +246,24 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
+        return _app_page()
+
+    @app.get("/classic", response_class=HTMLResponse)
+    async def classic() -> str:
         return PAGE
 
     return app
+
+
+def _app_page() -> str:
+    """The live app (bot/static/app.html), read on each request so a hotfix
+    of the page needs no code change; falls back to the classic page."""
+    from pathlib import Path
+
+    try:
+        return (Path(__file__).parent / "static" / "app.html").read_text(encoding="utf-8")
+    except OSError:
+        return PAGE
 
 
 PAGE = """<!DOCTYPE html>

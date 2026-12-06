@@ -55,6 +55,7 @@ from .risk import REASON_CASH, buy_budget, clip_levels, spread_of
 from .wallet_profiles import WalletProfileStore
 from .fair_value import fair_up as fair_up_model
 from .fair_value import model_supports
+from .fair_value import window_avg
 from .spot_feed import SpotFeed
 from .strategy import in_entry_window, plan_quotes
 
@@ -5985,6 +5986,49 @@ class TradingEngine:
                                   and self.windows[slug].seconds_to_end <= 0),
                 })
         return positions
+
+    def pulse(self, series_s: int = 0) -> dict[str, Any]:
+        """Light, read-only live view for the app: BTC price, open markets,
+        the model's view and our resting bids. Polled every second, so it
+        reads memory only (no database, no bookkeeping side effects)."""
+        now = time.time()
+        prices = getattr(self.spot, "prices", None) if self.spot is not None else None
+        spot = None
+        series: list[list[float]] = []
+        if prices is not None:
+            spot = prices.last_price or None
+            if series_s > 0:
+                sec = int(now)
+                for s in range(sec - min(int(series_s), 1800), sec + 1):
+                    if s in prices.prices:
+                        series.append([s, float(prices.prices[s])])
+        windows = []
+        for w in sorted(self.windows.values(), key=lambda w: w.end_ts):
+            if w.end_ts <= 0 or w.end_ts < now - 90 or w.start_ts > now + 600:
+                continue
+            start_price = None
+            if prices is not None and w.start_ts <= now:
+                try:
+                    start_price = window_avg(prices, int(w.start_ts))
+                except Exception:  # noqa: BLE001
+                    start_price = None
+            orders = []
+            for oid in list(getattr(w, "orders", {}).values()):
+                o = self.paper.orders.get(oid) if hasattr(self.paper, "orders") else None
+                if o is not None:
+                    orders.append({"outcome": o.outcome, "price": float(o.price), "shares": float(o.remaining)})
+            windows.append({
+                "slug": w.slug, "asset": w.asset, "timeframe": w.timeframe,
+                "start_ts": w.start_ts, "end_ts": w.end_ts,
+                "start_price": start_price, "fair_up": self._last_fair.get(w.slug),
+                "resolved": bool(getattr(w, "resolved", False)),
+                "plan": dict(w.plan or {}), "orders": orders,
+            })
+        return {
+            "now": now, "spot": spot, "series": series, "windows": windows,
+            "paused": self.paused, "halt_reason": self.halt_reason, "running": self.running,
+            "mode": self.mode,
+        }
 
     def snapshot(self) -> dict[str, Any]:
         equity = self.portfolio.equity(self.marks)
