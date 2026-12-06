@@ -103,3 +103,12 @@ def test_app_data_folds_every_fill_per_market(tmp_path):
         assert len(body["fills"]) == 64 and body["fills"][-1]["slug"] == "btc-updown-5m-400"
     finally:
         engine.ledger.close()
+
+
+def test_app_never_reads_missing_balance_as_zero():
+    """Right after a market ends its book is gone and /api/state sends equity=None.
+    The page must estimate (cash + positions) instead of showing -$450."""
+    from pathlib import Path
+    page = (Path(__file__).parent.parent / "bot" / "static" / "app.html").read_text(encoding="utf-8")
+    assert "function balance(s)" in page and "рынок закрылся, ждём итог" in page
+    assert "Number(s.equity)" not in page          # the old code turned null into $0
