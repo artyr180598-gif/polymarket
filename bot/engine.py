@@ -260,8 +260,14 @@ def _strategy_lines(cfg) -> list[str]:
         *((
             "Бот следит за живой ценой BTC (биржа Binance) и сам считает шансы, например «вырастет 60%». "
             "Считает так же, как рынок подводит итог: средняя цена BTC в конце против средней в начале.",
-            f"Покупает, только если цена хотя бы на {cfg.maker_min_edge * 100:g}¢ ниже его оценки. "
-            "Если BTC резко пошёл против заявки — заявка сразу отменяется.",
+            (f"Стиль mo-money: покупает только фаворита — сторону, которой модель даёт не меньше "
+             f"{getattr(cfg, 'maker_fav_min', 0.65) * 100:g}%, и платит не дороже оценки + "
+             f"{getattr(cfg, 'maker_fav_over', 0.03) * 100:g}¢. Дешёвую сторону не покупает. "
+             "Если рынок развернулся и фаворитом стала другая сторона — докупает её: это и есть хедж. "
+             "Если BTC резко пошёл против заявки — заявка сразу отменяется."
+             if getattr(cfg, "maker_style", "classic") == "momo" else
+             f"Покупает, только если цена хотя бы на {cfg.maker_min_edge * 100:g}¢ ниже его оценки. "
+             "Если BTC резко пошёл против заявки — заявка сразу отменяется."),
             "Нет свежей цены BTC — новых ставок нет; бот только докупает вторую сторону, если пара выходит не дороже $1.",
             f"Заявки ставятся «лесенкой»: до {cfg.ladder_rungs} штук по {cfg.rung_shares:g} акций, каждая на 1¢ дешевле.",
         ) if getattr(cfg, "maker_fair", True) else (
@@ -269,11 +275,14 @@ def _strategy_lines(cfg) -> list[str]:
             (f"В 5-минутных рынках с {cfg.maker_quiet_from_s} по {cfg.maker_quiet_to_s} с новые заявки не ставятся."
              if cfg.maker_quiet_to_s > cfg.maker_quiet_from_s else "Пауза в середине рынка выключена."),
         )),
-        "Когда одна сторона куплена, бот пытается купить и вторую так, чтобы пара вместе стоила "
-        f"не дороже ${cfg.pair_sum_hedge:g}"
-        + (" и не дороже его оценки." if not getattr(cfg, "maker_hedge_over", 0) else
-           f" и не дороже оценки + {cfg.maker_hedge_over * 100:g}¢."),
-        "Пара «Вверх+Вниз» дешевле $1 сразу меняется на $1 — эта прибыль уже без риска.",
+        *(("Купленные пары «Вверх+Вниз» дешевле $1 сразу меняются на $1 — эта прибыль уже без риска. "
+           "Остальное ждёт итога рынка.",)
+          if getattr(cfg, "maker_style", "classic") == "momo" and getattr(cfg, "maker_fair", True) else (
+            "Когда одна сторона куплена, бот пытается купить и вторую так, чтобы пара вместе стоила "
+            f"не дороже ${cfg.pair_sum_hedge:g}"
+            + (" и не дороже его оценки." if not getattr(cfg, "maker_hedge_over", 0) else
+               f" и не дороже оценки + {cfg.maker_hedge_over * 100:g}¢."),
+            "Пара «Вверх+Вниз» дешевле $1 сразу меняется на $1 — эта прибыль уже без риска.")),
         *((f"Если BTC мечется сильнее {getattr(cfg, 'maker_max_vol_bps', 0):g} б.п. в секунду (в среднем за 10 минут), "
            "бот не ставит новых заявок и снимает стоящие: в такие часы заявки исполняются в основном себе в убыток.",)
           if getattr(cfg, "maker_fair", True) and getattr(cfg, "maker_max_vol_bps", 0) > 0 else ()),
@@ -4410,13 +4419,14 @@ class TradingEngine:
             rung_shares=D(str(self.cfg.rung_shares)),
             allow_open=allow_open,
             fair_up=fair_p,
-            min_edge=D(str(getattr(self.cfg, "maker_min_edge", 0.03))),
+            min_edge=self._min_edge(),
             hedge_over_fair=D(str(getattr(self.cfg, "maker_hedge_over", 0.0))),
             fair_move=fair_move * D(str(getattr(self.cfg, "maker_move_k", 0.5))),
             step_ahead=bool(getattr(self.cfg, "maker_step_ahead", True)),
             pending_shares=self._ghost_shares(window),
-            min_side_fair=self._late_cheap_floor(window),
+            min_side_fair=max(self._late_cheap_floor(window), self._fav_floor()),
             blocked_sides=blocked,
+            pair_check=not self._momo(),
         )
         if quotes:
             why = ""
@@ -4432,6 +4442,9 @@ class TradingEngine:
             why = "лимит всех позиций исчерпан"
         elif budget["free_cash"] <= 0:
             why = "нет свободных денег"
+        elif self._momo() and fair_p is not None and max(fair_p, 1 - fair_p) < self._fav_floor():
+            why = (f"нет явного фаворита: модель {max(fair_p, 1 - fair_p) * 100:.0f}% "
+                   f"< {self._fav_floor() * 100:.0f}%")
         elif blocked:
             why = ("BTC резко идёт вниз: на «Вверх» заявок нет" if "Up" in blocked
                    else "BTC резко идёт вверх: на «Вниз» заявок нет")
@@ -5245,6 +5258,21 @@ class TradingEngine:
             return {"Down"}
         return set()
 
+    def _momo(self) -> bool:
+        """mo-money style: bid only the model's favourite."""
+        return (self.cfg.strategy == "maker_ladder" and getattr(self.cfg, "maker_fair", True)
+                and getattr(self.cfg, "maker_style", "classic") == "momo")
+
+    def _fav_floor(self) -> Decimal:
+        return D(str(getattr(self.cfg, "maker_fav_min", 0.65))) if self._momo() else _ZERO
+
+    def _min_edge(self) -> Decimal:
+        """Classic: bid this far below the model. Favourite style: up to the
+        model price + maker_fav_over (a negative edge)."""
+        if self._momo():
+            return -D(str(getattr(self.cfg, "maker_fav_over", 0.03)))
+        return D(str(getattr(self.cfg, "maker_min_edge", 0.03)))
+
     def _late_cheap_floor(self, window: Window) -> Decimal:
         """Near the end of a window: the lowest model probability a side may be bid at."""
         last_s = float(getattr(self.cfg, "maker_late_cheap_s", 0.0) or 0.0)
@@ -6028,6 +6056,8 @@ class TradingEngine:
             "now": now, "spot": spot, "series": series, "windows": windows,
             "paused": self.paused, "halt_reason": self.halt_reason, "running": self.running,
             "mode": self.mode,
+            "style": "momo" if self._momo() else "classic",
+            "fav_min": float(self._fav_floor()) if self._momo() else None,
         }
 
     def snapshot(self) -> dict[str, Any]:

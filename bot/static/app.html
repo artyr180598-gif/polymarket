@@ -191,6 +191,7 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
     <div class="brand">POLYBOT <small>BTC · 5 минут · мейкер</small></div>
     <div class="hline"></div>
     <span class="tag" id="modeTag">PAPER</span>
+    <span class="tag" id="styleTag" hidden></span>
     <div class="pill" id="statusPill"><span class="dot"></span><span id="statusText">подключение…</span></div>
     <span class="clock" id="clock">--:--:-- UTC</span>
     <a class="navlink" href="/classic">Управление</a>
@@ -438,6 +439,9 @@ function renderStatus() {
   else if (!p.running) { txt = "не запущен"; c = "stop"; }
   pill.className = "pill " + c; $("statusText").textContent = txt;
   $("modeTag").textContent = (p.mode || "paper").toUpperCase();
+  const st = $("styleTag");
+  if (p.style === "momo") { st.hidden = false; st.textContent = `как mo-money · фаворит ≥${Math.round((p.fav_min || 0.65) * 100)}%`; st.title = "Покупает только сторону, которой модель даёт не меньше этого шанса, и не дороже честной цены + 3¢"; }
+  else if (p.style) { st.hidden = false; st.textContent = "классика · обе стороны"; st.title = ""; }
   $("feedSrc").textContent = D.wsOk ? "Binance · онлайн" : "через бота";
 }
 setInterval(() => { $("clock").textContent = new Date().toISOString().substr(11, 8) + " UTC"; }, 1000);
