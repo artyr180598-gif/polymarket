@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import fcntl
 import time
+from decimal import Decimal
 from typing import Any
 
 
@@ -1119,6 +1120,81 @@ class Ledger:
                 "SELECT * FROM resolutions WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit)
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def app_summary(self, mode: str, markets: int = 40, fills_since: float = 0.0,
+                    equity_points: int = 400) -> dict[str, Any]:
+        """Read-only data for the live app, from the raw tables.
+
+        * ``markets``: the last N markets with every fill, merge and result
+          folded per side (not cut by a recent-fills limit);
+        * ``equity``: the whole balance history thinned to about
+          ``equity_points`` points (first and last always kept);
+        * ``fills``: every fill after ``fills_since`` (for chart markers).
+        """
+        scope = " AND wallet = ?" if self.scope_wallet else ""
+        sargs: list[Any] = [self.scope_wallet] if self.scope_wallet else []
+        with self._lock:
+            slugs = [r[0] for r in self.conn.execute(
+                "SELECT slug FROM (SELECT slug, MAX(ts) AS t FROM fills WHERE mode = ?" + scope +
+                " GROUP BY slug UNION ALL SELECT slug, MAX(ts) FROM resolutions WHERE mode = ? GROUP BY slug)"
+                " GROUP BY slug ORDER BY MAX(t) DESC LIMIT ?",
+                [mode, *sargs, mode, int(markets)]).fetchall()]
+            out: dict[str, dict[str, Any]] = {}
+            if slugs:
+                marks = ",".join("?" * len(slugs))
+                for r in self.conn.execute(
+                        "SELECT slug, outcome, COUNT(*) AS n, MIN(ts) AS t0, MAX(ts) AS t1, shares, price, notional, fee"
+                        " FROM fills WHERE mode = ?" + scope + f" AND slug IN ({marks}) GROUP BY id",
+                        [mode, *sargs, *slugs]).fetchall():
+                    m = out.setdefault(r["slug"], {"slug": r["slug"], "sides": {}, "fills": 0, "first_ts": r["t0"],
+                                                   "last_ts": r["t1"], "merged": "0", "merge_pnl": "0",
+                                                   "winner": None, "payout": None, "pnl": None, "resolved_ts": None})
+                    side = m["sides"].setdefault(r["outcome"], {"shares": Decimal(0), "cost": Decimal(0), "fills": 0})
+                    side["shares"] += Decimal(str(r["shares"]))
+                    side["cost"] += Decimal(str(r["notional"])) + Decimal(str(r["fee"] or 0))
+                    side["fills"] += 1
+                    m["fills"] += 1
+                    m["first_ts"] = min(m["first_ts"], r["t0"])
+                    m["last_ts"] = max(m["last_ts"], r["t1"])
+                blank = {"sides": {}, "fills": 0, "first_ts": None, "last_ts": None, "merged": "0", "merge_pnl": "0",
+                         "winner": None, "payout": None, "pnl": None, "resolved_ts": None}
+                for r in self.conn.execute(
+                        "SELECT slug, pairs, pnl FROM merges WHERE mode = ?" + scope + f" AND slug IN ({marks})",
+                        [mode, *sargs, *slugs]).fetchall():
+                    m = out.setdefault(r["slug"], {"slug": r["slug"], **blank})
+                    m["merged"] = str(Decimal(m["merged"]) + Decimal(str(r["pairs"])))
+                    m["merge_pnl"] = str(Decimal(m["merge_pnl"]) + Decimal(str(r["pnl"] or 0)))
+                for r in self.conn.execute(
+                        f"SELECT slug, winner, payout, pnl, ts FROM resolutions WHERE mode = ? AND slug IN ({marks})",
+                        [mode, *slugs]).fetchall():
+                    m = out.setdefault(r["slug"], {"slug": r["slug"], **blank})
+                    m.update(winner=r["winner"], payout=str(r["payout"]), pnl=str(r["pnl"]), resolved_ts=r["ts"])
+            n = self.conn.execute("SELECT COUNT(*) FROM equity_points WHERE mode = ?", (mode,)).fetchone()[0]
+            step = max(1, -(-int(n) // max(2, int(equity_points))))
+            eq = [dict(r) for r in self.conn.execute(
+                "SELECT ts, equity, realized FROM (SELECT ts, equity, realized, id,"
+                " ROW_NUMBER() OVER (ORDER BY id) AS k, COUNT(*) OVER () AS c FROM equity_points WHERE mode = ?)"
+                " WHERE (k - 1) % ? = 0 OR k = c ORDER BY id", (mode, step)).fetchall()]
+            fills = [dict(r) for r in self.conn.execute(
+                "SELECT id, ts, slug, outcome, shares, price, notional FROM fills WHERE mode = ?" + scope +
+                " AND ts >= ? ORDER BY id DESC LIMIT 600", [mode, *sargs, float(fills_since)]).fetchall()]
+        def _start(slug: str) -> float:
+            try:
+                return float(slug.rsplit("-", 1)[-1])
+            except ValueError:
+                return 0.0
+
+        rows = []
+        for slug in sorted(slugs, key=_start, reverse=True):   # newest market first
+            m = out.get(slug)
+            if m is None:
+                continue
+            m["sides"] = {k: {"shares": str(v["shares"]), "cost": str(v["cost"]), "fills": v["fills"],
+                              "avg": str((v["cost"] / v["shares"]).quantize(Decimal("0.0001"))) if v["shares"] else "0"}
+                          for k, v in m["sides"].items()}
+            m["cost"] = str(sum((Decimal(v["cost"]) for v in m["sides"].values()), Decimal(0)))
+            rows.append(m)
+        return {"markets": rows, "equity": eq, "equity_total_points": int(n), "fills": fills[::-1]}
 
     def equity_anchor(self, mode: str, cutoff_ts: float) -> dict | None:
         """Return the equity point at/before a cutoff, or the first point if history is shorter.

@@ -209,6 +209,17 @@ def create_app(engine: TradingEngine, lifespan=None, maker: TradingEngine | None
     async def state() -> JSONResponse:
         return JSONResponse(engine.snapshot())
 
+    @app.get("/api/app", dependencies=[Depends(verify_read)])
+    async def app_data(markets: int = 40, since: float = 0.0) -> JSONResponse:
+        """Per-market totals, full balance history and recent fills for the app."""
+        import asyncio
+        import time as _t
+
+        since = since or (_t.time() - 1800)
+        data = await asyncio.to_thread(engine.ledger.app_summary, engine.mode,
+                                       max(1, min(int(markets), 200)), float(since))
+        return JSONResponse(data)
+
     @app.get("/api/pulse", dependencies=[Depends(verify_read)])
     async def pulse(series: int = 0) -> JSONResponse:
         """Live view for the app, polled every second (memory only)."""
