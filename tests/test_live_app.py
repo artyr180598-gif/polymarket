@@ -61,3 +61,45 @@ def test_pulse_needs_pin_and_shows_market(tmp_path):
         assert client.post("/api/action/pause", headers={"Authorization": "Bearer tok"}).status_code == 401
     finally:
         engine.ledger.close()
+
+
+def test_app_data_folds_every_fill_per_market(tmp_path):
+    """/api/app is not cut by the 40-fill limit of /api/state and sums each side exactly."""
+    engine = _engine(tmp_path)
+    led = engine.ledger
+    try:
+        base = dict(mode="paper", condition_id="c", asset="BTC", timeframe="5m", role="MAKER", fee="0")
+        now = time.time()
+        for i in range(60):   # 60 fills in one market: more than the state limit
+            led.record_fill(slug="btc-updown-5m-100", outcome="Up", shares="5", price="0.70", notional="3.5",
+                            ts=now - 600 + i, **base)
+        for i in range(3):
+            led.record_fill(slug="btc-updown-5m-100", outcome="Down", shares="5", price="0.20", notional="1.0",
+                            ts=now - 500 + i, **base)
+        led.record_merge(mode="paper", slug="btc-updown-5m-100", pairs="15", pnl="1.5")
+        led.record_resolution(mode="paper", slug="btc-updown-5m-100", condition_id="c", asset="BTC",
+                              timeframe="5m", winner="Up", payout="285", pnl="73.5")
+        led.record_fill(slug="btc-updown-5m-400", outcome="Down", shares="10", price="0.66", notional="6.6",
+                        ts=now - 5, **base)
+        for k in range(900):
+            led.record_equity(mode="paper", equity=str(450 + k / 100), cash="450", realized="0")
+        client = TestClient(create_app(engine))
+        assert client.get("/api/app").status_code == 401
+        body = client.get("/api/app", headers={"Authorization": "Bearer tok"}).json()
+        m = {x["slug"]: x for x in body["markets"]}
+        closed = m["btc-updown-5m-100"]
+        assert closed["fills"] == 63
+        assert D(closed["sides"]["Up"]["shares"]) == 300 and D(closed["sides"]["Up"]["cost"]) == D("210")
+        assert D(closed["sides"]["Up"]["avg"]) == D("0.7")
+        assert D(closed["sides"]["Down"]["shares"]) == 15 and D(closed["cost"]) == D("213")
+        assert D(closed["merged"]) == 15 and D(closed["merge_pnl"]) == D("1.5")
+        assert closed["winner"] == "Up" and D(closed["pnl"]) == D("73.5")
+        open_m = m["btc-updown-5m-400"]
+        assert open_m["pnl"] is None and D(open_m["sides"]["Down"]["shares"]) == 10
+        assert body["markets"][0]["slug"] == "btc-updown-5m-400"          # newest first
+        eq = body["equity"]                                                # whole history, thinned
+        assert body["equity_total_points"] == 900 and 300 <= len(eq) <= 451
+        assert D(eq[0]["equity"]) == D("450") and D(eq[-1]["equity"]) == D("458.99")
+        assert len(body["fills"]) == 64 and body["fills"][-1]["slug"] == "btc-updown-5m-400"
+    finally:
+        engine.ledger.close()

@@ -67,8 +67,6 @@ header{display:flex;align-items:center;gap:14px;padding:6px 2px 14px}
 .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 /* core */
 .core{display:flex;flex-direction:column}
-#coreCanvas{width:100%;height:360px;display:block}
-.core-over{position:absolute;left:0;right:0;top:44px;height:360px;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .core-time{font:700 30px var(--mono);text-shadow:0 0 18px rgba(46,242,196,.6),0 2px 4px #000}
 .core-lbl{font:500 10px var(--mono);letter-spacing:.2em;color:var(--muted);margin-top:2px}
 .core-probs{display:flex;justify-content:space-between;font:600 13px var(--mono);margin-top:6px;padding:0 4px}
@@ -153,10 +151,39 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
   .clock,.hline{display:none}
   header{flex-wrap:wrap;gap:10px}
   .price{font-size:26px}
-  #coreCanvas,.core-over{height:300px}
+  .core-stage{height:300px}
+  .fc{grid-template-columns:1fr 1fr}
   #priceChart{height:210px}
   .acc{grid-template-columns:1fr}
 }
+
+/* core: WebGL plasma under a 2D overlay */
+.core-stage{position:relative;height:360px}
+#coreGL,#coreCanvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.core-over{position:absolute;left:0;right:0;top:0;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
+/* tooltip */
+.tip{position:fixed;z-index:60;pointer-events:none;background:rgba(6,14,28,.94);border:1px solid rgba(76,201,255,.35);border-radius:9px;padding:7px 9px;font:500 11px var(--mono);color:var(--text);box-shadow:0 8px 30px rgba(0,0,0,.5);display:none;white-space:nowrap}
+.tip b{font-weight:700}
+.chart{touch-action:pan-y}
+/* outcome forecast */
+.fc{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.fc div{border:1px solid var(--line);border-radius:9px;padding:6px 8px;font:500 11px var(--mono);color:var(--muted)}
+.fc b{display:block;font:700 14px var(--mono);margin-top:2px}
+/* markets table */
+.mk-wrap{overflow-x:auto;scrollbar-width:thin}
+table.mk{width:100%;border-collapse:separate;border-spacing:0 4px;font:500 12px var(--mono);min-width:640px}
+table.mk th{font:600 10px var(--mono);letter-spacing:.1em;color:var(--muted);text-align:right;padding:0 8px 2px;text-transform:uppercase}
+table.mk th:first-child,table.mk td:first-child{text-align:left}
+table.mk td{padding:7px 8px;background:rgba(255,255,255,.025);text-align:right;white-space:nowrap}
+table.mk td:first-child{border-radius:8px 0 0 8px} table.mk td:last-child{border-radius:0 8px 8px 0}
+table.mk tr.live td{background:rgba(76,201,255,.07)}
+table.mk tr.new td{animation:flash 2.4s ease-out}
+.badge{font:600 10px var(--mono);padding:2px 6px;border-radius:5px;border:1px solid}
+.badge.u{color:var(--teal);border-color:rgba(46,242,196,.4)} .badge.d{color:var(--pink);border-color:rgba(255,77,141,.4)}
+.badge.live{color:var(--cyan);border-color:rgba(76,201,255,.45)}
+.audit{font:600 10px var(--mono);letter-spacing:.08em;padding:3px 7px;border-radius:6px;border:1px solid rgba(46,229,157,.4);color:var(--green);white-space:nowrap}
+.audit.bad{border-color:rgba(255,84,104,.5);color:var(--red)}
+.full{grid-column:1/-1}
 .tg .navlink{display:none}
 .tg .wrap{padding-top:8px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -165,6 +192,7 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
 <body>
 <canvas id="bg"></canvas>
 <div id="toasts"></div>
+<div class="tip" id="tip"></div>
 
 <div id="gate"><div class="box">
   <svg class="logo" viewBox="0 0 40 40" style="width:46px;height:46px"><use href="#lg"/></svg>
@@ -192,6 +220,7 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
     <div class="hline"></div>
     <span class="tag" id="modeTag">PAPER</span>
     <span class="tag" id="styleTag" hidden></span>
+    <span class="audit" id="auditTag" hidden title="Независимый пересчёт денег по всем сделкам в базе">учёт …</span>
     <div class="pill" id="statusPill"><span class="dot"></span><span id="statusText">подключение…</span></div>
     <span class="clock" id="clock">--:--:-- UTC</span>
     <a class="navlink" href="/classic">Управление</a>
@@ -214,10 +243,13 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
     <div class="panel core">
       <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
       <div class="ptitle"><span>Ядро бота</span><b id="coreMarket">—</b></div>
-      <canvas id="coreCanvas"></canvas>
-      <div class="core-over">
-        <div class="core-time" id="coreTime">—:—</div>
-        <div class="core-lbl">ДО КОНЦА РЫНКА</div>
+      <div class="core-stage">
+        <canvas id="coreGL"></canvas>
+        <canvas id="coreCanvas"></canvas>
+        <div class="core-over">
+          <div class="core-time" id="coreTime">—:—</div>
+          <div class="core-lbl">ДО КОНЦА РЫНКА</div>
+        </div>
       </div>
       <div class="core-probs">
         <span class="up"><small>МОДЕЛЬ «ВВЕРХ»</small><b id="pUp">—</b></span>
@@ -244,6 +276,7 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
         </div>
       </div>
       <div class="pair" id="pairBox"><span class="muted">пара «Вверх+Вниз»</span><b id="pairVal">—</b></div>
+      <div class="fc"><div>если победит «Вверх»<b id="fcUp">—</b></div><div>если победит «Вниз»<b id="fcDown">—</b></div></div>
       <div class="why" id="mkWhy"></div>
       <div class="tbar"><i id="mkBar" style="width:0%"></i></div>
     </div>
@@ -270,6 +303,14 @@ footer{margin-top:16px;text-align:center;font:500 11px var(--mono);color:var(--d
       <div class="radial-wrap"><canvas id="radial"></canvas>
         <div class="radial-center"><b id="radWR">—</b><span>В ПЛЮС</span></div></div>
       <div class="radial-legend"><span class="pos">■ прибыль</span><span class="neg">■ убыток</span><span>длина = сумма</span></div>
+    </div>
+  </section>
+
+  <section class="grid" style="margin-top:14px">
+    <div class="panel full">
+      <i class="corner c1"></i><i class="corner c2"></i><i class="corner c3"></i><i class="corner c4"></i>
+      <div class="ptitle"><span>Рынки · что куплено и чем закончилось</span><span class="muted" id="mkSum">—</span></div>
+      <div class="mk-wrap"><table class="mk"><thead><tr><th>Рынок (UTC)</th><th>«Вверх»</th><th>«Вниз»</th><th>Потрачено</th><th>Обмен пар</th><th>Победил</th><th>Итог</th></tr></thead><tbody id="mkRows"></tbody></table></div>
     </div>
   </section>
 
@@ -303,31 +344,43 @@ if (TG) {
         if (TG.disableVerticalSwipes) TG.disableVerticalSwipes(); } catch (e) {}
   document.documentElement.classList.add("tg");
 }
-const D = { pulse: null, st: null, cmp: null, ticks: [], lastFillId: null, lastResId: null, lastMergeId: null,
-            needPin: false, coreFx: [], tapeKind: "all", wsOk: false, live: null };
+const D = { pulse: null, st: null, cmp: null, app: null, ticks: [], lastFillId: null, lastResId: null, lastMergeId: null,
+            needPin: false, tapeKind: "all", wsOk: false, live: null, newIds: new Set(), newMk: new Set(), tapeSig: "", mkSig: "" };
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
 const reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* ---------- helpers ---------- */
 const num = v => (v === null || v === undefined || v === "") ? null : Number(v);
 const money = (v, sign) => { v = num(v); if (v === null || !isFinite(v)) return "—";
-  const s = (sign && v > 0 ? "+" : v < 0 ? "−" : "") + "$" + Math.abs(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
-  return s; };
+  if (Math.abs(v) < 0.005) v = 0;
+  return (sign && v > 0 ? "+" : v < 0 ? "−" : "") + "$" + Math.abs(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}); };
 const usd0 = v => "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const pct = v => v === null || v === undefined ? "—" : (Math.round(v * 10) / 10) + "%";
-const cents = v => v === null || v === undefined ? "—" : (Number(v) * 100).toFixed(0) + "¢";
-const cls = v => v > 0 ? "pos" : v < 0 ? "neg" : "muted";
+const cents = v => v === null || v === undefined ? "—" : (Math.round(Number(v) * 1000) / 10).toString().replace(/\.0$/, "") + "¢";
+const shs = v => { v = Number(v); return (Math.abs(v - Math.round(v)) < 0.005 ? Math.round(v).toString() : v.toFixed(2)) + " шт"; };
+const cls = v => v > 0.004 ? "pos" : v < -0.004 ? "neg" : "muted";
 const hhmmss = ts => new Date(ts * 1000).toISOString().substr(11, 8);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
 const side = o => o === "Up" ? "«Вверх»" : "«Вниз»";
-const winLabel = s => { const t = Number(String(s).split("-").pop()); return isFinite(t) ? hhmmss(t).substr(0,5) + "–" + hhmmss(t + 300).substr(0,5) : s; };
+const slugTs = s => Number(String(s).split("-").pop());
+const winLabel = s => { const t = slugTs(s); return isFinite(t) ? hhmmss(t).substr(0,5) + "–" + hhmmss(t + 300).substr(0,5) : s; };
 
-function fit(c) {
-  const r = c.getBoundingClientRect();
-  const w = Math.max(10, Math.round(r.width * DPR)), h = Math.max(10, Math.round(r.height * DPR));
+function fit(c, dprMax) {
+  const r = c.getBoundingClientRect(), dpr = Math.min(DPR, dprMax || 2);
+  const w = Math.max(10, Math.round(r.width * dpr)), h = Math.max(10, Math.round(r.height * dpr));
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  const g = c.getContext("2d"); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
   return [g, r.width, r.height];
+}
+/* numbers glide to their new value */
+function tween(el, value, fmt, html) {
+  if (value === null || !isFinite(value)) { el.textContent = "—"; el._v = null; return; }
+  const from = el._v == null ? value : el._v; el._v = value;
+  if (reduce || from === value) { const out = fmt(value); html ? el.innerHTML = out : el.textContent = out; return; }
+  const t0 = performance.now(), dur = 700; cancelAnimationFrame(el._raf);
+  const step = now => { const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3), v = from + (value - from) * e;
+    const out = fmt(k < 1 ? v : value); html ? el.innerHTML = out : el.textContent = out; if (k < 1) el._raf = requestAnimationFrame(step); };
+  el._raf = requestAnimationFrame(step);
 }
 
 /* ---------- API ---------- */
@@ -360,7 +413,7 @@ function onErr(e) {
 
 /* ---------- live BTC (Binance in the browser, bot feed as fallback) ---------- */
 function pushTick(ts, p) {
-  const t = D.ticks; if (t.length && ts <= t[t.length - 1][0]) { t[t.length - 1][1] = p; return; }
+  const t = D.ticks; if (t.length && ts <= t[t.length - 1][0]) { if (ts === t[t.length - 1][0]) t[t.length - 1][1] = p; return; }
   t.push([ts, p]); const cut = ts - 1800; while (t.length && t[0][0] < cut) t.shift();
 }
 let ws = null, wsLast = 0;
@@ -368,7 +421,7 @@ function openWs() {
   try {
     ws = new WebSocket("wss://data-stream.binance.vision/ws/btcusdt@aggTrade");
     ws.onmessage = ev => { try { const m = JSON.parse(ev.data); const p = Number(m.p), ts = Number(m.T) / 1000;
-      if (p > 0) { const sec = ts; pushTick(Math.floor(sec * 4) / 4, p); D.live = p; wsLast = Date.now(); D.wsOk = true; tickPulse(p); } } catch (e) {} };
+      if (p > 0) { pushTick(Math.floor(ts * 4) / 4, p); D.live = p; wsLast = Date.now(); D.wsOk = true; tickPulse(p); } } catch (e) {} };
     ws.onclose = () => { D.wsOk = false; setTimeout(openWs, 4000); };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
   } catch (e) { setTimeout(openWs, 8000); }
@@ -384,7 +437,6 @@ function tickPulse(p) {
 }
 
 /* ---------- polling ---------- */
-let pulseN = 0;
 async function pollPulse() {
   if (D.needPin) return;
   try {
@@ -398,31 +450,51 @@ async function pollPulse() {
 }
 async function pollState() {
   if (D.needPin) return;
-  try { const s = await api("/api/state"); detectEvents(s); D.st = s; renderStats(); renderTape(); } catch (e) { onErr(e); }
+  try { const s = await api("/api/state"); const fresh = detectEvents(s); D.st = s; renderStats(); renderTape(); renderMarket();
+        if (fresh) pollApp(); } catch (e) { onErr(e); }
+}
+let appBusy = false;
+async function pollApp() {
+  if (D.needPin || appBusy) return; appBusy = true;
+  try { D.app = await api("/api/app?markets=40"); renderMarkets(); equity.dirty = true; } catch (e) { onErr(e); } finally { appBusy = false; }
 }
 async function pollCmp() {
   if (D.needPin) return;
   try { D.cmp = await api("/api/compare"); renderAccounts(); } catch (e) { onErr(e); }
 }
+async function pollAudit() {
+  if (D.needPin) return;
+  try { const a = await api("/api/audit/ledger"); const el = $("auditTag"); el.hidden = false;
+    const ok = a.ok && !(a.problems || []).length;
+    el.className = "audit" + (ok ? "" : " bad");
+    el.textContent = ok ? "учёт сходится ✓" : "учёт: расхождение!";
+    el.title = ok ? `Независимый пересчёт по всем сделкам: деньги ${money(a.cash_from_trades)} = в боте ${money(a.cash_snapshot)}, закрыто рынков ${a.closed_markets}`
+                  : "Пересчёт по сделкам не совпал с ботом: " + (a.problems || []).slice(0, 3).join("; ");
+  } catch (e) { onErr(e); }
+}
 let timers = [];
 function boot() {
   timers.forEach(clearInterval); timers = [];
-  pollPulse(); pollState(); pollCmp();
-  timers.push(setInterval(pollPulse, 1000), setInterval(pollState, 2500), setInterval(pollCmp, 10000));
+  pollPulse(); pollState(); pollApp(); pollCmp(); pollAudit();
+  timers.push(setInterval(pollPulse, 1000), setInterval(pollState, 2000), setInterval(pollApp, 5000),
+              setInterval(pollCmp, 10000), setInterval(pollAudit, 60000));
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !D.needPin) { pollPulse(); pollState(); pollApp(); } });
 
 /* ---------- events: new buys and results ---------- */
 function maxId(rows) { return rows && rows.length ? Math.max(...rows.map(r => r.id || 0)) : 0; }
 function detectEvents(s) {
   const fills = s.fills || [], res = s.resolutions || [], mer = s.merges || [];
-  if (D.lastFillId === null) { D.lastFillId = maxId(fills); D.lastResId = maxId(res); D.lastMergeId = maxId(mer); return; }
+  if (D.lastFillId === null) { D.lastFillId = maxId(fills); D.lastResId = maxId(res); D.lastMergeId = maxId(mer); return false; }
   const nf = fills.filter(f => f.id > D.lastFillId).sort((a, b) => a.id - b.id);
-  nf.forEach((f, i) => setTimeout(() => core.shoot(f.outcome, Number(f.notional)), i * 140));
-  D.newIds = new Set(nf.map(f => "f" + f.id));
+  nf.forEach((f, i) => setTimeout(() => core.shoot(f.outcome, Number(f.notional), Number(f.price)), i * 160));
+  nf.forEach(f => { D.newIds.add("f" + f.id); D.newMk.add(f.slug); });
   const nr = res.filter(r => r.id > D.lastResId);
-  nr.forEach(r => { D.newIds.add("r" + r.id); const v = Number(r.pnl); toast(v, r); core.result(v); radial.grow = 0; });
-  const nm = mer.filter(m => m.id > D.lastMergeId); nm.forEach(m => { D.newIds.add("m" + m.id); core.merge(); });
+  nr.forEach(r => { D.newIds.add("r" + r.id); D.newMk.add(r.slug); const v = Number(r.pnl); toast(v, r); core.result(v, r.winner); radial.grow = 0; });
+  const nm = mer.filter(m => m.id > D.lastMergeId); nm.forEach(m => { D.newIds.add("m" + m.id); D.newMk.add(m.slug); core.merge(); });
   D.lastFillId = Math.max(D.lastFillId, maxId(fills)); D.lastResId = Math.max(D.lastResId, maxId(res)); D.lastMergeId = Math.max(D.lastMergeId, maxId(mer));
+  if (TG && TG.HapticFeedback && (nr.length || nf.length)) { try { nr.length ? TG.HapticFeedback.notificationOccurred(Number(nr[0].pnl) >= 0 ? "success" : "warning") : TG.HapticFeedback.impactOccurred("light"); } catch (e) {} }
+  return nf.length + nr.length + nm.length > 0;
 }
 function toast(v, r) {
   const el = document.createElement("div"); el.className = "toast " + (v >= 0 ? "win" : "loss");
@@ -453,16 +525,17 @@ function curWindow() {
 }
 function heldFor(slug) {
   const out = {Up: null, Down: null}; if (!D.st) return out;
-  for (const q of (D.st.positions || [])) if (q.slug === slug) out[q.outcome] = {sh: Number(q.shares), avg: Number(q.avg_price)};
+  for (const q of (D.st.positions || [])) if (q.slug === slug) out[q.outcome] = {sh: Number(q.shares), avg: Number(q.avg_price), cost: Number(q.cost)};
   return out;
 }
 
 /* ---------- market panel ---------- */
 function ladder(el, orders) {
+  const sig = JSON.stringify(orders); if (el._sig === sig) return; el._sig = sig;
   if (!orders.length) { el.innerHTML = '<div class="empty">заявок нет</div>'; return; }
   const mx = Math.max(...orders.map(o => o.shares)) || 1;
-  el.innerHTML = orders.sort((a, b) => b.price - a.price).slice(0, 4).map(o =>
-    `<div class="rung"><i style="width:${Math.max(8, o.shares / mx * 100)}%"></i><span>${cents(o.price)}</span><span>${o.shares.toFixed(2)} шт</span></div>`).join("");
+  el.innerHTML = orders.slice().sort((a, b) => b.price - a.price).slice(0, 4).map(o =>
+    `<div class="rung"><i style="width:${Math.max(8, o.shares / mx * 100)}%"></i><span>${cents(o.price)}</span><span>${shs(o.shares)}</span></div>`).join("");
 }
 function renderMarket() {
   const w = curWindow(), now = Date.now() / 1000;
@@ -471,68 +544,107 @@ function renderMarket() {
   $("mkName").textContent = winLabel(w.slug) + " UTC"; $("coreMarket").textContent = "BTC " + winLabel(w.slug);
   $("uTouch").textContent = tu[0] != null ? `${cents(tu[0])} / ${cents(tu[1])}` : "—";
   $("dTouch").textContent = td[0] != null ? `${cents(td[0])} / ${cents(td[1])}` : "—";
-  const f = w.fair_up;
+  const started = now >= w.start_ts, f = started ? w.fair_up : null;
   $("uFair").textContent = f == null ? "—" : (f * 100).toFixed(1) + "%";
   $("dFair").textContent = f == null ? "—" : ((1 - f) * 100).toFixed(1) + "%";
   $("pUp").textContent = f == null ? "—" : (f * 100).toFixed(0) + "%";
   $("pDown").textContent = f == null ? "—" : ((1 - f) * 100).toFixed(0) + "%";
-  core.fair = f;
-  const h = heldFor(w.slug);
-  $("uHeld").textContent = h.Up ? `${h.Up.sh.toFixed(2)} @ ${cents(h.Up.avg)}` : "—";
-  $("dHeld").textContent = h.Down ? `${h.Down.sh.toFixed(2)} @ ${cents(h.Down.avg)}` : "—";
+  core.fair = f; core.orders = started ? (w.orders || []) : [];
+  const h = heldFor(w.slug); core.held = h;
+  $("uHeld").textContent = h.Up ? `${shs(h.Up.sh)} @ ${cents(h.Up.avg)}` : "—";
+  $("dHeld").textContent = h.Down ? `${shs(h.Down.sh)} @ ${cents(h.Down.avg)}` : "—";
   ladder($("uLadder"), (w.orders || []).filter(o => o.outcome === "Up"));
   ladder($("dLadder"), (w.orders || []).filter(o => o.outcome === "Down"));
   if (h.Up && h.Down) { const s = h.Up.avg + h.Down.avg, e = 1 - s;
     $("pairVal").innerHTML = `${cents(s)} → <span class="${e >= 0 ? "pos" : "neg"}">${e >= 0 ? "+" : "−"}${Math.abs(e * 100).toFixed(1)}¢ за пару</span>`;
-  } else $("pairVal").textContent = h.Up || h.Down ? "ждёт вторую сторону" : "—";
-  const started = now >= w.start_ts, left = Math.max(0, w.end_ts - now);
+  } else $("pairVal").textContent = h.Up || h.Down ? "куплена одна сторона" : "—";
+  // what this market pays in each outcome (the bot's own positions)
+  const cost = (h.Up ? h.Up.cost : 0) + (h.Down ? h.Down.cost : 0);
+  if (h.Up || h.Down) {
+    const pu = (h.Up ? h.Up.sh : 0) - cost, pd = (h.Down ? h.Down.sh : 0) - cost;
+    $("fcUp").innerHTML = `<span class="${cls(pu)}">${money(pu, true)}</span>`; $("fcDown").innerHTML = `<span class="${cls(pd)}">${money(pd, true)}</span>`;
+  } else { $("fcUp").textContent = "—"; $("fcDown").textContent = "—"; }
+  const left = Math.max(0, w.end_ts - now);
   const why = pl.why ? "почему нет заявок: " + pl.why : ((w.orders || []).length ? `стоит заявок: ${w.orders.length}` : "");
   $("mkWhy").textContent = started ? why : "рынок ещё не начался";
   $("mkBar").style.width = started ? Math.min(100, (now - w.start_ts) / (w.end_ts - w.start_ts) * 100) + "%" : "0%";
   core.progress = started ? (now - w.start_ts) / (w.end_ts - w.start_ts) : 0;
-  const m = Math.floor(left / 60), s = Math.floor(left % 60);
-  $("coreTime").textContent = started ? `${m}:${String(s).padStart(2, "0")}` : "скоро";
+  const m = Math.floor(left / 60), sec = Math.floor(left % 60);
+  $("coreTime").textContent = started ? `${m}:${String(sec).padStart(2, "0")}` : "скоро";
   const cs = $("coreStatus");
-  if (pl.why) cs.textContent = pl.why; else if ((w.orders || []).length) cs.textContent = `заявок бота на рынке: ${w.orders.length} — ждёт продавцов`; else cs.textContent = "бот оценивает рынок";
-  // price header
-  const px = D.live; if (px) { $("btcPrice").textContent = usd0(px); }
+  if (!started) cs.textContent = "ждёт начала рынка";
+  else if (pl.why) cs.textContent = pl.why;
+  else if ((w.orders || []).length) cs.textContent = `заявок бота на рынке: ${w.orders.length} — ждёт продавцов`;
+  else cs.textContent = "бот оценивает рынок";
+  const px = D.live; if (px) $("btcPrice").textContent = usd0(px);
   if (px && w.start_price && started) { const d = px - w.start_price;
     $("btcDelta").innerHTML = `<span class="${d >= 0 ? "pos" : "neg"}">${d >= 0 ? "▲" : "▼"} ${usd0(Math.abs(d))}</span>`;
     $("btcSub").textContent = `старт окна: ${usd0(w.start_price)} · сейчас выигрывает ${d >= 0 ? "«Вверх»" : "«Вниз»"}`;
-  } else { $("btcDelta").textContent = ""; $("btcSub").textContent = "старт окна: считается…"; }
+  } else { $("btcDelta").textContent = ""; $("btcSub").textContent = started ? "старт окна: считается…" : "окно ещё не началось"; }
 }
 
 /* ---------- KPIs ---------- */
 function renderStats() {
   const s = D.st; if (!s) return; const st = s.stats || {};
   const eq = num(s.equity), init = num(s.initial), all = eq - init;
-  $("kEq").textContent = money(eq); $("kEqH").textContent = `старт ${money(init)} · ${all >= 0 ? "+" : ""}${(all / init * 100).toFixed(1)}%`;
-  const day = num(s.day_pnl); $("kDay").innerHTML = `<span class="${cls(day)}">${money(day, true)}</span>`;
-  $("kAll").innerHTML = `<span class="${cls(all)}">${money(all, true)}</span>`;
+  tween($("kEq"), eq, v => money(v));
+  $("kEqH").textContent = `старт ${money(init)} · ${all >= 0 ? "+" : "−"}${Math.abs(all / init * 100).toFixed(2)}%`;
+  tween($("kDay"), num(s.day_pnl), v => `<span class="${cls(v)}">${money(v, true)}</span>`, true);
+  tween($("kAll"), all, v => `<span class="${cls(v)}">${money(v, true)}</span>`, true);
   $("kAllH").textContent = `закрыто ${money(s.realized, true)} · в позициях ${money(s.unrealized, true)}`;
   $("kWin").textContent = st.markets ? pct(st.win_rate_pct) : "—";
   $("kWinH").textContent = `${st.wins || 0} в плюс · ${st.losses || 0} в минус`;
-  $("kFills").textContent = st.fills != null ? st.fills : "—"; $("kFillsH").textContent = `на ${money(st.notional)}`;
-  $("kMerge").textContent = st.merges != null ? st.merges : "—"; $("kMergeH").innerHTML = `доход <span class="pos">${money(st.merge_pnl, true)}</span>`;
+  tween($("kFills"), st.fills != null ? st.fills : null, v => String(Math.round(v)));
+  $("kFillsH").textContent = `на ${money(st.notional)}`;
+  $("kMerge").textContent = st.merges != null ? st.merges : "—"; $("kMergeH").innerHTML = `доход <span class="${cls(st.merge_pnl)}">${money(st.merge_pnl, true)}</span>`;
 }
 
 /* ---------- tape ---------- */
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
-  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b)); D.tapeKind = b.dataset.k; renderTape(true); });
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b)); D.tapeKind = b.dataset.k; D.tapeSig = ""; renderTape(); });
 function renderTape() {
-  const s = D.st; if (!s) return; const rows = [];
+  const s = D.st; if (!s) return;
+  const sig = [D.tapeKind, maxId(s.fills), maxId(s.resolutions), maxId(s.merges)].join("|");
+  if (sig === D.tapeSig) return; D.tapeSig = sig;
+  const rows = [];
   if (D.tapeKind !== "res") for (const f of s.fills || []) rows.push({k: "f" + f.id, ts: f.ts, c: f.outcome === "Up" ? "u" : "d",
-    ic: f.outcome === "Up" ? "▲" : "▼", txt: `купил ${side(f.outcome)} ${Number(f.shares).toFixed(2)} шт по ${cents(f.price)}`, amt: `<span class="muted">${money(f.notional)}</span>`});
+    ic: f.outcome === "Up" ? "▲" : "▼", txt: `купил ${side(f.outcome)} ${shs(f.shares)} по ${cents(f.price)} <span class="muted">· ${winLabel(f.slug)}</span>`, amt: `<span class="muted">${money(f.notional)}</span>`});
   if (D.tapeKind !== "buy") {
     for (const r of s.resolutions || []) { const v = Number(r.pnl); rows.push({k: "r" + r.id, ts: r.ts, c: v >= 0 ? "w" : "l", ic: v >= 0 ? "✅" : "🔻",
-      txt: `итог ${winLabel(r.slug)} · победил ${side(r.winner)}`, amt: `<span class="${cls(v)}">${money(v, true)}</span>`}); }
-    for (const m of s.merges || []) rows.push({k: "m" + m.id, ts: m.ts, c: "m", ic: "⇄", txt: `обмен ${Number(m.pairs).toFixed(2)} пар на $1`, amt: `<span class="${cls(Number(m.pnl))}">${money(m.pnl, true)}</span>`});
+      txt: `итог ${winLabel(r.slug)} · победил ${side(r.winner)} · выплата ${money(r.payout)}`, amt: `<span class="${cls(v)}">${money(v, true)}</span>`}); }
+    for (const m of s.merges || []) rows.push({k: "m" + m.id, ts: m.ts, c: "m", ic: "⇄", txt: `обмен ${Number(m.pairs).toFixed(2)} пар на $1 · ${winLabel(m.slug)}`, amt: `<span class="${cls(Number(m.pnl))}">${money(m.pnl, true)}</span>`});
   }
   rows.sort((a, b) => b.ts - a.ts);
-  const nw = D.newIds || new Set();
-  $("tape").innerHTML = rows.slice(0, 60).map(r => `<div class="row ${r.c}${nw.has(r.k) ? " new" : ""}"><span class="t">${hhmmss(r.ts)}</span><span class="ic ${r.c === "u" ? "up" : r.c === "d" ? "down" : ""}">${r.ic}</span><span>${r.txt}</span><span class="amt">${r.amt}</span></div>`).join("")
+  const box = $("tape"), keep = box.scrollTop;
+  box.innerHTML = rows.slice(0, 60).map(r => `<div class="row ${r.c}${D.newIds.has(r.k) ? " new" : ""}"><span class="t">${hhmmss(r.ts)}</span><span class="ic ${r.c === "u" ? "up" : r.c === "d" ? "down" : ""}">${r.ic}</span><span>${r.txt}</span><span class="amt">${r.amt}</span></div>`).join("")
     || '<div class="empty">сделок пока нет — бот ждёт выгодную цену</div>';
-  D.newIds = new Set();
+  box.scrollTop = keep; D.newIds = new Set();
+}
+
+/* ---------- markets table (all fills per market, from the database) ---------- */
+function renderMarkets() {
+  const a = D.app; if (!a) return;
+  const rows = a.markets || [], sig = JSON.stringify(rows.map(m => [m.slug, m.fills, m.pnl, m.merged]));
+  if (sig === D.mkSig) return; D.mkSig = sig;
+  const now = Date.now() / 1000;
+  const sideCell = (m, o) => { const x = (m.sides || {})[o]; if (!x) return '<span class="muted">—</span>';
+    return `${shs(x.shares)} <span class="muted">· ср ${cents(x.avg)}</span>`; };
+  let closed = 0, sum = 0, wins = 0;
+  $("mkRows").innerHTML = rows.map(m => {
+    const done = m.pnl !== null && m.pnl !== undefined, v = done ? Number(m.pnl) : null;
+    if (done) { closed++; sum += v; if (v > 0) wins++; }
+    const live = !done && slugTs(m.slug) + 300 > now;
+    let res;
+    if (done) res = `<b class="${cls(v)}">${money(v, true)}</b>`;
+    else { const c = Number(m.cost || 0), u = (m.sides.Up ? Number(m.sides.Up.shares) : 0) - c, d = (m.sides.Down ? Number(m.sides.Down.shares) : 0) - c;
+      res = `<span class="muted">▲ <span class="${cls(u)}">${money(u, true)}</span> / ▼ <span class="${cls(d)}">${money(d, true)}</span></span>`; }
+    const win = done ? `<span class="badge ${m.winner === "Up" ? "u" : "d"}">${m.winner === "Up" ? "▲ ВВЕРХ" : "▼ ВНИЗ"}</span>`
+                     : `<span class="badge live">${live ? "идёт" : "ждёт итога"}</span>`;
+    const mg = Number(m.merged || 0) > 0 ? `${Number(m.merged).toFixed(2)} <span class="${cls(Number(m.merge_pnl))}">${money(m.merge_pnl, true)}</span>` : '<span class="muted">—</span>';
+    return `<tr class="${live ? "live" : ""}${D.newMk.has(m.slug) ? " new" : ""}"><td>${esc(winLabel(m.slug))} <span class="muted">· ${m.fills} пок.</span></td><td class="up">${sideCell(m, "Up")}</td><td class="down">${sideCell(m, "Down")}</td><td>${money(m.cost)}</td><td>${mg}</td><td>${win}</td><td>${res}</td></tr>`;
+  }).join("") || '<tr><td colspan="7" class="muted">покупок ещё не было</td></tr>';
+  $("mkSum").innerHTML = closed ? `закрыто ${closed} · в плюс ${wins} · сумма <span class="${cls(sum)}">${money(sum, true)}</span>` : "—";
+  D.newMk = new Set();
 }
 
 /* ---------- accounts ---------- */
@@ -550,10 +662,23 @@ function renderAccounts() {
       <div class="bar"><i style="width:${Math.abs(t) / mx * 100}%;background:${t >= 0 ? "var(--green)" : "var(--red)"}"></i></div></div>`; }).join("");
 }
 
+/* ---------- tooltip + hover for charts ---------- */
+const tip = $("tip");
+function showTip(x, y, html) { tip.innerHTML = html; tip.style.display = "block";
+  const r = tip.getBoundingClientRect(), vw = window.innerWidth;
+  tip.style.left = Math.min(vw - r.width - 8, Math.max(8, x + 14)) + "px"; tip.style.top = Math.max(8, y - r.height - 12) + "px"; }
+function hideTip() { tip.style.display = "none"; }
+function hover(canvas, state) {
+  const mv = e => { const r = canvas.getBoundingClientRect(), p = e.touches ? e.touches[0] : e; state.hx = p.clientX - r.left; state.hy = p.clientY - r.top; state.cx = p.clientX; state.cy = p.clientY; state.on = true; };
+  canvas.addEventListener("pointermove", mv); canvas.addEventListener("pointerdown", mv);
+  canvas.addEventListener("pointerleave", () => { state.on = false; hideTip(); });
+  canvas.addEventListener("touchend", () => setTimeout(() => { state.on = false; hideTip(); }, 1600));
+}
+
 /* ---------- background: perspective grid + drifting dust ---------- */
-const bg = { dust: Array.from({length: 90}, () => ({x: Math.random(), y: Math.random(), z: Math.random(), v: .02 + Math.random() * .05})) };
+const bg = { dust: Array.from({length: 70}, () => ({x: Math.random(), y: Math.random(), z: Math.random(), v: .02 + Math.random() * .05})) };
 function drawBg(t) {
-  const [g, w, h] = fit($("bg"));
+  const [g, w, h] = fit($("bg"), 1.25);
   const grd = g.createRadialGradient(w * .5, h * .35, 0, w * .5, h * .35, Math.max(w, h) * .8);
   grd.addColorStop(0, "#0b1d33"); grd.addColorStop(.55, "#060f1e"); grd.addColorStop(1, "#03070e");
   g.fillStyle = grd; g.fillRect(0, 0, w, h);
@@ -566,147 +691,265 @@ function drawBg(t) {
     g.fillStyle = `rgba(120,220,255,${.15 + d.z * .35})`; g.fillRect(d.x * w, d.y * h, 1 + d.z * 1.4, 1 + d.z * 1.4); }
 }
 
-/* ---------- core: particle sphere, probability ring, fills fly in ---------- */
+/* ---------- core: WebGL plasma star (Up vs Down territories) + 2D overlay ---------- */
+const plasma = (() => {
+  const c = $("coreGL"); let gl = null;
+  try { gl = c.getContext("webgl", {premultipliedAlpha: true, antialias: false, alpha: true}) || c.getContext("experimental-webgl"); } catch (e) {}
+  if (!gl) return null;
+  const vs = "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}";
+  const fs = `precision highp float;
+uniform vec2 uRes;uniform float uT,uFair,uHas,uE;uniform vec4 uS[4];uniform vec4 uF;
+float h(vec3 p){p=fract(p*.3183099+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+float n(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+ return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),
+            mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z);}
+float fbm(vec3 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*n(p);p=p*2.03+vec3(1.7,9.2,3.1);a*=.5;}return s/.97;}
+mat3 ry(float a){float c=cos(a),s=sin(a);return mat3(c,0.,-s,0.,1.,0.,s,0.,c);}
+mat3 rx(float a){float c=cos(a),s=sin(a);return mat3(1.,0.,0.,0.,c,s,0.,-s,c);}
+void main(){
+ vec2 p=(gl_FragCoord.xy-.5*uRes)/(.5*min(uRes.x,uRes.y));
+ float R=.50+uE*.015+sin(uT*1.7)*.006;
+ vec3 teal=vec3(.12,.98,.78),pink=vec3(1.,.26,.56),gold=vec3(1.,.78,.36);
+ float bias=uHas>.5?(uFair-.5)*2.6:0.;
+ vec3 col=vec3(0.);float r=length(p);
+ for(int i=0;i<4;i++){vec4 s=uS[i];if(s.w>0.){float rad=R*.6+s.x*1.25;float d=r-rad;p-=normalize(p+1e-5)*exp(-d*d*260.)*.035*s.z*(1.-s.x/1.6);}}
+ r=length(p);float sp=.10+uE*.45;
+ float a=atan(p.y,p.x);
+ float cor=fbm(vec3(cos(a)*1.8,sin(a)*1.8,uT*.35)+vec3(r*3.-uT*.6));
+ float ray=pow(fbm(vec3(cos(a)*6.,sin(a)*6.,uT*.25)),2.5);
+ float d0=max(r-R,0.);
+ float g=exp(-d0*(7.-uE*2.))*(.40+.75*cor)+ray*exp(-d0*3.4)*.8;
+ float side=smoothstep(-.25,.25,cor-.5+bias*.45);
+ vec3 gc=mix(pink,teal,side);
+ float fade=smoothstep(1.0,.72,r);
+ col+=gc*g*(.5+uE*.7)*fade;
+ if(r<R){
+  float z=sqrt(R*R-r*r);vec3 nr=vec3(p,z)/R;
+  vec3 q=ry(uT*.16)*rx(.35)*nr;
+  vec3 w=vec3(fbm(q*1.2+vec3(0.,0.,uT*sp)),fbm(q*1.2+vec3(5.2,1.3,-uT*sp)),0.);
+  float f=fbm(q*1.5+w.xyx*1.6+vec3(uT*sp*.5));
+  float edge=f-.5+bias*.30;
+  float k=smoothstep(-.05,.05,edge);
+  vec3 base=mix(pink,teal,k);
+  float fil=1.-smoothstep(0.,.022,abs(edge));
+  float fine=fbm(q*6.+vec3(uT*.5));
+  float lit=.35+.75*max(dot(nr,normalize(vec3(-.45,.55,.75))),0.);
+  float fr=pow(1.-nr.z,2.4);
+  vec3 body=base*(.30+1.1*f*f+.45*fine*fine)*lit+fil*mix(base,vec3(1.,.97,.9),.6)*(.9+uE*.6)+fr*base*1.15;
+  body*=mix(.38,1.,smoothstep(R*.10,R*.80,r));
+  float inside=smoothstep(R,R-.02,r);
+  col=mix(col,body+gc*g*.15,inside);
+ }
+ for(int i=0;i<4;i++){vec4 s=uS[i];if(s.w>0.){float rad=R*.6+s.x*1.25;float ring=exp(-pow((r-rad)*16.,2.))*(1.-s.x/1.6)*s.z*fade;
+  vec3 sc=s.y>.5?teal:(s.y<-.5?pink:gold);col+=sc*ring*1.4;}}
+ col+=uF.rgb*uF.a*(exp(-r*1.4)*1.2+.15)*fade;
+ col=1.-exp(-col*1.35);
+ float al=clamp(max(max(col.r,col.g),col.b)*1.15,0.,1.);
+ gl_FragColor=vec4(col,al);
+}`;
+  const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(s)); return null; } return s; };
+  const v = sh(gl.VERTEX_SHADER, vs), f = sh(gl.FRAGMENT_SHADER, fs); if (!v || !f) return null;
+  const pr = gl.createProgram(); gl.attachShader(pr, v); gl.attachShader(pr, f); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return null;
+  gl.useProgram(pr);
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(pr, "a"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const U = n => gl.getUniformLocation(pr, n);
+  const u = {res: U("uRes"), t: U("uT"), fair: U("uFair"), has: U("uHas"), e: U("uE"), s: U("uS"), f: U("uF")};
+  const scale = Math.min(DPR, 1.5);
+  return {
+    draw(t, st) {
+      const r = c.getBoundingClientRect(), w = Math.round(r.width * scale), h = Math.round(r.height * scale);
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.uniform2f(u.res, w, h); gl.uniform1f(u.t, t); gl.uniform1f(u.fair, st.fairS == null ? .5 : st.fairS);
+      gl.uniform1f(u.has, st.fairS == null ? 0 : 1); gl.uniform1f(u.e, st.energy);
+      const arr = new Float32Array(16); st.shocks.slice(-4).forEach((s, i) => arr.set([s.t, s.side, s.k, 1], i * 4)); gl.uniform4fv(u.s, arr);
+      const fl = st.flash; gl.uniform4f(u.f, fl ? fl.c[0] : 0, fl ? fl.c[1] : 0, fl ? fl.c[2] : 0, fl ? Math.max(0, 1 - fl.t / 1.6) * .9 : 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  };
+})();
+
 const core = (() => {
-  const N = 220, pts = [];
-  for (let i = 0; i < N; i++) { const y = 1 - (i / (N - 1)) * 2, r = Math.sqrt(1 - y * y), a = i * 2.399963;
-    pts.push([Math.cos(a) * r, y, Math.sin(a) * r, Math.random()]); }
-  const links = [];
-  for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) { const dx = pts[i][0] - pts[j][0], dy = pts[i][1] - pts[j][1], dz = pts[i][2] - pts[j][2];
-    if (dx * dx + dy * dy + dz * dz < .055) links.push([i, j]); }
-  const st = { fair: null, progress: 0, energy: .2, beams: [], rings: [], flash: null, floats: [] };
-  st.shoot = (outcome, usd) => { if (reduce) return; st.beams.push({o: outcome, t: 0, n: Math.min(26, 8 + Math.round((usd || 1) * 3))}); st.energy = 1; };
-  st.result = v => { st.flash = {v, t: 0}; st.floats.push({v, t: 0}); for (let i = 0; i < 3; i++) st.rings.push({t: -i * .18, c: v >= 0 ? "46,229,157" : "255,84,104"}); };
-  st.merge = () => st.rings.push({t: 0, c: "255,195,90"});
+  const st = { fair: null, fairS: null, progress: 0, energy: .2, orders: [], held: {}, comets: [], sparks: [], shocks: [], flash: null, floats: [], rings: [] };
+  st.shoot = (outcome, usd, price) => { if (reduce) return; st.comets.push({o: outcome, t: 0, usd: usd || 1, price: price || 0}); st.energy = Math.min(1, st.energy + .5); };
+  st.result = (v, winner) => { st.flash = {t: 0, c: v >= 0 ? [.18, .9, .6] : [1, .3, .38]}; st.floats.push({v, t: 0});
+    for (let i = 0; i < 3; i++) st.shocks.push({t: -i * .2, side: winner === "Up" ? 1 : -1, k: 1.2});
+    st.energy = 1; burst(0, 0, v >= 0 ? "46,229,157" : "255,84,104", 90, 3.2); };
+  st.merge = () => { st.shocks.push({t: 0, side: 0, k: 1}); burst(0, 0, "255,195,90", 40, 2); };
+  function burst(x, y, col, n, sp) { if (reduce) return; for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, v = (.4 + Math.random()) * sp * 60;
+    st.sparks.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .6 + Math.random() * .8, t: 0, col}); } }
   st.draw = (t, dt) => {
+    // ease model probability so the plasma border glides, not jumps
+    if (st.fair == null) st.fairS = null; else st.fairS = st.fairS == null ? st.fair : st.fairS + (st.fair - st.fairS) * Math.min(1, dt * 2.5);
+    st.energy += (.16 - st.energy) * Math.min(1, dt * 1.2);
+    st.shocks = st.shocks.filter(s => (s.t += dt) < 1.6); const live = st.shocks.filter(s => s.t >= 0);
+    if (st.flash && (st.flash.t += dt) > 1.6) st.flash = null;
+    if (plasma) plasma.draw(t, {fairS: st.fairS, energy: st.energy, shocks: live, flash: st.flash});
     const c = $("coreCanvas"); const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-    const cx = w / 2, cy = h / 2, R = Math.min(w, h) * .30;
-    st.energy += (.18 - st.energy) * Math.min(1, dt * 1.5);
-    // halo
-    let hg = g.createRadialGradient(cx, cy, 0, cx, cy, R * 1.9);
-    hg.addColorStop(0, `rgba(46,242,196,${.16 + st.energy * .14})`); hg.addColorStop(.5, "rgba(30,120,160,.06)"); hg.addColorStop(1, "rgba(0,0,0,0)");
-    g.fillStyle = hg; g.fillRect(0, 0, w, h);
-    // outer ticks + countdown ring
+    const cx = w / 2, cy = h / 2, R = Math.min(w, h) * .25;
     g.save(); g.translate(cx, cy);
-    for (let i = 0; i < 120; i++) { const a = i / 120 * Math.PI * 2 + t * .02, r1 = R * 1.52, r2 = r1 + (i % 5 ? 4 : 9);
-      g.strokeStyle = `rgba(110,190,255,${i % 5 ? .14 : .32})`; g.lineWidth = 1; g.beginPath(); g.moveTo(Math.cos(a) * r1, Math.sin(a) * r1); g.lineTo(Math.cos(a) * r2, Math.sin(a) * r2); g.stroke(); }
-    g.lineWidth = 3; g.strokeStyle = "rgba(255,255,255,.06)"; g.beginPath(); g.arc(0, 0, R * 1.42, 0, Math.PI * 2); g.stroke();
-    const pg = g.createLinearGradient(-R, -R, R, R); pg.addColorStop(0, "#2ef2c4"); pg.addColorStop(1, "#4cc9ff");
-    g.strokeStyle = pg; g.shadowColor = "#2ef2c4"; g.shadowBlur = 12; g.lineCap = "round";
-    g.beginPath(); g.arc(0, 0, R * 1.42, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(.002, st.progress)); g.stroke(); g.shadowBlur = 0;
-    // probability ring: Up (teal) vs Down (pink)
-    if (st.fair != null) { const a0 = -Math.PI / 2, au = Math.PI * 2 * st.fair; g.lineWidth = 7; g.lineCap = "butt";
-      g.strokeStyle = "rgba(46,242,196,.85)"; g.beginPath(); g.arc(0, 0, R * 1.25, a0, a0 + au); g.stroke();
-      g.strokeStyle = "rgba(255,77,141,.85)"; g.beginPath(); g.arc(0, 0, R * 1.25, a0 + au, a0 + Math.PI * 2); g.stroke();
-      g.fillStyle = "#fff"; const ma = a0 + au; g.beginPath(); g.arc(Math.cos(ma) * R * 1.25, Math.sin(ma) * R * 1.25, 3.5, 0, Math.PI * 2); g.fill(); }
-    // particle sphere
-    const ry = t * .25, rx = .35 + Math.sin(t * .2) * .15, cyr = Math.cos(ry), syr = Math.sin(ry), cxr = Math.cos(rx), sxr = Math.sin(rx);
-    const pr = pts.map(p => { let x = p[0] * cyr - p[2] * syr, z = p[0] * syr + p[2] * cyr, y = p[1] * cxr - z * sxr; z = p[1] * sxr + z * cxr;
-      const s = R * (1 + st.energy * .06) * (1.6 / (2.6 - z)); return [x * s, y * s, z, p[3]]; });
-    g.lineWidth = .6;
-    for (const [i, j] of links) { const a = pr[i], b = pr[j], al = .05 + .22 * ((a[2] + b[2]) / 2 + 1) / 2;
-      g.strokeStyle = `rgba(80,220,220,${al})`; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
-    for (const p of pr) { const al = .25 + .75 * (p[2] + 1) / 2, tw = .6 + .4 * Math.sin(t * 3 + p[3] * 20);
-      g.fillStyle = `rgba(${p[3] > .93 ? "255,120,170" : "120,255,225"},${al * tw})`; g.beginPath(); g.arc(p[0], p[1], .8 + (p[2] + 1) * .9, 0, Math.PI * 2); g.fill(); }
-    // nucleus: a dark lens with a glowing rim, so the timer on top stays readable
-    const nr = R * (.40 + st.energy * .03 + Math.sin(t * 2.2) * .01);
-    hg = g.createRadialGradient(0, 0, nr * .55, 0, 0, nr * 1.25); hg.addColorStop(0, "rgba(4,12,24,.92)"); hg.addColorStop(.7, "rgba(6,30,40,.75)"); hg.addColorStop(1, "rgba(46,242,196,0)");
-    g.fillStyle = hg; g.beginPath(); g.arc(0, 0, nr * 1.25, 0, Math.PI * 2); g.fill();
-    g.strokeStyle = `rgba(46,242,196,${.55 + st.energy * .4})`; g.lineWidth = 1.6; g.shadowColor = "#2ef2c4"; g.shadowBlur = 14 + st.energy * 16;
-    g.beginPath(); g.arc(0, 0, nr, 0, Math.PI * 2); g.stroke(); g.shadowBlur = 0;
-    for (let k = 1; k < 3; k++) { g.strokeStyle = `rgba(150,255,235,${.22 - k * .07})`; g.lineWidth = 1; g.setLineDash([2, 6]); g.beginPath(); g.arc(0, 0, nr * (1 + k * .12) + Math.sin(t * 2 + k) * 2, t * .3 * k, t * .3 * k + Math.PI * 2); g.stroke(); }
-    g.setLineDash([]);
-    // expanding rings (merge / result)
-    st.rings = st.rings.filter(r => (r.t += dt * .55) < 1);
-    for (const r of st.rings) if (r.t > 0) { g.strokeStyle = `rgba(${r.c},${(1 - r.t) * .8})`; g.lineWidth = 2.5 * (1 - r.t) + .5; g.beginPath(); g.arc(0, 0, R * (.2 + r.t * 1.5), 0, Math.PI * 2); g.stroke(); }
-    // beams: a buy flies in from its side
-    st.beams = st.beams.filter(b => (b.t += dt * .9) < 1.25);
-    for (const b of st.beams) { const left = b.o === "Up", sx = left ? -w / 2 + 10 : w / 2 - 10, sy = -R * 1.1, col = left ? "46,242,196" : "255,77,141";
-      for (let k = 0; k < b.n; k++) { const q = Math.min(1, b.t - k * .025); if (q <= 0) continue;
-        const e = 1 - Math.pow(1 - q, 3), mx = sx * .4, my = sy - 40, x = (1 - e) * (1 - e) * sx + 2 * (1 - e) * e * mx, y = (1 - e) * (1 - e) * sy + 2 * (1 - e) * e * my + e * e * 0;
-        g.fillStyle = `rgba(${col},${(1 - k / b.n) * (q < 1 ? 1 : Math.max(0, 1.25 - b.t) * 4)})`; g.beginPath(); g.arc(x * (q < 1 ? 1 : 1), y, 2.4 - k / b.n * 1.6, 0, Math.PI * 2); g.fill(); }
-      if (b.t > 1 && b.t < 1.05) st.rings.push({t: 0, c: col}); }
-    // result flash + floating amount
-    if (st.flash) { st.flash.t += dt; const a = Math.max(0, 1 - st.flash.t / 1.4); const col = st.flash.v >= 0 ? "46,229,157" : "255,84,104";
-      const fg = g.createRadialGradient(0, 0, 0, 0, 0, R * 2.2); fg.addColorStop(0, `rgba(${col},${.45 * a})`); fg.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = fg; g.fillRect(-w / 2, -h / 2, w, h); if (a <= 0) st.flash = null; }
+    if (!plasma) { // 2D fallback orb
+      const og = g.createRadialGradient(0, 0, 0, 0, 0, R * 1.6); const f = st.fairS == null ? .5 : st.fairS;
+      og.addColorStop(0, "rgba(4,12,24,.9)"); og.addColorStop(.6, `rgba(${Math.round(255 * (1 - f))},${Math.round(120 + 120 * f)},${Math.round(150 + 50 * f)},.5)`); og.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = og; g.beginPath(); g.arc(0, 0, R * 1.6, 0, Math.PI * 2); g.fill(); }
+    // outer tick ring + countdown
+    const r1 = R * 1.62;
+    for (let i = 0; i < 120; i++) { const a = i / 120 * Math.PI * 2 - Math.PI / 2, done = i / 120 < st.progress, r2 = r1 + (i % 5 ? 4 : 9);
+      g.strokeStyle = done ? `rgba(76,201,255,${i % 5 ? .5 : .9})` : `rgba(110,190,255,${i % 5 ? .1 : .25})`; g.lineWidth = i % 5 ? 1 : 1.6;
+      g.beginPath(); g.moveTo(Math.cos(a) * r1, Math.sin(a) * r1); g.lineTo(Math.cos(a) * r2, Math.sin(a) * r2); g.stroke(); }
+    const pa = -Math.PI / 2 + Math.PI * 2 * st.progress; g.fillStyle = "#fff"; g.shadowColor = "#4cc9ff"; g.shadowBlur = 14;
+    g.beginPath(); g.arc(Math.cos(pa) * (r1 + 4), Math.sin(pa) * (r1 + 4), 3.2, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+    // probability ring: Up (teal, clockwise from top) vs Down (pink)
+    const pr = R * 1.42;
+    if (st.fairS != null) { const a0 = -Math.PI / 2, au = Math.PI * 2 * st.fairS; g.lineWidth = 6; g.lineCap = "round";
+      g.strokeStyle = "rgba(46,242,196,.9)"; g.shadowColor = "#2ef2c4"; g.shadowBlur = 10; g.beginPath(); g.arc(0, 0, pr, a0 + .03, a0 + au - .03); g.stroke();
+      g.strokeStyle = "rgba(255,77,141,.9)"; g.shadowColor = "#ff4d8d"; g.beginPath(); g.arc(0, 0, pr, a0 + au + .03, a0 + Math.PI * 2 - .03); g.stroke(); g.shadowBlur = 0;
+      // 65% favourite threshold marks
+      for (const th of [.65, .35]) { const a = a0 + Math.PI * 2 * th; g.strokeStyle = "rgba(255,195,90,.8)"; g.lineWidth = 1.5; g.lineCap = "butt";
+        g.beginPath(); g.moveTo(Math.cos(a) * (pr - 7), Math.sin(a) * (pr - 7)); g.lineTo(Math.cos(a) * (pr + 7), Math.sin(a) * (pr + 7)); g.stroke(); }
+    } else { g.lineWidth = 2; g.strokeStyle = "rgba(255,255,255,.08)"; g.beginPath(); g.arc(0, 0, pr, 0, Math.PI * 2); g.stroke(); }
+    // our resting bids orbit the star: Up on the left, Down on the right, higher price = higher
+    const ors = st.orders || [];
+    ors.forEach((o, i) => { const up = o.outcome === "Up", y = (0.5 - Number(o.price)) * 2.4 * R, base = up ? Math.PI : 0;
+      const a = base + Math.sin(t * .9 + i * 1.3) * .08, rr = R * 1.18 + (i % 3) * 5, x = Math.cos(a) * rr * (up ? 1 : 1);
+      const yy = Math.max(-R * 1.1, Math.min(R * 1.1, y)) + Math.sin(a) * 6, col = up ? "46,242,196" : "255,77,141";
+      g.fillStyle = `rgba(${col},.95)`; g.shadowColor = `rgb(${col})`; g.shadowBlur = 10; g.beginPath(); g.arc(x, yy, 3 + Math.min(4, Number(o.shares) / 5), 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+      g.font = "600 9px JetBrains Mono, monospace"; g.textAlign = up ? "right" : "left"; g.fillStyle = `rgba(${col},.85)`; g.fillText(cents(o.price), x + (up ? -9 : 9), yy + 3); });
+    // comets: a buy flies from its side into the star, leaves a shock + sparks
+    st.comets = st.comets.filter(cm => {
+      cm.t += dt * .85; const up = cm.o === "Up", col = up ? "46,242,196" : "255,77,141";
+      const sx = up ? -w / 2 - 20 : w / 2 + 20, sy = -h / 2 + 30, ex = 0, ey = 0, mx = (up ? -1 : 1) * R * 1.8, my = -R * 1.6;
+      const P = q => { const e = 1 - Math.pow(1 - q, 2.4); return [(1 - e) * (1 - e) * sx + 2 * (1 - e) * e * mx + e * e * ex, (1 - e) * (1 - e) * sy + 2 * (1 - e) * e * my + e * e * ey]; };
+      const q = Math.min(1, cm.t);
+      for (let k = 18; k >= 0; k--) { const qq = Math.max(0, q - k * .018); const [x, y] = P(qq); const a = (1 - k / 18);
+        g.fillStyle = `rgba(${col},${a * .9})`; g.beginPath(); g.arc(x, y, (1 - k / 18) * (3 + Math.min(4, cm.usd)), 0, Math.PI * 2); g.fill(); }
+      const [hx, hy] = P(q); g.fillStyle = "#fff"; g.shadowColor = `rgb(${col})`; g.shadowBlur = 18; g.beginPath(); g.arc(hx, hy, 3.5, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+      if (q < .55) { g.font = "700 11px JetBrains Mono, monospace"; g.textAlign = "center"; g.fillStyle = `rgb(${col})`; g.fillText(`${up ? "▲" : "▼"} ${money(cm.usd)} · ${cents(cm.price)}`, hx, hy - 12); }
+      if (cm.t >= 1 && !cm.hit) { cm.hit = true; st.shocks.push({t: 0, side: up ? 1 : -1, k: .8}); burst(hx, hy, col, 26, 1.6); }
+      return cm.t < 1.05; });
+    // sparks
+    st.sparks = st.sparks.filter(s => (s.t += dt) < s.life);
+    for (const s of st.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.vx *= .96; s.vy *= .96; const a = 1 - s.t / s.life;
+      g.fillStyle = `rgba(${s.col},${a})`; g.fillRect(s.x - 1, s.y - 1, 2.2, 2.2); }
+    // floating result
     st.floats = st.floats.filter(f => (f.t += dt) < 3);
-    for (const f of st.floats) { g.globalAlpha = Math.min(1, 3 - f.t); g.font = "700 26px JetBrains Mono, monospace"; g.textAlign = "center";
-      g.fillStyle = f.v >= 0 ? "#2ee59d" : "#ff5468"; g.shadowColor = g.fillStyle; g.shadowBlur = 16;
-      g.fillText(money(f.v, true), 0, -R * .55 - f.t * 26); g.shadowBlur = 0; g.globalAlpha = 1; }
-    // side labels
-    g.font = "600 11px JetBrains Mono, monospace"; g.textAlign = "left"; g.fillStyle = "rgba(46,242,196,.8)"; g.fillText("▲ ВВЕРХ", -w / 2 + 12, -R * 1.1 - 8);
-    g.textAlign = "right"; g.fillStyle = "rgba(255,77,141,.8)"; g.fillText("ВНИЗ ▼", w / 2 - 12, -R * 1.1 - 8);
+    for (const f of st.floats) { g.globalAlpha = Math.min(1, 3 - f.t); g.font = "700 28px JetBrains Mono, monospace"; g.textAlign = "center";
+      g.fillStyle = f.v >= 0 ? "#2ee59d" : "#ff5468"; g.shadowColor = g.fillStyle; g.shadowBlur = 18;
+      g.fillText(money(f.v, true), 0, -R * .75 - f.t * 24); g.shadowBlur = 0; g.globalAlpha = 1; }
+    g.font = "600 11px JetBrains Mono, monospace"; g.textAlign = "left"; g.fillStyle = "rgba(46,242,196,.85)"; g.fillText("▲ ВВЕРХ", -w / 2 + 12, -h / 2 + 18);
+    g.textAlign = "right"; g.fillStyle = "rgba(255,77,141,.85)"; g.fillText("ВНИЗ ▼", w / 2 - 12, -h / 2 + 18);
     g.restore();
   };
   return st;
 })();
 
-/* ---------- BTC chart with window start, buys as markers ---------- */
+/* ---------- BTC chart: the whole current window, buys as markers, hover for details ---------- */
+const priceHover = {on: false}; hover($("priceChart"), priceHover);
+function fillsForChart() {
+  const a = D.app && D.app.fills, b = D.st && D.st.fills || [];
+  const m = new Map(); for (const f of (a || [])) m.set(f.id, f); for (const f of b) m.set(f.id, f);
+  return [...m.values()];
+}
+function priceAt(pts, ts) { for (let i = pts.length - 1; i >= 0; i--) if (pts[i][0] <= ts) return pts[i][1]; return pts.length ? pts[0][1] : null; }
 function drawPrice() {
   const c = $("priceChart"); const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-  const now = Date.now() / 1000, span = 360, t0 = now - span;
+  const now = Date.now() / 1000, win = curWindow();
+  let t0, t1; if (win && now >= win.start_ts) { t0 = win.start_ts - 60; t1 = win.end_ts + 5; } else { t0 = now - 300; t1 = now + 15; }
+  const span = t1 - t0;
   const pts = D.ticks.filter(p => p[0] >= t0 - 2); if (pts.length < 2) { g.fillStyle = "#4d6079"; g.font = "500 12px Inter"; g.fillText("жду цены…", 12, 24); return; }
-  const win = curWindow(), sp = win && win.start_price && now >= win.start_ts ? win.start_price : null;
+  const sp = win && win.start_price && now >= win.start_ts ? win.start_price : null;
   let lo = Infinity, hi = -Infinity; for (const p of pts) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); }
   if (sp) { lo = Math.min(lo, sp); hi = Math.max(hi, sp); }
   const pad = Math.max((hi - lo) * .15, 8); lo -= pad; hi += pad;
-  const L = 0, Rr = w - 54, T = 8, B = h - 18;
+  const L = 0, Rr = w - 56, T = 8, B = h - 18;
   const X = ts => L + (ts - t0) / span * (Rr - L), Y = v => B - (v - lo) / (hi - lo) * (B - T);
-  // grid + labels
   g.strokeStyle = "rgba(120,170,220,.08)"; g.lineWidth = 1; g.font = "500 10px JetBrains Mono, monospace"; g.fillStyle = "#4d6079"; g.textAlign = "left";
   for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4, y = Y(v); g.beginPath(); g.moveTo(L, y); g.lineTo(Rr, y); g.stroke(); g.fillText(Math.round(v).toLocaleString("en-US"), Rr + 6, y + 3); }
-  for (let m = Math.ceil(t0 / 60) * 60; m < now; m += 60) { const x = X(m); g.beginPath(); g.moveTo(x, T); g.lineTo(x, B); g.stroke(); g.fillText(hhmmss(m).substr(0, 5), x - 14, h - 4); }
-  // window boundaries
-  if (win) for (const b of [win.start_ts, win.end_ts]) if (b > t0 && b < now + 1) { g.strokeStyle = "rgba(139,123,255,.45)"; g.setLineDash([3, 4]); g.beginPath(); g.moveTo(X(b), T); g.lineTo(X(b), B); g.stroke(); g.setLineDash([]); }
-  // area vs start
+  for (let m = Math.ceil(t0 / 60) * 60; m < t1; m += 60) { const x = X(m); g.beginPath(); g.moveTo(x, T); g.lineTo(x, B); g.stroke(); g.fillText(hhmmss(m).substr(0, 5), x - 14, h - 4); }
+  // future part of the window
+  if (now < t1) { g.fillStyle = "rgba(255,255,255,.025)"; g.fillRect(X(now), T, Rr - X(now), B - T); }
+  if (win) for (const b of [win.start_ts, win.end_ts]) if (b > t0 && b < t1) { g.strokeStyle = "rgba(139,123,255,.5)"; g.setLineDash([3, 4]); g.beginPath(); g.moveTo(X(b), T); g.lineTo(X(b), B); g.stroke(); g.setLineDash([]); }
   const path = () => { g.beginPath(); pts.forEach((p, i) => { const x = X(Math.max(p[0], t0)), y = Y(p[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); };
+  const lastX = X(pts[pts.length - 1][0]), firstX = X(Math.max(pts[0][0], t0));
   if (sp) { const ys = Y(sp);
     for (const [above, col] of [[true, "46,229,157"], [false, "255,84,104"]]) { g.save(); g.beginPath(); above ? g.rect(L, T, Rr, ys - T) : g.rect(L, ys, Rr, B - ys); g.clip();
-      path(); g.lineTo(X(pts[pts.length - 1][0]), ys); g.lineTo(X(Math.max(pts[0][0], t0)), ys); g.closePath();
+      path(); g.lineTo(lastX, ys); g.lineTo(firstX, ys); g.closePath();
       const ag = g.createLinearGradient(0, above ? T : B, 0, ys); ag.addColorStop(0, `rgba(${col},.32)`); ag.addColorStop(1, `rgba(${col},.02)`); g.fillStyle = ag; g.fill(); g.restore(); }
     g.strokeStyle = "rgba(255,195,90,.9)"; g.setLineDash([6, 5]); g.lineWidth = 1.2; g.beginPath(); g.moveTo(L, ys); g.lineTo(Rr, ys); g.stroke(); g.setLineDash([]);
-    g.fillStyle = "rgba(255,195,90,.95)"; g.fillRect(Rr + 2, ys - 8, 52, 16); g.fillStyle = "#1a1000"; g.font = "700 10px JetBrains Mono, monospace"; g.fillText(Math.round(sp).toLocaleString("en-US"), Rr + 5, ys + 4);
-  } else { path(); g.lineTo(X(pts[pts.length - 1][0]), B); g.lineTo(X(Math.max(pts[0][0], t0)), B); g.closePath();
+    g.fillStyle = "rgba(255,195,90,.95)"; g.fillRect(Rr + 2, ys - 8, 54, 16); g.fillStyle = "#1a1000"; g.font = "700 10px JetBrains Mono, monospace"; g.fillText(Math.round(sp).toLocaleString("en-US"), Rr + 5, ys + 4);
+  } else { path(); g.lineTo(lastX, B); g.lineTo(firstX, B); g.closePath();
     const ag = g.createLinearGradient(0, T, 0, B); ag.addColorStop(0, "rgba(76,201,255,.25)"); ag.addColorStop(1, "rgba(76,201,255,0)"); g.fillStyle = ag; g.fill(); }
-  // price line
   path(); const lg = g.createLinearGradient(L, 0, Rr, 0); lg.addColorStop(0, "rgba(76,201,255,.4)"); lg.addColorStop(1, "#7fe7ff");
   g.strokeStyle = lg; g.lineWidth = 2; g.shadowColor = "#4cc9ff"; g.shadowBlur = 8; g.stroke(); g.shadowBlur = 0;
-  // our buys on the chart
-  if (D.st) for (const f of D.st.fills || []) { if (f.ts < t0) continue; let pv = null;
-    for (let i = pts.length - 1; i >= 0; i--) if (pts[i][0] <= f.ts) { pv = pts[i][1]; break; } if (pv == null) continue;
-    const x = X(f.ts), y = Y(pv), up = f.outcome === "Up"; g.fillStyle = up ? "#2ef2c4" : "#ff4d8d"; g.beginPath();
-    if (up) { g.moveTo(x, y - 9); g.lineTo(x - 5, y - 2); g.lineTo(x + 5, y - 2); } else { g.moveTo(x, y + 9); g.lineTo(x - 5, y + 2); g.lineTo(x + 5, y + 2); } g.fill(); }
-  // live head
+  // our buys: a triangle at the BTC price of that moment
+  const marks = [];
+  for (const f of fillsForChart()) { if (f.ts < t0 || f.ts > t1) continue; const pv = priceAt(pts, f.ts); if (pv == null) continue;
+    const x = X(f.ts), y = Y(pv), up = f.outcome === "Up"; marks.push({x, y, f});
+    g.fillStyle = up ? "#2ef2c4" : "#ff4d8d"; g.strokeStyle = "rgba(0,0,0,.6)"; g.lineWidth = 1; g.beginPath();
+    if (up) { g.moveTo(x, y - 11); g.lineTo(x - 6, y - 2); g.lineTo(x + 6, y - 2); } else { g.moveTo(x, y + 11); g.lineTo(x - 6, y + 2); g.lineTo(x + 6, y + 2); }
+    g.closePath(); g.fill(); g.stroke(); }
   const last = pts[pts.length - 1], hx = X(last[0]), hy = Y(last[1]), pulse = 3 + Math.sin(Date.now() / 180) * 1.5;
   g.fillStyle = "rgba(127,231,255,.25)"; g.beginPath(); g.arc(hx, hy, pulse * 2.4, 0, Math.PI * 2); g.fill();
   g.fillStyle = "#fff"; g.beginPath(); g.arc(hx, hy, 3, 0, Math.PI * 2); g.fill();
+  // hover: crosshair + details
+  if (priceHover.on && priceHover.hx <= Rr) {
+    const ts = t0 + (priceHover.hx - L) / (Rr - L) * span, pv = ts <= last[0] + 3 ? priceAt(pts, ts) : null;
+    g.strokeStyle = "rgba(255,255,255,.25)"; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(priceHover.hx, T); g.lineTo(priceHover.hx, B); g.stroke(); g.setLineDash([]);
+    const near = marks.filter(m => Math.abs(m.x - priceHover.hx) < 9);
+    let html = `<span class="muted">${hhmmss(ts)}</span>${pv ? ` · BTC <b>${usd0(pv)}</b>` : ""}`;
+    if (pv && sp) { const d = pv - sp; html += ` <span class="${d >= 0 ? "pos" : "neg"}">${d >= 0 ? "+" : "−"}${usd0(Math.abs(d))}</span>`; }
+    for (const m of near.slice(0, 5)) html += `<br><span class="${m.f.outcome === "Up" ? "up" : "down"}">${m.f.outcome === "Up" ? "▲" : "▼"} купил ${side(m.f.outcome)} ${shs(m.f.shares)} по ${cents(m.f.price)}</span> · ${money(m.f.notional)}`;
+    if (pv) { g.fillStyle = "#fff"; g.beginPath(); g.arc(priceHover.hx, Y(pv), 3, 0, Math.PI * 2); g.fill(); }
+    showTip(priceHover.cx, priceHover.cy, html);
+  }
 }
 
-/* ---------- equity curve ---------- */
+/* ---------- equity curve: whole history, result dots, hover ---------- */
+const equity = {dirty: true}, eqHover = {on: false}; hover($("eqChart"), eqHover);
+function eqSeries() {
+  const s = D.st; let ser = (D.app && D.app.equity && D.app.equity.length ? D.app.equity : (s && s.equity_series) || []).map(p => [Number(p.ts), Number(p.equity)]);
+  ser.sort((a, b) => a[0] - b[0]); if (s) ser.push([Date.now() / 1000, Number(s.equity)]);
+  return ser;
+}
 function drawEquity() {
   const c = $("eqChart"); const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-  const s = D.st; if (!s || !(s.equity_series || []).length) return;
-  const ser = s.equity_series.map(p => [Number(p.ts), Number(p.equity)]).sort((a, b) => a[0] - b[0]);
-  ser.push([Date.now() / 1000, Number(s.equity)]);
+  const s = D.st; if (!s) return; const ser = eqSeries(); if (ser.length < 2) { g.fillStyle = "#4d6079"; g.font = "500 12px Inter"; g.fillText("история появится через минуту", 12, 24); return; }
   const init = Number(s.initial); let lo = Math.min(init, ...ser.map(p => p[1])), hi = Math.max(init, ...ser.map(p => p[1]));
   const pad = Math.max((hi - lo) * .12, 1); lo -= pad; hi += pad;
-  const t0 = ser[0][0], t1 = ser[ser.length - 1][0], L = 0, R = w - 56, T = 10, B = h - 18;
+  const t0 = ser[0][0], t1 = ser[ser.length - 1][0], L = 0, R = w - 60, T = 10, B = h - 18;
   const X = t => L + (t - t0) / Math.max(1, t1 - t0) * (R - L), Y = v => B - (v - lo) / (hi - lo) * (B - T);
   g.font = "500 10px JetBrains Mono, monospace"; g.fillStyle = "#4d6079"; g.strokeStyle = "rgba(120,170,220,.08)";
   const dec = hi - lo < 20 ? 2 : 0;
   for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4, y = Y(v); g.beginPath(); g.moveTo(L, y); g.lineTo(R, y); g.stroke(); g.fillText("$" + v.toFixed(dec), R + 6, y + 3); }
-  $("eqRange").textContent = `${new Date(t0 * 1000).toISOString().substr(5, 11).replace("T", " ")} → сейчас`;
+  const fmtT = ts => new Date(ts * 1000).toISOString().substr(5, 11).replace("T", " ");
+  $("eqRange").textContent = `${fmtT(t0)} → сейчас · старт ${money(init)}`;
   const yi = Y(init); g.strokeStyle = "rgba(255,195,90,.55)"; g.setLineDash([5, 5]); g.beginPath(); g.moveTo(L, yi); g.lineTo(R, yi); g.stroke(); g.setLineDash([]);
   const up = ser[ser.length - 1][1] >= init, col = up ? "46,229,157" : "255,84,104";
-  g.beginPath(); ser.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1])));
   const pth = new Path2D(); ser.forEach((p, i) => i ? pth.lineTo(X(p[0]), Y(p[1])) : pth.moveTo(X(p[0]), Y(p[1])));
   const ar = new Path2D(pth); ar.lineTo(X(t1), B); ar.lineTo(X(t0), B); ar.closePath();
   const ag = g.createLinearGradient(0, T, 0, B); ag.addColorStop(0, `rgba(${col},.30)`); ag.addColorStop(1, `rgba(${col},0)`); g.fillStyle = ag; g.fill(ar);
   g.strokeStyle = `rgb(${col})`; g.lineWidth = 2; g.shadowColor = `rgb(${col})`; g.shadowBlur = 10; g.stroke(pth); g.shadowBlur = 0;
-  const lx = X(t1), ly = Y(ser[ser.length - 1][1]); g.fillStyle = "#fff"; g.beginPath(); g.arc(lx, ly, 3, 0, Math.PI * 2); g.fill();
-  // sparkline in KPI
-  const sc = $("spEq"); const [sg, sw, sh] = fit(sc); sg.clearRect(0, 0, sw, sh); const tail = ser.slice(-60);
-  const a = Math.min(...tail.map(p => p[1])), b = Math.max(...tail.map(p => p[1])) || 1; sg.beginPath();
+  // market results as dots on the curve
+  const res = (D.app && D.app.markets || []).filter(m => m.resolved_ts && m.resolved_ts >= t0);
+  const at = ts => { for (let i = 1; i < ser.length; i++) if (ser[i][0] >= ts) { const [a0, v0] = ser[i - 1], [a1, v1] = ser[i];
+      return v0 + (v1 - v0) * (a1 > a0 ? (ts - a0) / (a1 - a0) : 1); } return ser[ser.length - 1][1]; };
+  const dots = res.map(m => ({x: X(m.resolved_ts), y: Y(at(m.resolved_ts)), v: Number(m.pnl), m}));
+  for (const d of dots) { g.fillStyle = d.v >= 0 ? "#2ee59d" : "#ff5468"; g.beginPath(); g.arc(d.x, d.y, 2.6, 0, Math.PI * 2); g.fill(); }
+  const lx = X(t1), ly = Y(ser[ser.length - 1][1]); g.fillStyle = "#fff"; g.beginPath(); g.arc(lx, ly, 3.5, 0, Math.PI * 2); g.fill();
+  if (eqHover.on && eqHover.hx <= R) {
+    const ts = t0 + (eqHover.hx - L) / (R - L) * (t1 - t0); let pv = ser[0]; for (const p of ser) { if (p[0] <= ts) pv = p; else break; }
+    g.strokeStyle = "rgba(255,255,255,.25)"; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(eqHover.hx, T); g.lineTo(eqHover.hx, B); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#fff"; g.beginPath(); g.arc(X(pv[0]), Y(pv[1]), 3, 0, Math.PI * 2); g.fill();
+    let html = `<span class="muted">${fmtT(pv[0])} UTC</span><br>баланс <b>${money(pv[1])}</b> · <span class="${cls(pv[1] - init)}">${money(pv[1] - init, true)}</span>`;
+    const near = dots.filter(d => Math.abs(d.x - eqHover.hx) < 8).slice(0, 3);
+    for (const d of near) html += `<br>рынок ${winLabel(d.m.slug)}: победил ${side(d.m.winner)} · <span class="${cls(d.v)}">${money(d.v, true)}</span>`;
+    showTip(eqHover.cx, eqHover.cy, html);
+  }
+  const sc = $("spEq"); const [sg, sw, sh] = fit(sc); sg.clearRect(0, 0, sw, sh); const tail = ser.slice(-80);
+  const a = Math.min(...tail.map(p => p[1])), b = Math.max(...tail.map(p => p[1])); sg.beginPath();
   tail.forEach((p, i) => { const x = i / Math.max(1, tail.length - 1) * sw, y = sh - 4 - (p[1] - a) / Math.max(.01, b - a) * (sh - 8); i ? sg.lineTo(x, y) : sg.moveTo(x, y); });
   sg.strokeStyle = `rgba(${col},.9)`; sg.lineWidth = 1.5; sg.stroke();
 }
@@ -715,7 +958,7 @@ function drawEquity() {
 const radial = { grow: 1 };
 function drawRadial(t, dt) {
   const c = $("radial"); const [g, w, h] = fit(c); g.clearRect(0, 0, w, h);
-  const s = D.st; const res = (s && s.resolutions || []).slice(0, 72).reverse();
+  const s = D.st; const res = (s && s.resolutions || []).slice().sort((a, b) => a.id - b.id).slice(-72);
   const st = s && s.stats || {}; $("radWR").textContent = st.markets ? pct(st.win_rate_pct) : "—";
   $("radN").textContent = res.length ? `последние ${res.length}` : "ещё нет итогов";
   radial.grow = Math.min(1, radial.grow + dt * .8);
@@ -732,12 +975,16 @@ function drawRadial(t, dt) {
 }
 
 /* ---------- main loop ---------- */
-let lastT = performance.now();
+let lastT = performance.now(), eqAt = 0;
 function frame(now) {
   const dt = Math.min(.1, (now - lastT) / 1000); lastT = now; const t = now / 1000;
-  try { drawBg(t); core.draw(t, dt); drawPrice(); drawRadial(t, dt); if (!frame.n || frame.n++ % 30 === 0) { drawEquity(); frame.n = frame.n || 1; } } catch (e) { console.error(e); }
+  if (!document.hidden) {
+    try { drawBg(t); core.draw(t, dt); drawPrice(); drawRadial(t, dt);
+      if (equity.dirty || eqHover.on || now - eqAt > 1000) { drawEquity(); equity.dirty = false; eqAt = now; } } catch (e) { console.error(e); }
+  }
   requestAnimationFrame(frame);
 }
+window.__polybot = D; window.__polybotFx = core;
 openWs();
 fetch("/api/health", {cache: "no-store"}).then(r => r.json()).then(h => { if (h.pin_required && !pin && !TG) showGate(); else boot(); }).catch(() => boot());
 requestAnimationFrame(frame);
