@@ -123,3 +123,10 @@ def test_app_page_has_unique_element_ids():
     html = page.split("<script>\n(() => {")[0]
     dup = [k for k, n in Counter(re.findall(r'\bid="([^"]+)"', html)).items() if n > 1]
     assert dup == []
+
+
+def test_app_has_result_scene_life_steps_and_nav():
+    from pathlib import Path
+    page = (Path(__file__).parent.parent / "bot" / "static" / "app.html").read_text(encoding="utf-8")
+    for needle in ('id="fxWrap"', "function renderLife()", 'id="nav"', 'id="steps"', "ПОБЕДА", "РЫНОК В МИНУС"):
+        assert needle in page
